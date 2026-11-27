@@ -563,7 +563,7 @@ export function createKontainerDrawer({ workspace, typingSomewhere, openTerminal
           { id: "upAttached", label: "up ↗", hint: "start attached (foreground) in the terminal, without rebuilding", run: () => execToTerminal({ mode: "compose-up", composeFile: src.relPath }) },
         ] },
         { id: "restart", label: "compose restart", hint: "restart the running stack containers in place", run: run({ action: "compose.restart", file: src.relPath }, "compose restarted") },
-        { id: "down", label: "compose down", danger: true, disabled: src.unbuilt, hint: src.unbuilt ? "no stack containers are up" : "four ways to stop this stack; the clean variants delete data or images", children: [
+        { id: "down", label: "compose down", danger: true, disabled: src.unbuilt, hint: src.unbuilt ? "no stack containers are up" : "five ways to stop this stack; the clean variants delete data or images", children: [
           { id: "downPlain", label: "down", hint: "stop and remove stack containers; keeps volumes and images", run: run({ action: "compose.down", file: src.relPath }, "compose down") },
           { id: "downVolumes", label: "down -v", danger: true, hint: "also remove named and anonymous volumes; this deletes container data and cannot be undone", run: run({ action: "compose.down", file: src.relPath, volumes: true }, "compose down (volumes removed)") },
           { id: "downRmiLocal", label: "down --rmi local", danger: true, hint: "also remove this stack’s images that have no custom tag", run: run({ action: "compose.down", file: src.relPath, rmi: "local" }, "compose down (images removed)") },
@@ -591,6 +591,9 @@ export function createKontainerDrawer({ workspace, typingSomewhere, openTerminal
   // and this lookup share one path. ctxSub is the open second level, if any.
   let ctxSub = null;
   let ctxSubFor = null;
+  // Returning focus to a parent row after ArrowLeft must not reopen its level:
+  // the focus that move causes is the one the listener below would answer to.
+  let ctxSubSkipFocus = false;
   function ctxFind(id) {
     if (!ctxHeld) return null;
     for (const one of CTX_MENUS[ctxHeld.kind]?.(ctxHeld.node) ?? []) {
@@ -630,6 +633,7 @@ export function createKontainerDrawer({ workspace, typingSomewhere, openTerminal
   function ctxOpen(kind, entity, event, card) {
     const table = CTX_MENUS[kind];
     if (!table || !entity) return;
+    ctxSubClose();
     ctxHeld = { kind, id: entity.id, node: { ...entity } };
     ctxMenu.replaceChildren(...table(ctxHeld.node).flatMap((item) => {
       if (item.sep) return [el("div", "k-ctx-sep")];
@@ -638,11 +642,18 @@ export function createKontainerDrawer({ workspace, typingSomewhere, openTerminal
       button.disabled = Boolean(item.disabled);
       button.append(el("span", null, item.label));
       if (item.keys) button.append(el("span", "k-ctx-keys", item.keys));
-      if (item.children?.length) {
+      if (item.children?.length && !item.disabled) {
         button.setAttribute("aria-haspopup", "true");
         button.append(el("span", "k-ctx-arrow", "▸"));
         button.addEventListener("mouseenter", () => ctxSubOpen(item, button));
-        button.addEventListener("focus", () => ctxSubOpen(item, button));
+        button.addEventListener("focus", () => {
+          if (ctxSubSkipFocus) { ctxSubSkipFocus = false; return; }
+          ctxSubOpen(item, button);
+        });
+      } else if (!item.disabled) {
+        // Moving to a plain row puts the open level away.
+        button.addEventListener("mouseenter", () => ctxSubClose());
+        button.addEventListener("focus", () => ctxSubClose());
       }
       // Every row explains itself on hover; a greyed one also says why it is greyed.
       if (item.hint) button.title = item.hint;
@@ -689,7 +700,9 @@ export function createKontainerDrawer({ workspace, typingSomewhere, openTerminal
       event.preventDefault();
       const parent = ctxSubFor;
       ctxSubClose();
+      ctxSubSkipFocus = true;
       ctxMenu.querySelector(`button[data-ctx="${parent}"]`)?.focus();
+      ctxSubSkipFocus = false;
       return true;
     }
     return false;

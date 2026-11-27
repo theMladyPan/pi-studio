@@ -279,6 +279,7 @@ export async function handleAction(board: KontainerBoardLike, rawBody: unknown, 
 		}
 		if (verb === "down") {
 			if (body.volumes === true) args.push("-v");
+			if (body.rmi !== undefined && body.rmi !== "" && typeof body.rmi !== "string") return { ok: false, error: 'rmi must be "local" or "all"' };
 			const rmi = typeof body.rmi === "string" ? body.rmi : "";
 			if (rmi) {
 				if (rmi !== "local" && rmi !== "all") return { ok: false, error: 'rmi must be "local" or "all"' };
@@ -286,7 +287,9 @@ export async function handleAction(board: KontainerBoardLike, rawBody: unknown, 
 			}
 		}
 		if (!folder) return { ok: false, error: "this workspace has no folder" };
-		return cliResult(await run(cli, args, { cwd: folder, timeoutMs: 120_000 }));
+		// A build can legitimately run minutes; the plain verbs keep the short cap.
+		const timeoutMs = verb === "up" && body.build === true ? 600_000 : 120_000;
+		return cliResult(await run(cli, args, { cwd: folder, timeoutMs }));
 	}
 
 	if (action === "build") {

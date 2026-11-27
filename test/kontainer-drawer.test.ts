@@ -186,7 +186,7 @@ test("a right press on a card opens the node menu its kind answers to", () => {
 	assert.match(kontainerCss, /#kCtxMenu \.k-ctx-item:disabled \{ color:var\(--k-muted\)/, "an item that cannot act reads muted");
 	assert.match(kontainerCss, /#kCtxMenu \.k-ctx-item\.k-danger-item \{ color:var\(--k-red\); \}/, "and the one that removes reads red in the drawer's own palette");
 	// The tokens live on the drawer, so the menu carries them too and keeps its dark styling outside it.
-	assert.match(kontainerCss, /#kontainerDrawer, #kCtxMenu \{\n\s*--k-bg: #0d1117;[^\n]*--k-card: #161b22;/, "the palette is declared on the drawer and the menu alike");
+	assert.match(kontainerCss, /#kontainerDrawer, #kCtxMenu, \.k-ctx-sub \{\n\s*--k-bg: #0d1117;[^\n]*--k-card: #161b22;/, "the palette is declared on the drawer, the menu and its second level alike");
 	assert.match(kontainerCss, /#kCtxMenu, #kCtxMenu \*, #kCtxMenu \*::before, #kCtxMenu \*::after \{ box-sizing: border-box; \}/, "and the menu keeps the drawer's box model");
 	// One listener on the shared card decorator serves all three builders; no builder adds its own.
 	assert.match(kontainerSource, /function focusClasses\(card, id, related\) \{[\s\S]*?card\.addEventListener\("contextmenu"/, "the shared card decorator listens for the right press");
@@ -371,6 +371,10 @@ test("the node menu opens a second level beside the parent row", () => {
 	assert.match(kontainerSource, /const child = one\.children\?\.find\(\(c\) => c\.id === id\);/, "leaf ids are found inside families");
 	assert.match(kontainerSource, /if \(!item \|\| item\.disabled \|\| !item\.run\) return;/, "a parent row itself never runs");
 	assert.match(kontainerSource, /if \(item\.hint\) button\.title = item\.hint;/, "every row carries its tooltip");
+	assert.match(kontainerSource, /let ctxSubSkipFocus = false;/, "returning from a level does not reopen it");
+	assert.match(kontainerSource, /button\.addEventListener\("focus", \(\) => ctxSubClose\(\)\);/, "moving to a plain row puts the level away");
+	assert.match(kontainerSource, /five ways to stop this stack/, "the down tooltip counts its children");
+	assert.match(kontainerCss, /#kontainerDrawer, #kCtxMenu, \.k-ctx-sub \{/, "the second level carries the drawer's palette");
 	assert.match(kontainerCss, /\.k-ctx-sub \{ position:fixed;/, "the second level is positioned like the menu");
 });
 
