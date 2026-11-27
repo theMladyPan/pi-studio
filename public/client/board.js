@@ -12703,6 +12703,56 @@ exEditorEl.addEventListener("keydown", (event) => {
 exEditorSaveBtn.addEventListener("click", () => void exEditSave());
 exEditorCloseBtn.addEventListener("click", () => exEditClose());
 
+/**
+ * The editor's corner grip: drag it and the panel follows, double-click and it returns to the size
+ * it opened with. The panel stands centred, so its corner moves only half as far as the panel grows —
+ * the size therefore takes twice the drag's travel, which is what keeps the corner under the cursor.
+ * The size is kept on the panel itself, so closing the editor and opening another file keeps it; the
+ * panel's own max-width and max-height keep a size chosen on a wide window inside a smaller one.
+ */
+const exEditorPanel = exEditorEl.querySelector(".panel");
+const exEditorResize = document.getElementById("exEditorResize");
+if (exEditorPanel && exEditorResize) {
+  let resizing = false;
+  let startX = 0;
+  let startY = 0;
+  let startW = 0;
+  let startH = 0;
+  exEditorResize.addEventListener("pointerdown", (event) => {
+    if (event.button !== 0) return;
+    resizing = true;
+    startX = event.clientX;
+    startY = event.clientY;
+    startW = exEditorPanel.offsetWidth;
+    startH = exEditorPanel.offsetHeight;
+    exEditorResize.setPointerCapture?.(event.pointerId);
+    document.body.classList.add("ex-editor-resizing");
+    event.preventDefault();
+    event.stopPropagation();
+  });
+  exEditorResize.addEventListener("pointermove", (event) => {
+    if (!resizing) return;
+    // The modal's own padding is the most the panel may take, and below that it keeps a readable floor.
+    const maxW = Math.max(320, window.innerWidth - 48);
+    const maxH = Math.max(240, window.innerHeight - 80);
+    const clamp = (value, lo, hi) => Math.min(hi, Math.max(lo, value));
+    exEditorPanel.style.width = `${Math.round(clamp(startW + 2 * (event.clientX - startX), Math.min(480, maxW), maxW))}px`;
+    exEditorPanel.style.height = `${Math.round(clamp(startH + 2 * (event.clientY - startY), Math.min(320, maxH), maxH))}px`;
+  });
+  const stopResizing = (event) => {
+    if (!resizing) return;
+    resizing = false;
+    document.body.classList.remove("ex-editor-resizing");
+    if (exEditorResize.hasPointerCapture?.(event.pointerId)) exEditorResize.releasePointerCapture(event.pointerId);
+  };
+  exEditorResize.addEventListener("pointerup", stopResizing);
+  exEditorResize.addEventListener("pointercancel", stopResizing);
+  exEditorResize.addEventListener("dblclick", () => {
+    exEditorPanel.style.width = "";
+    exEditorPanel.style.height = "";
+  });
+}
+
 // ---------- the merge editor -----------------------------------------------
 /**
  * The editor in conflict mode: the same modal and the same text surface, with a bar above them
