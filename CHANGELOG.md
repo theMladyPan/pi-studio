@@ -2,6 +2,7 @@
 
 ## [Unreleased]
 
+- feat: Give the kontainer right-click menu levels — a compose card now groups its verbs (`compose up`, `compose down`) behind one parent row each, with the flag variants one level down (`up -d --build`, attached `up` in the terminal, `down -v`, `down --rmi local|all`), and every row explains itself in a tooltip; the server gained the matching `--build`, `-v` and `--rmi` flags, with attached `up` deliberately refused on the server path since it blocks [t-6657c7b3].
 - feat: Add interactive HTML cards and retire source cards — `board_html` puts a page on the board in a sandboxed frame (inline HTML or a workspace file, scripts run, no origin of its own), and the page may ask the board to ping, reveal a file, or write a note through a nonce-checked message bridge that offers nothing else; `board_source` now reveals a file in the files drawer and leaves a small link card instead of copying the file onto the board, and saved source cards are dropped on load. [t-30e68bae]
 
 ## [0.11.2] - 2026-11-26

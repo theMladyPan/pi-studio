@@ -86,6 +86,20 @@ export function buildExecCommand(body: Record<string, unknown>, opts: ExecComman
 		}
 		return { ok: true, command: `${cli} compose logs -f` };
 	}
+	if (mode === "compose-up") {
+		// Attached `up` blocks until the stack stops, so it belongs in the terminal
+		// the user can interrupt, never in a server call with a timeout.
+		const composeFile = typeof body.composeFile === "string" ? body.composeFile : "";
+		let fileArg = "";
+		if (composeFile) {
+			const inside = opts.folder ? resolveInsideFolder(opts.folder, composeFile) : null;
+			if (!inside) return { ok: false, error: "compose file must be inside the workspace folder" };
+			fileArg = ` -f ${shellQuote(inside)}`;
+		}
+		const detach = body.detach === true ? " -d" : "";
+		const build = body.build === true ? " --build" : "";
+		return { ok: true, command: `${cli} compose${fileArg} up${detach}${build}` };
+	}
 	return { ok: false, error: `unknown exec mode: ${mode || "(none)"}` };
 }
 
@@ -256,7 +270,21 @@ export async function handleAction(board: KontainerBoardLike, rawBody: unknown, 
 		}
 		const verb = action === "compose.up" ? "up" : action === "compose.restart" ? "restart" : "down";
 		args.push(verb);
-		if (verb === "up") args.push("-d");
+		if (verb === "up") {
+			// Attached `up` blocks, so a server call must stay detached; the drawer's
+			// attached variants go through the terminal (`exec.cmd` compose-up) instead.
+			if (body.detach === false) return { ok: false, error: "attached compose up runs in the terminal, not here" };
+			args.push("-d");
+			if (body.build === true) args.push("--build");
+		}
+		if (verb === "down") {
+			if (body.volumes === true) args.push("-v");
+			const rmi = typeof body.rmi === "string" ? body.rmi : "";
+			if (rmi) {
+				if (rmi !== "local" && rmi !== "all") return { ok: false, error: 'rmi must be "local" or "all"' };
+				args.push("--rmi", rmi);
+			}
+		}
 		if (!folder) return { ok: false, error: "this workspace has no folder" };
 		return cliResult(await run(cli, args, { cwd: folder, timeoutMs: 120_000 }));
 	}

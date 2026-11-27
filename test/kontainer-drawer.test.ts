@@ -213,7 +213,7 @@ test("a right press opens the menu without the selection or the inspector follow
 	assert.match(handler, /ctxOpen\(/, "it opens the menu on the node it read");
 	// Every item runs against the copy the menu held at the press, never against a selection.
 	assert.match(kontainerSource, /ctxHeld = \{ kind, id: entity\.id, node: \{ \.\.\.entity \} \};/, "the menu keeps its own snapshot of the node");
-	assert.match(kontainerSource, /const item = CTX_MENUS\[held\.kind\]\?\.\(held\.node\)\.find\(\(one\) => one\.id === id\);/, "and every press runs against that snapshot");
+	assert.match(kontainerSource, /for \(const one of CTX_MENUS\[ctxHeld\.kind\]\?\.\(ctxHeld\.node\) \?\? \[\]\) \{/, "and every press runs against that snapshot");
 	for (const kind of ["image", "container", "port", "network", "volume", "source"]) {
 		const table = kontainerSource.match(new RegExp(`function ${kind}Ctx\\([^)]*\\) \\{[\\s\\S]*?\\n  \\}`))?.[0];
 		assert.ok(table, `the ${kind} table is found whole`);
@@ -234,8 +234,8 @@ test("Escape and a press outside put the node menu away before the tools and the
 	// The drawer's own Escape order: a sheet, then the node menu, then the tools, the filter, the selection.
 	assert.match(kontainerSource, /if \(!sheet\.hidden\) \{ sheet\.hidden = true; return true; \}\n\s*if \(!ctxMenu\.hidden\) \{[^\n]*ctxClose\(\);[^\n]*return true; \}\n\s*if \(!toolsMenu\.hidden\)/, "the sheet goes first, the node menu second, the tools third");
 	assert.match(kontainerSource, /if \(!ctxMenu\.hidden\) \{[^\n]*const id = ctxHeld\?\.id \?\? state\.selected\?\.id;[^\n]*focusNode\(id\);[^\n]*return true; \}/, "and the keyboard comes back to the card the menu was opened on");
-	assert.match(kontainerSource, /document\.addEventListener\("pointerdown", \(event\) => \{\n\s*if \(ctxMenu\.hidden\) return;\n\s*if \(event\.target\.closest\?\.\("#kCtxMenu"\)\) return;\n\s*ctxClose\(\);/, "a press anywhere else closes it, the files menu's own shape");
-	assert.match(kontainerSource, /if \(event\.key === "Tab"\) \{ ctxClose\(\); return; \}/, "Tab puts it away");
+	assert.match(kontainerSource, /document\.addEventListener\("pointerdown", \(event\) => \{\n\s*if \(ctxMenu\.hidden\) return;\n\s*if \(event\.target\.closest\?\.\("#kCtxMenu"\) \|\| event\.target\.closest\?\.\("\.k-ctx-sub"\)\) return;\n\s*ctxClose\(\);/, "a press anywhere else closes it, the files menu's own shape");
+	assert.match(kontainerSource, /if \(event\.key === "Tab"\) \{ ctxClose\(\); return true; \}/, "Tab puts it away");
 	assert.match(kontainerSource, /const step = event\.key === "ArrowDown" \? 1 : -1;\n\s*buttons\[\(at \+ step \+ buttons\.length\) % buttons\.length\]\?\.focus\(\);/, "the two arrows walk the items that can act");
 });
 
@@ -348,13 +348,30 @@ test("sourceCtx runs against the snapshot, and only preview opens the inspector"
 	assert.doesNotMatch(table, /state\.selected/, "the source menu reads no selection");
 	assert.match(table, /\{ id: "openFile", label: "open file", run: \(\) => openSourceFile\(src\.relPath\) \}/, "open file hands the path to the board");
 	assert.match(table, /\{ id: "copyPath", label: "copy path", run: \(\) => copyText\(src\.relPath\) \}/, "and copies it");
-	assert.match(table, /action: "compose\.up", file: src\.relPath/, "compose up names the file");
-	assert.match(table, /action: "compose\.restart", file: src\.relPath/, "restart does too");
-	assert.match(table, /action: "compose\.down", file: src\.relPath/, "down does too");
-	assert.match(table, /disabled: src\.unbuilt, hint: "no stack containers are up"/, "down says why it is greyed on an unbuilt stack");
+	assert.match(table, /\{ id: "up", label: "compose up", hint: "four ways to start this stack", children: \[/, "up is a verb family, not a single press");
+	assert.match(table, /\{ id: "upDetached", label: "up -d"/, "the first child is today's default");
+	assert.match(table, /action: "compose\.up", file: src\.relPath, build: true/, "up -d --build asks the server to rebuild");
+	assert.match(table, /execToTerminal\(\{ mode: "compose-up", composeFile: src\.relPath, build: true \}\)/, "attached up --build goes to the terminal");
+	assert.match(table, /action: "compose\.restart", file: src\.relPath/, "restart names the file");
+	assert.match(table, /\{ id: "down", label: "compose down", danger: true, disabled: src\.unbuilt/, "down is a family too, greyed on an unbuilt stack");
+	assert.match(table, /action: "compose\.down", file: src\.relPath, volumes: true, rmi: "local"/, "the full clean carries both flags");
 	assert.match(table, /execToTerminal\(\{ mode: "compose-logs", composeFile: src\.relPath \}\)/, "logs go to the terminal");
-	assert.match(table, /openSheet\("build", \{ dockerfile: src\.relPath, context: src\.dir === "\.\/" \? "\." : src\.dir\.replace/, "a build opens the sheet prefilled, context and all");
+	assert.match(table, /\{ id: "build", label: "build image", hint: "two ways to build this image", children: \[/, "a dockerfile's build is a family as well");
+	assert.match(table, /openSheet\("build", \{ dockerfile: src\.relPath, context: src\.dir === "\.\/" \? "\." : src\.dir\.replace/, "build opens the sheet prefilled, context and all");
 	assert.match(table, /noCache: true/, "and the no-cache build carries it");
+});
+
+test("the node menu opens a second level beside the parent row", () => {
+	assert.match(kontainerSource, /function ctxSubOpen\(item, anchor\) \{/, "the second level has a builder");
+	assert.match(kontainerSource, /button\.setAttribute\("aria-haspopup", "true"\)\;/, "a parent says it has more");
+	assert.match(kontainerSource, /button\.append\(el\("span", "k-ctx-arrow", "▸"\)\);/, "and shows the arrow");
+	assert.match(kontainerSource, /button\.addEventListener\("mouseenter", \(\) => ctxSubOpen\(item, button\)\);/, "hover opens it");
+	assert.match(kontainerSource, /event\.key === "ArrowRight"/, "the right arrow opens it from the keyboard");
+	assert.match(kontainerSource, /event\.key === "ArrowLeft" && root === ctxSub/, "and the left arrow steps back");
+	assert.match(kontainerSource, /const child = one\.children\?\.find\(\(c\) => c\.id === id\);/, "leaf ids are found inside families");
+	assert.match(kontainerSource, /if \(!item \|\| item\.disabled \|\| !item\.run\) return;/, "a parent row itself never runs");
+	assert.match(kontainerSource, /if \(item\.hint\) button\.title = item\.hint;/, "every row carries its tooltip");
+	assert.match(kontainerCss, /\.k-ctx-sub \{ position:fixed;/, "the second level is positioned like the menu");
 });
 
 test("the image menu runs a disposable shell in the terminal drawer", () => {
