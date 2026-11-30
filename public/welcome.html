@@ -112,7 +112,7 @@
         <option value="name-asc">name A→Z</option>
         <option value="name-desc">name Z→A</option>
       </select>
-      <button type="button" class="omni-browse" id="browseBtn" title="Pick a folder with the machine's own dialog (POST /pick-folder)">
+      <button type="button" class="omni-browse" id="browseBtn" title="Pick a folder on the host machine in this tab">
         browse…
       </button>
     </div>
@@ -140,6 +140,36 @@
       </div>
       <span class="foot-selected-path" id="selectedPathReadout"></span>
     </footer>
+
+    <!-- In-tab folder picker: the host folder dialog fails or opens on the wrong display over a
+         remote link, so this browser reads folders from the daemon's own listing instead. -->
+    <div id="folderPicker" class="folder-picker" role="dialog" aria-modal="true" aria-label="Choose a folder" hidden>
+      <div class="folder-picker-backdrop" id="folderPickerBackdrop"></div>
+      <div class="folder-picker-panel">
+        <header class="folder-picker-head">
+          <span class="folder-picker-title">Choose a folder</span>
+          <button type="button" class="folder-picker-close" id="folderPickerClose" aria-label="Close folder picker" title="Close (Esc)">×</button>
+        </header>
+        <div class="folder-picker-toolbar">
+          <button type="button" class="folder-picker-btn" id="folderPickerUp" title="Go to the parent folder">↑ up</button>
+          <button type="button" class="folder-picker-btn" id="folderPickerHome" title="Go to the home folder">⌂ home</button>
+          <span class="folder-picker-path" id="folderPickerPath"></span>
+        </div>
+        <div class="folder-picker-toolbar">
+          <input id="folderPickerFilter" class="folder-picker-filter" type="text" spellcheck="false" autocomplete="off" placeholder="Filter folders…" aria-label="Filter folders" />
+          <label class="folder-picker-dots" title="Include dotfiles (folders starting with .)">
+            <input type="checkbox" id="folderPickerDots" /> show hidden
+          </label>
+        </div>
+        <p class="folder-picker-status" id="folderPickerStatus" role="status" hidden></p>
+        <ul class="folder-picker-list" id="folderPickerList" role="listbox" aria-label="Folders"></ul>
+        <p class="folder-picker-empty" id="folderPickerEmpty" hidden>No folders here — type to filter, or press ↑ up / home.</p>
+        <footer class="folder-picker-foot">
+          <button type="button" class="folder-picker-btn" id="folderPickerCancel">Cancel</button>
+          <button type="button" class="folder-picker-btn is-primary" id="folderPickerSelect">Select this folder</button>
+        </footer>
+      </div>
+    </div>
   </section>
 </main>
 
