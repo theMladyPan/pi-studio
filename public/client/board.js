@@ -3855,7 +3855,7 @@ function makeCard(data, quiet = false) {
   });
 
   grip.addEventListener("pointerdown", (event) => {
-    if (event.button !== 0) return;
+    if (event.button !== 0 || mobileOn()) return;
     event.stopPropagation();
     event.preventDefault();
     const sx = event.clientX;
@@ -4065,6 +4065,9 @@ function dragGroup(card) {
 function startCardDrag(card, event) {
   // The text is not being selected, so the browser must not start selecting it.
   event.preventDefault();
+  // There is no canvas to drag on at a narrow width, and a drag there would measure and save
+  // the presentation instead of the board. The gestures stay desktop-only.
+  if (mobileOn()) return;
   const group = dragGroup(card);
   for (const other of group) other.classList.add("dragging");
   const sx = event.clientX;
@@ -4336,6 +4339,7 @@ function paintCard(entry, data) {
   if (pausedOnly(entry.data, data)) {
     entry.data = data;
     entry.subEl.textContent = questionSub(data);
+    syncMobileTile(entry);
     return;
   }
   entry.data = data;
@@ -4421,6 +4425,7 @@ function paintCard(entry, data) {
   paintThread(entry, data);
   fitContent(entry, data);
   syncRailCard(entry);
+  syncMobileTile(entry);
 }
 
 /**
@@ -4429,6 +4434,9 @@ function paintCard(entry, data) {
  * resized keeps that size. An answered sticky does the same for its reply.
  */
 function fitContent(entry, data) {
+  // The narrow presentation fixes the open card to the screen, so growing and saving a
+  // measured size here would write the presentation into the saved rect. Desktop growth only.
+  if (mobileOn()) return;
   if (entry.card.dataset.sized === "user" || entry.card.classList.contains("mini")) return;
   // An answer still being written would make the card grow, and grow it again, and every growth
   // writes this card's place to the daemon. It fits once, when the run has settled.
@@ -4559,10 +4567,14 @@ function applyMessage(data, quiet = false) {
   // centring below, so no scroll into view is needed (and the viewport cannot scroll).
   // A question blocks the agent, so it lands under the eye and the keyboard. A replay brings
   // back cards the user already has, so it never pulls the view or steals the focus.
-  // A question already on screen keeps the view: a second one must not pull it away.
-  const onScreen = [...byId.values()].some(
-    (record) => record !== entry && record.data.type === "question" && record.data.status === "open" && isVisible(record.card),
-  );
+  // A question already on screen keeps the view: a second one must not pull it away. On the
+  // narrow presentation an open card is on screen instead, so a second question never pulls
+  // the reader out of the card being read; from the picker it lands as it always does.
+  const onScreen = mobileOn()
+    ? mobileId !== null
+    : [...byId.values()].some(
+        (record) => record !== entry && record.data.type === "question" && record.data.status === "open" && isVisible(record.card),
+      );
   if (!replaying && !quiet && data.type === "question" && data.status === "open" && !onScreen && !typingSomewhere()) {
     // One frame later: fitContent grows the card in its own rAF, so centring now would measure
     // the default height and leave the lower options under the fold.
@@ -4681,6 +4693,7 @@ function dropCard(entry) {
   paintSelection();
   paintFocus();
   scheduleMap();
+  mobileCardDropped(record.id);
 }
 
 /** Free the rectangle a closed card was holding so later cards can fill the gap. */
@@ -4693,6 +4706,9 @@ function releaseSpot(card) {
 
 /** Deliberate re-pack of everything, only ever triggered by the user. */
 function tidy() {
+  // Desktop-only: re-packing measures and writes saved rects, which the narrow presentation
+  // never does. Nothing to re-pack into while the canvas is hidden.
+  if (mobileOn()) return;
   occupied.length = 0;
   const ordered = [...cards].sort((a, b) => (a.dataset.kind === "html" ? -1 : 0) - (b.dataset.kind === "html" ? -1 : 0));
   let cursor = { x: 60, y: 60 };
@@ -4770,7 +4786,8 @@ function recomputePill() {
 function jumpToFresh() {
   const record = attentionCard();
   if (!record) return;
-  view.k = Math.min(1.1, Math.max(view.k, 0.6));
+  // The narrow presentation opens the card itself; the zoom below is the desktop canvas's.
+  if (!mobileOn()) view.k = Math.min(1.1, Math.max(view.k, 0.6));
   // A question takes the keyboard with it, the way it does when it arrives.
   if (questionWants(record.data)) centreQuestion(record);
   else centerOn(record);
@@ -4827,6 +4844,452 @@ function reveal(node) {
 function updateEmpty() {
   if (emptyHint) emptyHint.style.display = cards.length ? "none" : "grid";
 }
+
+// ---------- mobile picker: the decisions -----------------------------------
+/**
+ * The mobile picker's decisions, and none of its paint: which cards belong to one thread
+ * group, which card stands for a group with no thread card of its own, the short words a tile
+ * carries, and the next card in a group. Every function here takes what it needs as an argument
+ * and touches no page, so `test/mobile-picker.test.ts` loads this block whole and drives it
+ * directly. It must therefore keep calling nothing of the board's while it is being defined.
+ *
+ * Ownership follows the wire: a thread card (`sticky`) is its own group; anything else belongs
+ * to `ownerThread`, then `threadRoot`, then `answersWith.thread` — the same walk `windowOf`
+ * reads. `parentThread` is lineage (where a child came from), never ownership, so it groups
+ * nothing: a child thread is a group of its own, which is how the rail's lineage list is told
+ * apart from the card that answers for it. A card nothing owns is the unattached `Board`
+ * group, and it comes last however early it arrived.
+ */
+
+/** The group key for cards no thread claims. */
+const MOBILE_BOARD_GROUP = "__board__";
+/** The tile's words stop here, so a tile is three lines of one sentence at most. */
+const MOBILE_SNIPPET_MAX = 140;
+
+/** The thread a card belongs to. `sticky` decides for itself; the wire decides for the rest. */
+function mobileOwnerOf(id, type, data) {
+  if (type === "sticky") return id;
+  const owner = data?.ownerThread || data?.threadRoot || data?.answersWith?.thread || "";
+  return owner && owner !== id ? owner : "";
+}
+
+/** Plain words from one wire field, collapsed to one lane and cut to the tile's share. */
+function mobileLane(words) {
+  const flat = String(words ?? "").replace(/\s+/g, " ").trim();
+  if (flat.length <= MOBILE_SNIPPET_MAX) return flat;
+  return `${flat.slice(0, MOBILE_SNIPPET_MAX - 1).trimEnd()}…`;
+}
+
+/** The short words a tile carries for its card: the newest words the card already says. */
+function mobileSnippet(data) {
+  const d = data || {};
+  if (d.type === "sticky") {
+    const turns = Array.isArray(d.turns) ? d.turns : [];
+    const last = turns[turns.length - 1];
+    return mobileLane(last?.reply || last?.text || d.reply || d.text) || "thread";
+  }
+  if (d.type === "question") {
+    const asked = Array.isArray(d.questions) ? d.questions : [];
+    return mobileLane(asked[0]?.question || d.text || d.question) || "question";
+  }
+  if (d.type === "html") {
+    return mobileLane(String(d.html ?? "").replace(/<[^>]*>/g, " ")) || mobileLane(d.title) || "html page";
+  }
+  // A note: its first worded line, without the marks that say it is a heading or a quote.
+  const line = String(d.markdown ?? "")
+    .split("\n")
+    .map((part) => part.trim().replace(/^[#>\-+*]\s*/, "").trim())
+    .find((part) => part);
+  return mobileLane(line) || "note";
+}
+
+/**
+ * Groups for the picker: `entries` in cards-array order (arrival order, stable across ordinary
+ * repaints), `exists` naming whether a group key names a card on the board, and `activeId` the
+ * card the board is reading. The conversation being read comes first, the unattached board
+ * group last, everything else in arrival order. Inside a group the surface comes first: the
+ * key itself when it names a card (a thread, or the note cards cascade under), otherwise for
+ * a thread with no card of its own the first card answering for it, the way `cardOfThread`
+ * reads it — so a hidden thread still stands somewhere.
+ */
+function mobileGroups(entries, exists, activeId) {
+  const order = new Map();
+  entries.forEach((entry, at) => order.set(entry.id, at));
+  const byKey = new Map();
+  for (const entry of entries) {
+    const key = mobileOwnerOf(entry.id, entry.type, entry.data) || MOBILE_BOARD_GROUP;
+    let group = byKey.get(key);
+    if (!group) {
+      group = { key, cards: [] };
+      byKey.set(key, group);
+    }
+    group.cards.push(entry);
+  }
+  const activeEntry = entries.find((entry) => entry.id === activeId);
+  const activeKey = activeEntry
+    ? mobileOwnerOf(activeEntry.id, activeEntry.type, activeEntry.data) || MOBILE_BOARD_GROUP
+    : "";
+  // The card a group heads stands at the head of its own group: a note cards cascade under
+  // names itself there even when nothing owns it, so it leaves the unattached group. Only an
+  // unattached head is pulled across: a head another thread owns stays where its owner puts
+  // it, and the group below reads under its own first card instead.
+  const boardGroup = byKey.get(MOBILE_BOARD_GROUP);
+  if (boardGroup) {
+    for (const group of byKey.values()) {
+      if (group === boardGroup || !exists(group.key)) continue;
+      const at = boardGroup.cards.findIndex((entry) => entry.id === group.key);
+      if (at < 0) continue;
+      const [head] = boardGroup.cards.splice(at, 1);
+      group.cards.unshift(head);
+    }
+  }
+  const groups = [...byKey.values()]
+    .filter((group) => group.cards.length)
+    .map((group) => {
+    const board = group.key === MOBILE_BOARD_GROUP;
+    // The key itself stands for the group only when it is one of its cards (a thread, or an
+    // unattached cascade head pulled above): a head another thread owns is not here, so the
+    // surface is a card of this group — the first answering for the key when the key names
+    // nothing, the first card as it stands otherwise.
+    const surface = board
+      ? ""
+      : group.cards.some((entry) => entry.id === group.key)
+        ? group.key
+        : (group.cards.find((entry) => entry.data?.answersWith?.thread === group.key)?.id ??
+          group.cards[0]?.id ??
+          "");
+    const cards = surface && surface !== group.cards[0]?.id
+      ? [group.cards.find((entry) => entry.id === surface), ...group.cards.filter((entry) => entry.id !== surface)]
+      : group.cards;
+    const surfaceEntry = cards.find((entry) => entry.id === surface);
+    const label = board
+      ? "Board"
+      : (surfaceEntry?.title || (surfaceEntry?.type === "sticky" ? "new thread" : "card"));
+    return {
+      key: group.key,
+      board,
+      surface,
+      label,
+      cards: cards.map((entry) => entry.id),
+      firstAt: Math.min(...group.cards.map((entry) => order.get(entry.id))),
+    };
+  });
+  groups.sort((a, b) => {
+    if (a.key === activeKey && b.key !== activeKey) return -1;
+    if (b.key === activeKey && a.key !== activeKey) return 1;
+    if (a.board !== b.board) return a.board ? 1 : -1;
+    return a.firstAt - b.firstAt;
+  });
+  return groups.map(({ firstAt, ...rest }) => rest);
+}
+
+/**
+ * The next card in a group, or the one before it: neighbours are read from the group as it
+ * stands, so ordinary repaints never shift the ends and there is no wrap and no hop between
+ * groups. An end, or a card not in the group, answers `null`.
+ */
+function mobileStep(group, currentId, delta) {
+  if (!group?.cards?.length) return null;
+  const at = group.cards.indexOf(currentId);
+  if (at < 0) return null;
+  return group.cards[at + delta] ?? null;
+}
+
+/**
+ * A tile's status: the one state word the card already owns (`railState`), read through the
+ * state the caller hands in so the tile and the rail row cannot disagree.
+ */
+function mobileStatus(entry, stateOf) {
+  return stateOf(entry);
+}
+
+/** The decisions block, handed to the test as one core, the way the explorer's is. */
+const mobileCore = {
+  ownerOf: mobileOwnerOf,
+  snippet: mobileSnippet,
+  groups: mobileGroups,
+  step: mobileStep,
+  status: mobileStatus,
+  BOARD_GROUP: MOBILE_BOARD_GROUP,
+};
+// ---------- mobile picker: the decisions end -------------------------------
+
+// ---------- mobile picker ---------------------------------------------------
+/**
+ * At a narrow width the board is a picker: tiles grouped by thread, one tap opening the card
+ * the board already drew, at the size of the screen in front of the reader.
+ *
+ * Nothing here re-draws a card: an open card is the DOM `makeCard` built — frames and fields
+ * included — kept in `#world` and restyled to the viewport by CSS alone, so an html card keeps
+ * its frame rather than loading its page again. Desktop geometry, `view.k/x/y` and saved rects
+ * are left untouched: no `placeCard`, no `saveLayout`, no `fitAll` here, and the pan, zoom and
+ * drag paths steady the view rather than move it while the picker is up. Only the explicit
+ * path — `centerOn`, and what calls it (links, the pill, a new thread, the ask pill) — opens
+ * a card on mobile; boot auto-fit frames and opens nothing, the way it always did.
+ */
+const mobileMql = window.matchMedia("(max-width: 720px)");
+/** Whether the narrow presentation is up. Every mobile touch reads this and nothing else. */
+const mobileOn = () => mobileMql.matches;
+/** The card that is open in the narrow presentation; `null` reads the picker. */
+let mobileId = null;
+/** The card "All cards" highlights: the last one opened, kept while the picker reads. */
+let lastMobileId = null;
+/** The picker's own scroll, saved as a card opens and put back as it closes. */
+let pickerScroll = 0;
+/** One tile per card, keyed by card id, updated in place as cards repaint. */
+const mobileTiles = new Map();
+
+/**
+ * The widest the screen in front of the reader may be: the visual viewport, so a keyboard caps
+ * the open card rather than covering it. Published for the mobile CSS alone.
+ */
+const setMobileViewport = () => {
+  const height = Math.round(window.visualViewport?.height ?? window.innerHeight);
+  document.documentElement.style.setProperty("--mvh", `${height}px`);
+};
+window.visualViewport?.addEventListener("resize", setMobileViewport);
+window.addEventListener("resize", setMobileViewport);
+setMobileViewport();
+
+/** Cards in board order, as the decisions read them: arrival order, never repaint order. */
+function mobileEntries() {
+  const entries = [];
+  for (const cardEl of cards) {
+    const entry = byId.get(cardEl.dataset.id);
+    if (!entry) continue;
+    entries.push({ id: entry.id, type: entry.data.type, title: entry.titleEl.textContent, data: entry.data });
+  }
+  return entries;
+}
+
+/** Groups for the picker now: the conversation being read first, the unattached last. */
+function mobileGroupsNow() {
+  const active = document.querySelector(".card.active");
+  const activeId = active?.dataset.id || lastMobileId || mobileId || "";
+  return mobileCore.groups(mobileEntries(), (key) => byId.has(key), activeId);
+}
+
+const mobileGroupsEl = document.getElementById("mobileGroups");
+const mobileScrollEl = document.getElementById("mobileScroll");
+const mobilePickerEl = document.getElementById("mobilePicker");
+const mobileBarEl = document.getElementById("mobileBar");
+const mobileBackEl = document.getElementById("mobileBack");
+const mobilePrevEl = document.getElementById("mobilePrev");
+const mobileNextEl = document.getElementById("mobileNext");
+const mobilePosEl = document.getElementById("mobilePos");
+
+/** What one tile says for its card: the words the card already painted, written as text. */
+function paintMobileTile(held, entry) {
+  held.title.textContent = entry.titleEl.textContent;
+  held.preview.textContent = mobileCore.snippet(entry.data);
+  const { text, wants } = mobileCore.status(entry, railState);
+  held.status.textContent = text;
+  held.node.classList.toggle("wants", wants);
+}
+
+/** One tile for a card, built into the groups on the full pass and patched in place after. */
+function mobileTileFor(entry) {
+  const node = el("button", "mobile-tile");
+  node.type = "button";
+  const title = el("span", "mobile-title");
+  const preview = el("span", "mobile-preview");
+  const status = el("span", "mobile-status");
+  node.append(title, preview, status);
+  node.addEventListener("click", () => openMobileCard(entry.id));
+  const held = { node, title, preview, status };
+  mobileTiles.set(entry.id, held);
+  return held;
+}
+
+/** Rebuild the groups from the cards on the board, keeping the scroll where it was. */
+function renderMobilePicker() {
+  if (!mobileOn()) return;
+  const top = mobileScrollEl.scrollTop;
+  mobileTiles.clear();
+  const sections = mobileGroupsNow().map((group) => {
+    const section = el("section", "mobile-group");
+    const head = el("p", "mobile-group-head");
+    const name = el("span", "mobile-group-name");
+    name.textContent = group.label;
+    const count = el("span", "mobile-group-count");
+    count.textContent = String(group.cards.length);
+    head.append(name, count);
+    const grid = el("div", "mobile-tiles");
+    for (const id of group.cards) {
+      const entry = byId.get(id);
+      if (!entry) continue;
+      const held = mobileTileFor(entry);
+      paintMobileTile(held, entry);
+      grid.appendChild(held.node);
+    }
+    section.append(head, grid);
+    return section;
+  });
+  if (!sections.length) {
+    const empty = el("p", "mobile-empty");
+    empty.textContent = "no cards yet — press + or t to start a thread";
+    sections.push(empty);
+  }
+  mobileGroupsEl.replaceChildren(...sections);
+  updateMobileCurrent();
+  mobileScrollEl.scrollTop = top;
+}
+
+/** A repaint refreshes its tile in place; a card the grid has never seen rebuilds the groups. */
+function syncMobileTile(entry) {
+  if (!mobileOn() || !entry) return;
+  const held = mobileTiles.get(entry.id);
+  if (!held) {
+    renderMobilePicker();
+    return;
+  }
+  paintMobileTile(held, entry);
+}
+
+/** The last opened card wears the picker ring, so "All cards" lands where the reader left. */
+function updateMobileCurrent() {
+  for (const [id, held] of mobileTiles) {
+    held.node.setAttribute("aria-current", id === lastMobileId ? "true" : "false");
+  }
+}
+
+/**
+ * Open the card the board already drew, at the screen in front of the reader. The choice that
+ * opened it (a tap, a link, the pill, `t`) has already picked it; this only shows it, and the
+ * picker's scroll is saved first so they can be put back. Returns whether the card opened.
+ */
+function openMobileCard(id) {
+  if (!mobileOn()) return false;
+  const entry = byId.get(id);
+  if (!entry) return false;
+  if (!mobileId) pickerScroll = mobileScrollEl.scrollTop;
+  mobileId = id;
+  lastMobileId = id;
+  for (const cardEl of cards) cardEl.classList.toggle("mobile-open", cardEl.dataset.id === id);
+  document.body.classList.add("mobile-open");
+  mobilePickerEl.classList.remove("on");
+  mobileBarEl.classList.add("on");
+  selectCard(entry.card);
+  flashCard(entry.card);
+  syncMobileBar();
+  return true;
+}
+
+/**
+ * "All cards": back to the grid, at the scroll it had, with the last card marked. A card
+ * opened from elsewhere (a link, the pill) may sit away from the kept scroll, so it is come
+ * to the short way rather than leaving the ring off screen.
+ */
+function backMobile() {
+  if (!mobileId) return;
+  mobileId = null;
+  document.body.classList.remove("mobile-open");
+  for (const cardEl of cards) cardEl.classList.remove("mobile-open");
+  mobileBarEl.classList.remove("on");
+  mobilePickerEl.classList.add("on");
+  mobileScrollEl.scrollTop = pickerScroll;
+  updateMobileCurrent();
+  const held = mobileTiles.get(lastMobileId);
+  if (held) {
+    const grid = mobileScrollEl.getBoundingClientRect();
+    const box = held.node.getBoundingClientRect();
+    if (box.bottom < grid.top || box.top > grid.bottom) {
+      held.node.scrollIntoView({ block: "nearest" });
+    }
+  }
+}
+
+/** The next card in this group, or the one before it. No wrap, no hop between groups. */
+function stepMobile(delta) {
+  if (!mobileId) return;
+  const group = mobileGroupsNow().find((held) => held.cards.includes(mobileId));
+  const next = mobileCore.step(group ?? null, mobileId, delta);
+  if (next) openMobileCard(next);
+}
+
+/** The bar reads like the groups do: group name and place, ends disabled. */
+function syncMobileBar() {
+  if (!mobileId) return;
+  const group = mobileGroupsNow().find((held) => held.cards.includes(mobileId));
+  if (!group) return;
+  const at = group.cards.indexOf(mobileId);
+  mobilePosEl.textContent = `${group.label} · ${at + 1}/${group.cards.length}`;
+  mobilePrevEl.disabled = at <= 0;
+  mobileNextEl.disabled = at >= group.cards.length - 1;
+}
+
+mobileBackEl.addEventListener("click", backMobile);
+mobilePrevEl.addEventListener("click", () => stepMobile(-1));
+mobileNextEl.addEventListener("click", () => stepMobile(1));
+
+/**
+ * A snapshot rebuilds the cards, so the open card is looked for again: the same id opens its
+ * new DOM, and a card that is no longer here leaves the reader at the grid. An ordinary
+ * repaint never comes through here — the card stays open and its tile is patched instead.
+ */
+function reconcileMobile() {
+  if (!mobileOn()) return;
+  if (mobileId && !byId.has(mobileId)) {
+    mobileId = null;
+    document.body.classList.remove("mobile-open");
+    for (const cardEl of cards) cardEl.classList.remove("mobile-open");
+    mobileBarEl.classList.remove("on");
+    mobilePickerEl.classList.add("on");
+  } else if (mobileId) {
+    for (const cardEl of cards) cardEl.classList.toggle("mobile-open", cardEl.dataset.id === mobileId);
+    mobilePickerEl.classList.remove("on");
+    mobileBarEl.classList.add("on");
+  } else {
+    mobilePickerEl.classList.add("on");
+    mobileBarEl.classList.remove("on");
+  }
+  renderMobilePicker();
+  if (!mobileId) mobileScrollEl.scrollTop = pickerScroll;
+}
+
+/**
+ * A closed card leaves the groups; the open one leaving sends the reader back to the grid at
+ * the kept scroll. Called where the card leaves the board, so a close elsewhere lands here too.
+ */
+function mobileCardDropped(id) {
+  if (!mobileOn()) return;
+  if (mobileId === id) {
+    mobileId = null;
+    document.body.classList.remove("mobile-open");
+    mobileBarEl.classList.remove("on");
+    mobilePickerEl.classList.add("on");
+    mobileScrollEl.scrollTop = pickerScroll;
+  }
+  renderMobilePicker();
+}
+
+/**
+ * A width that crosses the breakpoint keeps what it had: an open card stays open at the new
+ * width, the grid stays the grid, both ways across. Off the narrow width the mobile classes
+ * go and the desktop view — never moved — is what was there.
+ */
+function mobileBreakpoint() {
+  if (!mobileOn()) {
+    document.body.classList.remove("mobile-open");
+    mobilePickerEl.classList.remove("on");
+    mobileBarEl.classList.remove("on");
+    return;
+  }
+  if (mobileId) {
+    for (const cardEl of cards) cardEl.classList.toggle("mobile-open", cardEl.dataset.id === mobileId);
+    mobilePickerEl.classList.remove("on");
+    mobileBarEl.classList.add("on");
+  } else {
+    mobilePickerEl.classList.add("on");
+    mobileBarEl.classList.remove("on");
+  }
+  renderMobilePicker();
+}
+mobileMql.addEventListener("change", mobileBreakpoint);
+
+// A narrow tab starts at the picker, never inside a card.
+if (mobileOn()) mobileBreakpoint();
+
 
 // ---------- view ---------------------------------------------------------
 /**
@@ -5140,6 +5603,11 @@ function flashCard(card) {
 
 /** Centre the view on a card and ring it, so a reference lands where it points. */
 function centerOn(record) {
+  // On the narrow presentation the explicit path opens the card; the desktop view is never moved.
+  if (mobileOn()) {
+    openMobileCard(record.id);
+    return;
+  }
   const card = record.card;
   const width = viewport.clientWidth;
   const height = viewport.clientHeight;
@@ -5156,6 +5624,12 @@ function centerOn(record) {
 
 /** Centre a question and put the keyboard on its choices, so the number keys are one press away. */
 function centreQuestion(record) {
+  // On the narrow presentation the card opens in place and the choices take the keyboard.
+  if (mobileOn()) {
+    openMobileCard(record.id);
+    markChoice(record, 0);
+    return;
+  }
   // The rule jumpToFresh uses: never arrive so far out that the ring and the text stop reading.
   view.k = Math.min(1.1, Math.max(view.k, 0.6));
   centerOn(record);
@@ -5582,10 +6056,22 @@ viewport.addEventListener("wheel", (event) => {
       scroller.scrollTop += step;
       return;
     }
+    // At a narrow width the open card shows the screen, not the canvas: the wheel already
+    // scrolled its column, and at its end it stays there rather than panning a view that
+    // nobody sees. The fold the desktop resumes with is never moved.
+    if (mobileOn()) {
+      event.preventDefault();
+      return;
+    }
     event.preventDefault();
     view.x -= wheelPixels(event, event.deltaX);
     view.y -= wheelPixels(event, event.deltaY);
     applyView();
+    return;
+  }
+  // Ctrl (or command) plus wheel zooms, so at a narrow width there is no canvas zoom to take.
+  if (mobileOn()) {
+    event.preventDefault();
     return;
   }
   event.preventDefault();
@@ -5736,6 +6222,8 @@ addEventListener("blur", () => heldModifier(false));
 document.addEventListener("pointerdown", (event) => {
   if (event.button !== 1 || !(event.target instanceof Element)) return;
   if (event.target.closest(".sheet")) return;
+  // The picker and its bar are not the canvas either.
+  if (event.target.closest("#mobilePicker, #mobileBar")) return;
   // Chromium opens its autoscroll compass on a middle press and would keep the pointer for it.
   event.preventDefault();
   beginPan(event);
@@ -5765,6 +6253,9 @@ function boardBounds() {
 }
 
 function fitAll() {
+  // The narrow presentation shows the picker or one card, never the canvas, so framing the
+  // board here would only sort the hidden view the desktop later resumes. Desktop frames only.
+  if (mobileOn()) return;
   const bounds = boardBounds();
   if (!bounds) return;
   const { minX, minY, maxX, maxY } = bounds;
@@ -5787,6 +6278,8 @@ function fitAll() {
  * changes the zoom, because there is nothing to hold still.
  */
 function resetZoom() {
+  // Desktop-only: the narrow presentation has no canvas zoom to return to.
+  if (mobileOn()) return;
   if (!cards.length) {
     view.k = 1;
     applyView();
@@ -8831,7 +9324,8 @@ function paintReferenceRings() {
  */
 function showComposer(inst) {
   const entry = cardOf(inst);
-  if (!entry || !entry.card.classList.contains("mini")) return;
+  // On the narrow presentation a folded card still shows its field, so nothing unfolds there.
+  if (!entry || mobileOn() || !entry.card.classList.contains("mini")) return;
   setMini(entry.card, false);
   const rect = JSON.parse(entry.card.dataset.rect || "{}");
   if (Number.isFinite(rect.x) && Number.isFinite(rect.y)) void saveLayout(entry.id, rect, false);
@@ -15327,6 +15821,13 @@ function tick() {
     const entry = byId.get(id);
     if (entry) paintRailState(entry);
   }
+  // The tiles carry the same word, so they age with the rail while the picker reads.
+  if (mobileOn()) {
+    for (const id of [...mobileTiles.keys()]) {
+      const entry = byId.get(id);
+      if (entry) syncMobileTile(entry);
+    }
+  }
 }
 
 function syncTicker() {
@@ -15463,6 +15964,9 @@ function connect() {
       for (const id of [...drafts.keys()]) if (id && !byId.has(id)) drafts.delete(id);
       // Every thread comes back in the order the human chose, not the order the server lists.
       applyAllThreadOrder();
+      // A snapshot rebuilds the cards, so the open card is looked for again and the picker
+      // is drawn over the cards that came back.
+      reconcileMobile();
       sawFirstCard = (payload.cards || []).length > 0;
       // The chips say what a thread answers with, and the snapshot is the first time any thread is
       // known: without this they stay blank until some other card changes.
@@ -15526,6 +16030,7 @@ function connect() {
       hintLine(payload.text || "");
     } else if (payload.type === "clear") {
       clearBoard();
+      reconcileMobile();
     }
   };
 }
