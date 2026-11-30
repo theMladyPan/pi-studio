@@ -669,6 +669,8 @@
     nodes.folderPickerStatus.textContent = "";
     nodes.folderPicker.hidden = false;
     nodes.folderPickerFilter.focus();
+    nodes.folderPickerUp.disabled = true;
+    nodes.folderPickerSelect.disabled = true;
     void loadFolderListing(pickerPath);
   }
 
@@ -681,9 +683,10 @@
   }
 
   /** Read one folder from the daemon. An answer older than the newest request is dropped. */
-  async function loadFolderListing(path) {
+  async function loadFolderListing(path, opts = {}) {
     if (!folderPickerOpen()) return;
-    pickerPath = path;
+    const { clearFilter = false } = opts;
+    if (clearFilter) nodes.folderPickerFilter.value = "";
     const mine = ++pickerSeq;
     const params = new URLSearchParams();
     params.set("path", path);
@@ -698,11 +701,13 @@
       const data = await response.json();
       if (mine !== pickerSeq) return;
       pickerData = data;
+      pickerPath = data.path;
       renderFolderListing();
     } catch (error) {
       if (mine !== pickerSeq) return;
       nodes.folderPickerStatus.hidden = false;
       nodes.folderPickerStatus.textContent = `could not list ${path}: ${error.message || error}`;
+      if (pickerData) nodes.folderPickerPath.textContent = pickerData?.path || pickerPath;
       if (!pickerData) {
         nodes.folderPickerList.replaceChildren();
         nodes.folderPickerList.hidden = true;
@@ -722,7 +727,7 @@
       el("span", "folder-picker-row-path", entry.path),
     );
     row.addEventListener("click", () => {
-      void loadFolderListing(entry.path);
+      void loadFolderListing(entry.path, { clearFilter: true });
     });
     row.addEventListener("mouseenter", () => {
       pickerHighlight = at;
@@ -2043,16 +2048,16 @@
   nodes.back.addEventListener("click", () => showView("shelf"));
   nodes.browse.addEventListener("click", () => browse());
   nodes.folderPickerFilter.addEventListener("input", () => {
-    void loadFolderListing(pickerPath);
+    void loadFolderListing(pickerPath, { clearFilter: false });
   });
   nodes.folderPickerDots.addEventListener("change", () => {
-    void loadFolderListing(pickerPath);
+    void loadFolderListing(pickerPath, { clearFilter: false });
   });
   nodes.folderPickerUp.addEventListener("click", () => {
-    if (pickerData && pickerData.parent !== pickerData.path) void loadFolderListing(pickerData.parent);
+    if (pickerData && pickerData.parent !== pickerData.path) void loadFolderListing(pickerData.parent, { clearFilter: true });
   });
   nodes.folderPickerHome.addEventListener("click", () => {
-    void loadFolderListing(pickerData?.home || "~");
+    void loadFolderListing(pickerData?.home || "~", { clearFilter: true });
   });
   nodes.folderPickerCancel.addEventListener("click", closeFolderPicker);
   nodes.folderPickerClose.addEventListener("click", closeFolderPicker);
@@ -2106,8 +2111,10 @@
         if (active === nodes.folderPickerUp || active === nodes.folderPickerHome || active === nodes.folderPickerCancel || active === nodes.folderPickerSelect || active === nodes.folderPickerClose || active === nodes.folderPickerDots) return;
         event.preventDefault();
         const highlighted = [...nodes.folderPickerList.children][pickerHighlight];
-        if (highlighted) void loadFolderListing(highlighted.dataset.path);
-        else selectFolder();
+        if (highlighted) {
+          void loadFolderListing(highlighted.dataset.path, { clearFilter: true });
+          nodes.folderPickerFilter.focus();
+        } else selectFolder();
         return;
       }
       if (event.key === "Backspace") {
@@ -2116,7 +2123,10 @@
         if (active === nodes.folderPickerFilter && nodes.folderPickerFilter.value) return;
         if (active === nodes.folderPickerFilter || !active || active.tagName !== "INPUT") {
           event.preventDefault();
-          if (pickerData && pickerData.parent !== pickerData.path) void loadFolderListing(pickerData.parent);
+          if (pickerData && pickerData.parent !== pickerData.path) {
+            void loadFolderListing(pickerData.parent, { clearFilter: true });
+            if (pickerHighlight >= 0) nodes.folderPickerFilter.focus();
+          }
         }
         return;
       }
