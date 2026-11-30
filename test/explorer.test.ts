@@ -791,7 +791,7 @@ test("the three drawers and the tree exist in the page, and the old picker and c
 	// The editor a file opens in: its frame, the path it names, the surface it draws into, its status
 	// line and the two buttons that are its whole keyboard-free interface.
 	assert.ok(html.includes('id="exEditor" hidden role="dialog" aria-modal="true"'), "#exEditor is a modal dialog");
-	for (const id of ["exEditorTitle", "exEditorBody", "exEditorStatus", "exEditorSave", "exEditorClose"]) {
+	for (const id of ["exEditorTitle", "exEditorBody", "exEditorStatus", "exEditorSave", "exEditorClose", "exEditorResize"]) {
 		assert.ok(html.includes(`id="${id}"`), `#${id} is in the page`);
 	}
 	// The drawing a previewable file opens in, the toggle a markdown or html file carries, and the
@@ -806,6 +806,12 @@ test("the three drawers and the tree exist in the page, and the old picker and c
 	for (const dangling of ["picker.hidden", "closePicker", "drawList(", "getElementById(\"picker\")", "railShown(", "railOpenCount", "drawerCards", "cardsBtn", "railNow", "railRunning", "railCardCount", "railClosedCount"]) {
 		assert.ok(!board.includes(dangling), `no dangling reference: ${dangling}`);
 	}
+	// The panel's corner grip: a drag sizes the panel, a double-click returns it to the size it opened with.
+	const grip = board.slice(board.indexOf('document.getElementById("exEditorResize")'), board.indexOf('document.getElementById("exEditorResize")') + 2400);
+	assert.ok(grip.includes('addEventListener("pointerdown"') && grip.includes('addEventListener("pointermove"'), "the grip follows a drag");
+	assert.ok(grip.includes('addEventListener("dblclick"'), "a double-click resets the panel");
+	assert.ok(grip.includes('exEditorPanel.style.width = ""'), "the reset drops the size the drag wrote");
+	assert.ok(grip.includes('document.body.classList.add("ex-editor-resizing")'), "a drag wears the body class while it runs");
 });
 
 test("the keys panel says what the keys do, including f as the drawer and shift+f as the fit", () => {
