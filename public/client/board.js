@@ -4946,8 +4946,8 @@ function mobileSnippet(data) {
 
 /**
  * Groups for the picker: `entries` in cards-array order (arrival order, stable across ordinary
- * repaints), `exists` naming whether a group key names a card on the board, and `activeId` the
- * card the board is reading. The grid never re-ranks for the card being read: groups stand in
+ * repaints), and `exists` naming whether a group key names a card on the board. The grid never
+ * re-ranks for the card being read: groups stand in
  * arrival order with the unattached board group last, so a rebuild cannot promote a tapped group
  * or lift an unowned Board above the conversation, and the kept scroll stays where it was.
  * Inside a group the surface comes first: the
@@ -4955,9 +4955,7 @@ function mobileSnippet(data) {
  * a thread with no card of its own the first card answering for it, the way `cardOfThread`
  * reads it — so a hidden thread still stands somewhere.
  */
-function mobileGroups(entries, exists, activeId) {
-  // `activeId` marks the card being read (the picker's ring reads it); it never reorders the grid.
-  void activeId;
+function mobileGroups(entries, exists) {
   const order = new Map();
   entries.forEach((entry, at) => order.set(entry.id, at));
   const byKey = new Map();
@@ -5103,9 +5101,7 @@ function mobileEntries() {
 
 /** Groups for the picker now: arrival order, the unattached last, never re-ranked. */
 function mobileGroupsNow() {
-  const active = document.querySelector(".card.active");
-  const activeId = active?.dataset.id || lastMobileId || mobileId || "";
-  return mobileCore.groups(mobileEntries(), (key) => byId.has(key), activeId);
+  return mobileCore.groups(mobileEntries(), (key) => byId.has(key));
 }
 
 const mobileGroupsEl = document.getElementById("mobileGroups");
@@ -5119,10 +5115,21 @@ const mobilePosEl = document.getElementById("mobilePos");
 
 /** What one tile says for its card: the words the card already painted, written as text. */
 function paintMobileTile(held, entry) {
-  held.title.textContent = entry.titleEl.textContent;
-  held.preview.textContent = mobileCore.snippet(entry.data);
+  const title = entry.titleEl.textContent;
+  if (held.title.textContent !== title) held.title.textContent = title;
+  const preview = mobileCore.snippet(entry.data);
+  if (held.preview.textContent !== preview) held.preview.textContent = preview;
+  paintMobileTileStatus(held, entry);
+}
+
+/**
+ * Status only, for the per-second tick: the title and preview come from a repaint and must not be
+ * rewritten (or regrouped) every second while a card streams or settles. The state word itself
+ * ages, so it is re-read and written only when it changed.
+ */
+function paintMobileTileStatus(held, entry) {
   const { text, wants } = mobileCore.status(entry, railState);
-  held.status.textContent = text;
+  if (held.status.textContent !== text) held.status.textContent = text;
   held.node.classList.toggle("wants", wants);
 }
 
@@ -5145,7 +5152,8 @@ function renderMobilePicker() {
   if (!mobileOn()) return;
   const top = mobileScrollEl.scrollTop;
   mobileTiles.clear();
-  const sections = mobileGroupsNow().map((group) => {
+  const groups = mobileGroupsNow();
+  const sections = groups.map((group) => {
     const section = el("section", "mobile-group");
     section.dataset.key = group.key;
     const head = el("p", "mobile-group-head");
@@ -5173,14 +5181,18 @@ function renderMobilePicker() {
   mobileGroupsEl.replaceChildren(...sections);
   updateMobileCurrent();
   // A structural change rebuilds the groups while a card stands open: the bar's place and ends
-  // follow the group as it stands, the way opening the card reads them.
-  syncMobileBar();
+  // follow the group as it stands, the way opening the card reads them — from the groups just
+  // built, not a second rebuild.
+  syncMobileBar(groups.find((group) => group.cards.includes(mobileId)) ?? null);
   mobileScrollEl.scrollTop = top;
 }
 
 /** A repaint refreshes its tile in place; a card the grid has never seen rebuilds the groups. */
 function syncMobileTile(entry) {
   if (!mobileOn() || !entry) return;
+  // A snapshot replay paints every card before reconcileMobile runs once at the end: syncing the
+  // picker per card would rebuild (or at least re-read) all groups N times over the same cards.
+  if (replaying) return;
   const held = mobileTiles.get(entry.id);
   if (!held) {
     renderMobilePicker();
@@ -5205,6 +5217,9 @@ function syncMobileTile(entry) {
   const count = section.querySelector(".mobile-group-count");
   const total = String(group.cards.length);
   if (count && count.textContent !== total) count.textContent = total;
+  // A live rename of the open card's own group renames the bar too, from the group already read
+  // here rather than rebuilding the groups again inside syncMobileBar.
+  if (group.cards.includes(mobileId)) syncMobileBar(group);
 }
 
 /** The last opened card wears the picker ring, so "All cards" lands where the reader left. */
@@ -5234,6 +5249,10 @@ function openMobileCard(id) {
   updateMobileCurrent();
   selectCard(entry.card);
   flashCard(entry.card);
+  // A question reached by tile or step is read through the keyboard like one landed on the
+  // board: ringChoice gives the first choice the highlight (and takes the keyboard to the list
+  // and scrolls it into view) only when no choice is ringed yet.
+  if (questionWants(entry.data)) ringChoice(entry);
   syncMobileBar();
   return true;
 }
@@ -5277,14 +5296,16 @@ function stepMobile(delta) {
 }
 
 /** The bar reads like the groups do: group name and place, ends disabled. */
-function syncMobileBar() {
+function syncMobileBar(group) {
   if (!mobileId) return;
-  const group = mobileGroupsNow().find((held) => held.cards.includes(mobileId));
-  if (!group) return;
-  const at = group.cards.indexOf(mobileId);
-  mobilePosEl.textContent = `${group.label} · ${at + 1}/${group.cards.length}`;
+  // A caller that just built the groups hands the open card's group in (or null when there is
+  // none), so the bar does not rebuild them again; a caller with none asks for them now.
+  const held = group === undefined ? mobileGroupsNow().find((one) => one.cards.includes(mobileId)) : group;
+  if (!held || !held.cards.includes(mobileId)) return;
+  const at = held.cards.indexOf(mobileId);
+  mobilePosEl.textContent = `${held.label} · ${at + 1}/${held.cards.length}`;
   mobilePrevEl.disabled = at <= 0;
-  mobileNextEl.disabled = at >= group.cards.length - 1;
+  mobileNextEl.disabled = at >= held.cards.length - 1;
 }
 
 mobileBackEl.addEventListener("click", backMobile);
@@ -5298,6 +5319,10 @@ mobileNextEl.addEventListener("click", () => stepMobile(1));
  */
 function reconcileMobile() {
   if (!mobileOn()) return;
+  // The picker already stands open: the visible scroll is the reader's place, so the rebuild
+  // keeps it (renderMobilePicker restores it) instead of jumping to the scroll saved when a
+  // card was last opened. An open card that left still returns to that saved scroll.
+  const pickerVisible = !mobileId && mobilePickerEl.classList.contains("on");
   if (mobileId && !byId.has(mobileId)) {
     mobileId = null;
     document.body.classList.remove("mobile-open");
@@ -5317,7 +5342,7 @@ function reconcileMobile() {
     mobileBarEl.classList.remove("on");
   }
   renderMobilePicker();
-  if (!mobileId) mobileScrollEl.scrollTop = pickerScroll;
+  if (!mobileId && !pickerVisible) mobileScrollEl.scrollTop = pickerScroll;
 }
 
 /**
@@ -5707,8 +5732,12 @@ function centerOn(record) {
 function centreQuestion(record) {
   // On the narrow presentation the card opens in place and the choices take the keyboard.
   if (mobileOn()) {
+    // openMobileCard rings the first choice when none is ringed — that already took the keyboard
+    // to the list and scrolled it into view, so marking again would only repeat it. A ring the
+    // keyboard placed elsewhere still resets to the first choice here.
+    const hadRing = questionOptions(record).some((button) => button.classList.contains("hl"));
     openMobileCard(record.id);
-    markChoice(record, 0);
+    if (hadRing) markChoice(record, 0);
     return;
   }
   // The rule jumpToFresh uses: never arrive so far out that the ring and the text stop reading.
@@ -15920,11 +15949,12 @@ function tick() {
     const entry = byId.get(id);
     if (entry) paintRailState(entry);
   }
-  // The tiles carry the same word, so they age with the rail while the picker reads.
+  // The tiles carry the same word, so they age with the rail while the picker reads — status
+  // only: the full sync would rebuild all groups once per tile and rewrite every preview.
   if (mobileOn()) {
-    for (const id of [...mobileTiles.keys()]) {
+    for (const [id, held] of mobileTiles) {
       const entry = byId.get(id);
-      if (entry) syncMobileTile(entry);
+      if (entry) paintMobileTileStatus(held, entry);
     }
   }
 }
@@ -16114,6 +16144,10 @@ function connect() {
       } finally {
         replaying = wasReplaying;
       }
+      // The replaying guard skipped the per-card picker sync above, so a card put back by an
+      // undo draws its tile once here. A snapshot does not come through this branch: reconcile
+      // draws its picker once when the replay finishes.
+      if (payload.restored === true) renderMobilePicker();
       paintRuntime();
       // A quiet repaint and a card the tab already holds are not news; only an arrival or a
       // question that has just started blocking the agent is worth a blink in a background tab.

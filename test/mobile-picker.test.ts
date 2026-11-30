@@ -27,7 +27,7 @@ type State = { text: string; wants: boolean; updated: boolean };
 type MobileCore = {
 	ownerOf(id: string, type: string, data: Record<string, unknown>): string;
 	snippet(data: Record<string, unknown>): string;
-	groups(entries: Card[], exists: (key: string) => boolean, activeId: string): Group[];
+	groups(entries: Card[], exists: (key: string) => boolean): Group[];
 	step(group: Group | null, currentId: string, delta: number): string | null;
 	status(entry: unknown, stateOf: (entry: unknown) => State): State;
 	BOARD_GROUP: string;
@@ -71,7 +71,6 @@ test("a child thread is its own group: lineage is not ownership", () => {
 			card("child", "sticky", "child", { parentThread: "boss" }),
 		],
 		(key) => key === "boss" || key === "child",
-		"",
 	);
 	assert.deepEqual(groups.map((g) => g.key), ["boss", "child"]);
 	assert.deepEqual(groups[1].cards, ["child"]);
@@ -85,7 +84,6 @@ test("groups: a thread's cards gather under the thread card, surface first", () 
 			card("n2", "note", "the second note", { threadRoot: "t1" }),
 		],
 		(key) => key === "t1",
-		"",
 	);
 	assert.equal(groups.length, 1);
 	assert.equal(groups[0].key, "t1");
@@ -101,7 +99,6 @@ test("groups: a hidden thread gathers under the card that answers for it", () =>
 			card("n1", "note", "first surface", { answersWith: { thread: "hidden-1" } }),
 		],
 		() => false,
-		"",
 	);
 	assert.equal(groups.length, 1);
 	assert.equal(groups[0].key, "hidden-1");
@@ -117,7 +114,6 @@ test("groups: cards cascading under a note gather under the note", () => {
 			card("note-b", "note", "the child", { threadRoot: "note-a" }),
 		],
 		(key) => key === "note-a" || key === "note-b",
-		"",
 	);
 	assert.equal(groups.length, 1);
 	assert.equal(groups[0].surface, "note-a");
@@ -132,7 +128,6 @@ test("groups: a cascade head another thread owns stays with its thread", () => {
 			card("note-b", "note", "the child", { threadRoot: "note-a" }),
 		],
 		(key) => key === "t1" || key === "note-a",
-		"",
 	);
 	assert.deepEqual(groups.map((g) => g.key), ["t1", "note-a"]);
 	assert.deepEqual(groups[0].cards, ["t1", "note-a"]);
@@ -147,7 +142,6 @@ test("groups: an unattached card is the Board group, and it comes last", () => {
 			card("t1", "sticky", "the thread"),
 		],
 		(key) => key === "t1",
-		"",
 	);
 	assert.deepEqual(groups.map((g) => g.key), ["t1", core.BOARD_GROUP]);
 	const board = groups[1];
@@ -164,10 +158,9 @@ test("groups: the grid never re-ranks for the card being read", () => {
 		card("t1", "sticky", "the one being read"),
 	];
 	const exists = (key: string) => key === "t1" || key === "t2";
-	// Arrival order decides, whatever is being read: a rebuild must not promote a tapped group.
-	assert.deepEqual(core.groups(entries, exists, "n9").map((g) => g.key), ["t2", "t1"]);
-	assert.deepEqual(core.groups(entries, exists, "").map((g) => g.key), ["t2", "t1"]);
-	assert.deepEqual(core.groups(entries, exists, "t2").map((g) => g.key), ["t2", "t1"]);
+	// Arrival order decides: there is no active-card argument left to re-rank by, so a rebuild
+	// cannot promote a tapped group.
+	assert.deepEqual(core.groups(entries, exists).map((g) => g.key), ["t2", "t1"]);
 });
 
 test("groups: reading an unattached card never lifts Board first", () => {
@@ -176,8 +169,7 @@ test("groups: reading an unattached card never lifts Board first", () => {
 		card("n1", "note", "loose"),
 	];
 	const exists = (key: string) => key === "t1";
-	assert.deepEqual(core.groups(entries, exists, "n1").map((g) => g.key), ["t1", core.BOARD_GROUP]);
-	assert.deepEqual(core.groups(entries, exists, "").map((g) => g.key), ["t1", core.BOARD_GROUP]);
+	assert.deepEqual(core.groups(entries, exists).map((g) => g.key), ["t1", core.BOARD_GROUP]);
 });
 
 test("groups: the same cards in the same order give the same groups", () => {
@@ -186,11 +178,11 @@ test("groups: the same cards in the same order give the same groups", () => {
 		card("n1", "note", "the note", { ownerThread: "t1" }),
 	];
 	const exists = (key: string) => key === "t1";
-	assert.deepEqual(core.groups(entries, exists, ""), core.groups(entries, exists, ""));
+	assert.deepEqual(core.groups(entries, exists), core.groups(entries, exists));
 });
 
 test("groups: a fresh thread with no name yet still groups", () => {
-	const groups = core.groups([card("t1", "sticky", "")], (key) => key === "t1", "");
+	const groups = core.groups([card("t1", "sticky", "")], (key) => key === "t1");
 	assert.equal(groups.length, 1);
 	assert.equal(groups[0].label, "new thread");
 });
@@ -295,6 +287,45 @@ test("structural: the narrow presentation reads and leaves through its own state
 	assert.ok(block("mobileBreakpoint").includes("!byId.has(mobileId)"), "the breakpoint drops a removed open card");
 	// The grid stands in arrival order: no rebuild promotes the group being read.
 	assert.ok(!source.includes("activeKey"), "no group is re-ranked for the card being read");
+});
+
+test("structural: the picker hot paths stay cheap and a replay reconciles once", () => {
+	const source = readFileSync(BOARD, "utf8");
+	const block = (name: string) => {
+		const start = source.indexOf(`function ${name}(`);
+		assert.ok(start >= 0, `board.js defines ${name}`);
+		return source.slice(start, start + 2500);
+	};
+	// The per-second tick ages only the status word: no group rebuild, no preview rewrite.
+	const tick = block("tick");
+	assert.ok(tick.includes("paintMobileTileStatus(held, entry)"), "tick paints tile status only");
+	assert.ok(!tick.includes("syncMobileTile("), "tick never syncs a tile");
+	assert.ok(block("paintMobileTileStatus").includes("held.status.textContent"), "status painter reads the state word");
+	// A snapshot replay skips the per-card sync; reconcile after the replay draws the picker once.
+	assert.ok(block("syncMobileTile").includes("if (replaying) return;"), "replay skips per-card picker sync");
+	const reconcile = block("reconcileMobile");
+	assert.ok(reconcile.includes("pickerVisible"), "reconcile keeps the visible picker scroll");
+	assert.ok(reconcile.includes("!mobileId && !pickerVisible"), "saved scroll only returns when the picker was hidden");
+	// Grouping takes no active-card argument any more.
+	assert.ok(!source.includes("void activeId"), "no unused activeId argument remains");
+	assert.ok(!source.includes("mobileCore.groups(mobileEntries(), (key) => byId.has(key),"), "groups is called without an active id");
+	// A rename reaches the bar from the group already read, not a second rebuild.
+	assert.ok(block("syncMobileBar").includes("group === undefined"), "syncMobileBar accepts a precomputed group");
+	assert.ok(block("syncMobileTile").includes("syncMobileBar(group)"), "a same-group rename updates the bar from that group");
+	assert.ok(block("renderMobilePicker").includes("syncMobileBar(groups.find"), "the full rebuild hands its groups to the bar");
+});
+
+test("structural: opening a question by tile or step rings a choice, centreQuestion does not double it", () => {
+	const source = readFileSync(BOARD, "utf8");
+	const block = (name: string) => {
+		const start = source.indexOf(`function ${name}(`);
+		assert.ok(start >= 0, `board.js defines ${name}`);
+		return source.slice(start, start + 2500);
+	};
+	assert.ok(block("openMobileCard").includes("ringChoice(entry)"), "openMobileCard rings the open question's first choice");
+	const centre = block("centreQuestion");
+	assert.ok(centre.includes("hadRing"), "centreQuestion skips the mark ringChoice already placed");
+	assert.ok(centre.includes("if (hadRing) markChoice(record, 0)"), "centreQuestion still resets a ring placed elsewhere");
 });
 
 test("structural: the narrow CSS keeps every control reachable", () => {
