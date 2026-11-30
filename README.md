@@ -359,6 +359,11 @@ for that version: a version without one, or whose notes still carry a thread mar
 `[t-c70e4c65]`, is refused rather than published with a placeholder. A published version is never
 replaced: a broken release is repaired with a new version.
 
+## FAQ
+
+**Settings says "could not read the settings document from the daemon: forbidden" — and `/workspaces` and `/events` return 403 too?**
+The browser has no session cookie for that hostname. The token link trades the token for a 30-day cookie per hostname; opening the board without it, or on a different host or port than the one you signed in on, leaves the data routes with nothing to check against and they answer 403. Open the token link (printed at boot, also kept in `daemon.json`) through the exact address you will keep using, once per address.
+
 ## Layout
 
 ```
