@@ -1765,6 +1765,19 @@
     .mobile-group-count{margin-left:auto}
     .mobile-empty{padding:24px 4px;color:var(--muted);font:13px var(--mono)}
     .mobile-control{min-height:44px}
+    /* The thread starter floats over the board on threads boards: above the picker so it stays
+       tappable at this width, and the picker keeps the space under it so it never covers the
+       last tile. */
+    body.threads #newThread { z-index: 35; }
+    body.threads #mobilePicker { padding-bottom: calc(92px + env(safe-area-inset-bottom, 0px)); }
+    /* A one-session board keeps its bottom bar beside the picker: above the grid and clear of the
+       footer, so the field stays usable in both views, with the picker and the open card ending
+       where the bar begins. */
+    body:not(.threads) #composerHome { bottom: 24px; z-index: 35; }
+    body:not(.threads) #mobilePicker {
+      height: calc(var(--mvh, 100dvh) - 68px - var(--composer-h, 96px) - env(safe-area-inset-bottom, 0px)); }
+    body:not(.threads) #world > .card.mobile-open {
+      height: calc(var(--mvh, 100dvh) - 116px - var(--composer-h, 96px) - env(safe-area-inset-bottom, 0px)) !important; }
   }
 
   /* Each of the board's three animations repeats a state the text already spells out, so the board

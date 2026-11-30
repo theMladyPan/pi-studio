@@ -157,17 +157,27 @@ test("groups: an unattached card is the Board group, and it comes last", () => {
 	assert.deepEqual(board.cards, ["n1"]);
 });
 
-test("groups: the conversation being read comes first", () => {
+test("groups: the grid never re-ranks for the card being read", () => {
 	const entries = [
 		card("t2", "sticky", "later"),
 		card("n9", "note", "owned by t1", { ownerThread: "t1" }),
 		card("t1", "sticky", "the one being read"),
 	];
-	const groups = core.groups(entries, (key) => key === "t1" || key === "t2", "n9");
-	assert.deepEqual(groups.map((g) => g.key), ["t1", "t2"]);
-	// With nothing being read, arrival order decides.
-	const plain = core.groups(entries, (key) => key === "t1" || key === "t2", "");
-	assert.deepEqual(plain.map((g) => g.key), ["t2", "t1"]);
+	const exists = (key: string) => key === "t1" || key === "t2";
+	// Arrival order decides, whatever is being read: a rebuild must not promote a tapped group.
+	assert.deepEqual(core.groups(entries, exists, "n9").map((g) => g.key), ["t2", "t1"]);
+	assert.deepEqual(core.groups(entries, exists, "").map((g) => g.key), ["t2", "t1"]);
+	assert.deepEqual(core.groups(entries, exists, "t2").map((g) => g.key), ["t2", "t1"]);
+});
+
+test("groups: reading an unattached card never lifts Board first", () => {
+	const entries = [
+		card("t1", "sticky", "the thread"),
+		card("n1", "note", "loose"),
+	];
+	const exists = (key: string) => key === "t1";
+	assert.deepEqual(core.groups(entries, exists, "n1").map((g) => g.key), ["t1", core.BOARD_GROUP]);
+	assert.deepEqual(core.groups(entries, exists, "").map((g) => g.key), ["t1", core.BOARD_GROUP]);
 });
 
 test("groups: the same cards in the same order give the same groups", () => {
@@ -241,4 +251,60 @@ test("structural: the picker is scoped to the narrow presentation and the deskto
 	}
 	assert.ok(html.includes('id="mobilePicker"'), "the picker stands beside the board, not inside a card");
 	assert.ok(html.includes('id="mobileBar"'), "the open card carries its bar");
+});
+
+test("structural: the desktop layout is never written from the narrow presentation", () => {
+	const source = readFileSync(BOARD, "utf8");
+	const block = (name: string) => {
+		const start = source.indexOf(`function ${name}(`);
+		assert.ok(start >= 0, `board.js defines ${name}`);
+		// To the next top-level function is far; the first 2500 characters hold the whole body here.
+		return source.slice(start, start + 2500);
+	};
+	assert.ok(block("stack").includes("if (mobileOn()) return;"), "stack refuses the narrow presentation");
+	assert.ok(block("tidy").includes("if (mobileOn()) return;"), "tidy refuses the narrow presentation");
+	assert.ok(block("fitAll").includes("if (mobileOn()) return;"), "fitAll refuses the narrow presentation");
+	assert.ok(block("reveal").includes("if (mobileOn()) return;"), "reveal never pans the hidden desktop");
+	const fit = block("fitContent");
+	assert.ok(fit.includes("if (mobileOn()) return;"), "fitContent refuses the narrow presentation");
+	assert.ok(
+		fit.indexOf("if (mobileOn()) return;") !== fit.lastIndexOf("if (mobileOn()) return;"),
+		"fitContent guards its queued frames as well as its schedule",
+	);
+});
+
+test("structural: the narrow presentation reads and leaves through its own state", () => {
+	const source = readFileSync(BOARD, "utf8");
+	const block = (name: string) => {
+		const start = source.indexOf(`function ${name}(`);
+		assert.ok(start >= 0, `board.js defines ${name}`);
+		return source.slice(start, start + 2500);
+	};
+	// The open card is the visible question: desktop geometry must not answer that.
+	assert.ok(block("openQuestion").includes("record.id === mobileId"), "openQuestion refers to the open card");
+	// A field asked for in a hidden card opens its card instead of focusing the dark.
+	assert.ok(block("showComposer").includes("openMobileCard(entry.id)"), "showComposer opens its target");
+	// "All cards" gives up the card being read and hands the keyboard to its tile.
+	const back = block("backMobile");
+	assert.ok(back.includes("selectCard(null)"), "backMobile deselects the card left behind");
+	assert.ok(back.includes(".focus("), "backMobile restores the tile focus");
+	// Escape with nothing over the reader goes back to all cards.
+	assert.ok(source.includes("backMobile();"), "an Escape press can return to all cards");
+	// A removed id never reads as an open card, either way across the breakpoint.
+	assert.ok(block("reconcileMobile").includes("!byId.has(mobileId)"), "reconcile drops a removed open card");
+	assert.ok(block("mobileBreakpoint").includes("!byId.has(mobileId)"), "the breakpoint drops a removed open card");
+	// The grid stands in arrival order: no rebuild promotes the group being read.
+	assert.ok(!source.includes("activeKey"), "no group is re-ranked for the card being read");
+});
+
+test("structural: the narrow CSS keeps every control reachable", () => {
+	const html = readFileSync(HTML, "utf8");
+	const media = html.slice(html.indexOf("@media(max-width:720px)"));
+	// The picker stands over the thread starter's old stacking: the starter rises above it, and the
+	// grid keeps the space under it so the last tile stays tappable.
+	assert.ok(media.includes("body.threads #newThread"), "the thread starter is restacked on narrow widths");
+	assert.ok(media.includes("body.threads #mobilePicker"), "the grid keeps space for the thread starter");
+	// A one-session board keeps its bottom bar: above the grid and out of the picker's measure.
+	assert.ok(media.includes("body:not(.threads) #composerHome"), "the bottom bar stays usable narrow");
+	assert.ok(media.includes("--composer-h"), "the narrow heights clear the bottom bar");
 });

@@ -3862,7 +3862,12 @@ function makeCard(data, quiet = false) {
     const sy = event.clientY;
     const ow = card.offsetWidth;
     const oh = card.offsetHeight;
+    // A resize started wide and released narrow must put back exactly what it held, marks included.
+    const sizedBefore = card.dataset.sized;
+    const autoBefore = card.classList.contains("auto-height");
     const move = (ev) => {
+      // Past the breakpoint the canvas is hidden: stop measuring the presentation.
+      if (mobileOn()) return;
       card.style.width = `${Math.max(240, ow + (ev.clientX - sx) / view.k)}px`;
       card.style.height = `${Math.max(120, oh + (ev.clientY - sy) / view.k)}px`;
       // A size the user chose wins over growing to fit later answers.
@@ -3874,6 +3879,18 @@ function makeCard(data, quiet = false) {
     const up = () => {
       removeEventListener("pointermove", move);
       removeEventListener("pointerup", up);
+      // Released narrow, the sizes since the crossing are the presentation: put back what the
+      // press found and write nothing.
+      if (mobileOn()) {
+        card.style.width = `${ow}px`;
+        card.style.height = `${oh}px`;
+        if (sizedBefore === undefined) delete card.dataset.sized;
+        else card.dataset.sized = sizedBefore;
+        card.classList.toggle("auto-height", autoBefore);
+        scheduleMap();
+        scheduleArrows();
+        return;
+      }
       const rect = {
         x: Math.round(parseFloat(card.style.left)),
         y: Math.round(parseFloat(card.style.top)),
@@ -4137,6 +4154,13 @@ function startCardDrag(card, event) {
     }
     for (const spot of from) {
       spot.card.classList.remove("dragging");
+      // A drag started wide and released narrow moved the hidden canvas: the cards go back where
+      // they were and nothing is written, the way a cancelled press behaves.
+      if (mobileOn()) {
+        spot.card.style.left = `${spot.x}px`;
+        spot.card.style.top = `${spot.y}px`;
+        continue;
+      }
       const x = Math.round(parseFloat(spot.card.style.left));
       const y = Math.round(parseFloat(spot.card.style.top));
       // The selection carries cards the drag never carried, so a card whose place the board already
@@ -4447,6 +4471,8 @@ function fitContent(entry, data) {
   // column's scrollbar while the card sits at its default height.
   if (data.type !== "note" && data.type !== "question" && !answeredSticky && !threaded) return;
   requestAnimationFrame(() => {
+    // Scheduled while wide, run while narrow: the presentation must never be measured or saved.
+    if (mobileOn()) return;
     if (entry.card.dataset.sized === "user") return;
     // The note and its follow-ups share one column, so one measurement covers both.
     const tight = entry.scroll.scrollHeight > entry.scroll.clientHeight + 2;
@@ -4454,13 +4480,18 @@ function fitContent(entry, data) {
     entry.card.classList.add("auto-height");
     requestAnimationFrame(() => {
       // The card can be closed between the two frames, and a snapshot replay clears and
-      // re-creates the same id, so only this same entry may still claim a place.
+      // re-creates the same id, so only this same entry may still claim a place. A crossing to
+      // the narrow presentation in between must not measure or save the screen, either.
+      if (mobileOn()) return;
       if (byId.get(entry.id) !== entry) return;
+      const w = entry.card.offsetWidth;
+      const h = entry.card.offsetHeight;
+      if (!(w > 0) || !(h > 0)) return;
       const rect = {
         x: Math.round(parseFloat(entry.card.style.left)),
         y: Math.round(parseFloat(entry.card.style.top)),
-        w: entry.card.offsetWidth,
-        h: entry.card.offsetHeight,
+        w,
+        h,
       };
       // Through placeCard, so the space the card grew into is the space later cards avoid.
       placeCard(entry, rect);
@@ -4731,6 +4762,10 @@ function tidy() {
  * something stands; two threads that then overlap are left for tidy to sort out.
  */
 function stack() {
+  // The narrow presentation hides every card but the open one: the hidden ones measure 0 and the
+  // open one measures the screen, so cascading here would persist the presentation into the saved
+  // rects the desktop later resumes. Desktop-only, like tidy.
+  if (mobileOn()) return;
   for (const thread of new Set(cards.map((card) => card.dataset.threadRoot))) {
     if (!thread) continue;
     const root = byId.get(thread);
@@ -4756,7 +4791,10 @@ function stack() {
       const now = member.card.dataset.rect ? rectOf(member.card) : null;
       // A folded card measures as its header only; the stored height is the one to unfold into.
       const h = member.card.classList.contains("mini") && now ? now.h : member.card.offsetHeight;
-      const rect = cascadeSpot(base, right, index + 1, member.card.offsetWidth, h);
+      // A hidden card measures 0 and must never be written: only a measured size may move and save.
+      const w = member.card.offsetWidth;
+      if (!(w > 0) || !(h > 0)) continue;
+      const rect = cascadeSpot(base, right, index + 1, w, h);
       widest = Math.max(widest, rect.x + rect.w);
       // Already where the cascade wants it: nothing to move and nothing to save.
       if (now && now.x === rect.x && now.y === rect.y && now.w === rect.w && now.h === rect.h) continue;
@@ -4827,6 +4865,9 @@ function isVisible(card) {
  * the reader, and a card taller than the screen shows the field the focus is on, not its top.
  */
 function reveal(node) {
+  // The narrow presentation shows one card at the size of the screen: the desktop view behind it
+  // is hidden and must not move under a focus the reader can already see.
+  if (mobileOn()) return;
   // A control touched to the header or the composer edge reads as cramped, so it keeps a margin.
   const margin = 12;
   const box = node.getBoundingClientRect();
@@ -4906,13 +4947,17 @@ function mobileSnippet(data) {
 /**
  * Groups for the picker: `entries` in cards-array order (arrival order, stable across ordinary
  * repaints), `exists` naming whether a group key names a card on the board, and `activeId` the
- * card the board is reading. The conversation being read comes first, the unattached board
- * group last, everything else in arrival order. Inside a group the surface comes first: the
+ * card the board is reading. The grid never re-ranks for the card being read: groups stand in
+ * arrival order with the unattached board group last, so a rebuild cannot promote a tapped group
+ * or lift an unowned Board above the conversation, and the kept scroll stays where it was.
+ * Inside a group the surface comes first: the
  * key itself when it names a card (a thread, or the note cards cascade under), otherwise for
  * a thread with no card of its own the first card answering for it, the way `cardOfThread`
  * reads it — so a hidden thread still stands somewhere.
  */
 function mobileGroups(entries, exists, activeId) {
+  // `activeId` marks the card being read (the picker's ring reads it); it never reorders the grid.
+  void activeId;
   const order = new Map();
   entries.forEach((entry, at) => order.set(entry.id, at));
   const byKey = new Map();
@@ -4925,10 +4970,6 @@ function mobileGroups(entries, exists, activeId) {
     }
     group.cards.push(entry);
   }
-  const activeEntry = entries.find((entry) => entry.id === activeId);
-  const activeKey = activeEntry
-    ? mobileOwnerOf(activeEntry.id, activeEntry.type, activeEntry.data) || MOBILE_BOARD_GROUP
-    : "";
   // The card a group heads stands at the head of its own group: a note cards cascade under
   // names itself there even when nothing owns it, so it leaves the unattached group. Only an
   // unattached head is pulled across: a head another thread owns stays where its owner puts
@@ -4975,8 +5016,6 @@ function mobileGroups(entries, exists, activeId) {
     };
   });
   groups.sort((a, b) => {
-    if (a.key === activeKey && b.key !== activeKey) return -1;
-    if (b.key === activeKey && a.key !== activeKey) return 1;
     if (a.board !== b.board) return a.board ? 1 : -1;
     return a.firstAt - b.firstAt;
   });
@@ -5062,7 +5101,7 @@ function mobileEntries() {
   return entries;
 }
 
-/** Groups for the picker now: the conversation being read first, the unattached last. */
+/** Groups for the picker now: arrival order, the unattached last, never re-ranked. */
 function mobileGroupsNow() {
   const active = document.querySelector(".card.active");
   const activeId = active?.dataset.id || lastMobileId || mobileId || "";
@@ -5108,6 +5147,7 @@ function renderMobilePicker() {
   mobileTiles.clear();
   const sections = mobileGroupsNow().map((group) => {
     const section = el("section", "mobile-group");
+    section.dataset.key = group.key;
     const head = el("p", "mobile-group-head");
     const name = el("span", "mobile-group-name");
     name.textContent = group.label;
@@ -5132,6 +5172,9 @@ function renderMobilePicker() {
   }
   mobileGroupsEl.replaceChildren(...sections);
   updateMobileCurrent();
+  // A structural change rebuilds the groups while a card stands open: the bar's place and ends
+  // follow the group as it stands, the way opening the card reads them.
+  syncMobileBar();
   mobileScrollEl.scrollTop = top;
 }
 
@@ -5144,6 +5187,24 @@ function syncMobileTile(entry) {
     return;
   }
   paintMobileTile(held, entry);
+  // A repaint can rename the group or move the card into another one (an owner or a title lands
+  // on the stream like any other change): the heads follow in place, and only a card that changed
+  // groups rebuilds, keeping the scroll where it was.
+  const group = mobileGroupsNow().find((one) => one.cards.includes(entry.id));
+  const section = held.node.closest("section");
+  if (!group || !section) {
+    renderMobilePicker();
+    return;
+  }
+  if (section.dataset.key !== group.key) {
+    renderMobilePicker();
+    return;
+  }
+  const name = section.querySelector(".mobile-group-name");
+  if (name && name.textContent !== group.label) name.textContent = group.label;
+  const count = section.querySelector(".mobile-group-count");
+  const total = String(group.cards.length);
+  if (count && count.textContent !== total) count.textContent = total;
 }
 
 /** The last opened card wears the picker ring, so "All cards" lands where the reader left. */
@@ -5169,6 +5230,8 @@ function openMobileCard(id) {
   document.body.classList.add("mobile-open");
   mobilePickerEl.classList.remove("on");
   mobileBarEl.classList.add("on");
+  // The picker ring follows the last opened card, so "All cards" lands where the reader left.
+  updateMobileCurrent();
   selectCard(entry.card);
   flashCard(entry.card);
   syncMobileBar();
@@ -5187,6 +5250,10 @@ function backMobile() {
   for (const cardEl of cards) cardEl.classList.remove("mobile-open");
   mobileBarEl.classList.remove("on");
   mobilePickerEl.classList.add("on");
+  // "All cards" gives up the card being read, the way Escape gives up the selection: the footer
+  // and the dimming follow the grid rather than the card left behind.
+  selectCard(null);
+  clearSelection();
   mobileScrollEl.scrollTop = pickerScroll;
   updateMobileCurrent();
   const held = mobileTiles.get(lastMobileId);
@@ -5196,6 +5263,8 @@ function backMobile() {
     if (box.bottom < grid.top || box.top > grid.bottom) {
       held.node.scrollIntoView({ block: "nearest" });
     }
+    // The keyboard goes back where the reader was, without moving the grid again.
+    held.node.focus({ preventScroll: true });
   }
 }
 
@@ -5237,6 +5306,10 @@ function reconcileMobile() {
     mobilePickerEl.classList.add("on");
   } else if (mobileId) {
     for (const cardEl of cards) cardEl.classList.toggle("mobile-open", cardEl.dataset.id === mobileId);
+    // A snapshot rebuilds the DOM: the open card is the card being read again, so the footer and
+    // the dimming agree with the reader.
+    const entry = byId.get(mobileId);
+    if (entry) selectCard(entry.card);
     mobilePickerEl.classList.remove("on");
     mobileBarEl.classList.add("on");
   } else {
@@ -5269,10 +5342,18 @@ function mobileCardDropped(id) {
  * go and the desktop view — never moved — is what was there.
  */
 function mobileBreakpoint() {
+  // A card that left while wide leaves no reader behind, either way across the breakpoint.
+  if (mobileId && !byId.has(mobileId)) mobileId = null;
   if (!mobileOn()) {
     document.body.classList.remove("mobile-open");
     mobilePickerEl.classList.remove("on");
     mobileBarEl.classList.remove("on");
+    // A tab that started narrow never framed the desktop view: frame it now that there is one.
+    // The snapshot holds its first framing until this crossing, so it is not lost on the way.
+    if (!framedView) {
+      framedView = true;
+      if (cards.length) fitAll();
+    }
     return;
   }
   if (mobileId) {
@@ -5756,6 +5837,8 @@ function openQuestion() {
   const marked = document.querySelector(".card.active");
   const record = marked ? byId.get(marked.dataset.id) : null;
   if (!record || !questionWants(record.data)) return null;
+  // The narrow presentation hides the desktop geometry: the open card is the visible question.
+  if (mobileOn()) return record.id === mobileId ? record : null;
   if (record.card.classList.contains("mini") || !isVisible(record.card)) return null;
   return record;
 }
@@ -9324,8 +9407,15 @@ function paintReferenceRings() {
  */
 function showComposer(inst) {
   const entry = cardOf(inst);
-  // On the narrow presentation a folded card still shows its field, so nothing unfolds there.
-  if (!entry || mobileOn() || !entry.card.classList.contains("mini")) return;
+  if (!entry) return;
+  // On the narrow presentation a card that is not open is nowhere to be seen: open it, so the
+  // field the keyboard is about to enter is the one on screen. No unfolding or centring here.
+  if (mobileOn()) {
+    if (entry.id !== mobileId) openMobileCard(entry.id);
+    return;
+  }
+  // A folded card hides its field, so it unfolds first and the saved place follows.
+  if (!entry.card.classList.contains("mini")) return;
   setMini(entry.card, false);
   const rect = JSON.parse(entry.card.dataset.rect || "{}");
   if (Number.isFinite(rect.x) && Number.isFinite(rect.y)) void saveLayout(entry.id, rect, false);
@@ -15294,6 +15384,15 @@ document.addEventListener("keydown", (event) => {
   // the card being read.
   if (!atPick.hidden) return;
   const target = explorerCore.escapeTarget(exOpenSurfaces());
+  // The open card is the narrow presentation's reader: with nothing standing over it, Escape goes
+  // back to all cards rather than only dropping the reading position. Drawers and sheets stand over
+  // the reader and keep their own Escape first.
+  if (mobileOn() && mobileId && (target === "" || target === "card")) {
+    event.preventDefault();
+    event.stopPropagation();
+    backMobile();
+    return;
+  }
   if (!target) return;
   // One press is spent here, once: nothing behind this surface hears it as well.
   event.preventDefault();
@@ -15973,8 +16072,9 @@ function connect() {
       paintRuntime();
       // Armed on the first snapshot even when it is empty: the usual start is an empty snapshot
       // and the first card frames through the new-card path, and the first reconnect must not
-      // throw that framing away.
-      if (!framedView) {
+      // throw that framing away. A narrow tab shows the picker, never the canvas, so the framing
+      // waits for the first wide width instead (mobileBreakpoint takes it there).
+      if (!framedView && !mobileOn()) {
         framedView = true;
         if (cards.length) fitAll();
       }
