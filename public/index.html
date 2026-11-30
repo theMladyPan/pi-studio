@@ -1704,6 +1704,82 @@
   /* A read-only surface has no caret to follow, so the copy is what is left to read. */
   .tp > .tp-input[readonly] { caret-color: transparent; }
 
+  /* The narrow presentation: at a small width the board is a picker of cards, and tapping a
+     card shows the one the board drew at the size of the screen. Everything here is presentation
+     alone: the card stays in #world (frames and fields included), desktop geometry and saved
+     rects are untouched, and nothing beyond this query changes. */
+  #mobilePicker, #mobileBar { display: none; }
+  @media(max-width:720px){
+    /* The canvas furniture is hidden: the world is neutralised rather than panned, the links
+       between cards and the map have nothing to say at this width, and every card except the
+       open one is hidden rather than drawn. */
+    #world { zoom: 1 !important; transform: none !important; left: 0 !important; top: 0 !important; }
+    #world > svg.pred-arrows { display: none; }
+    #world > .card { display: none; }
+    #minimap { display: none !important; }
+    #empty { display: none; }
+    /* The picker stands under the header and over the footer. Its height follows the visual
+       viewport, so a keyboard caps it rather than covering it. */
+    #mobilePicker.on { display: flex; flex-direction: column; }
+    #mobilePicker { position: fixed; top: 44px; right: 0; left: 0; z-index: 25; box-sizing: border-box;
+      height: calc(var(--mvh, 100dvh) - 68px - env(safe-area-inset-bottom, 0px));
+      background: var(--bg); padding: 10px 12px calc(10px + env(safe-area-inset-bottom, 0px));
+      padding-left: calc(12px + env(safe-area-inset-left, 0px));
+      padding-right: calc(12px + env(safe-area-inset-right, 0px)); }
+    /* The bar that stands over an open card: back to all cards, and the next card in the group. */
+    #mobileBar.on { display: flex; }
+    #mobileBar { position: fixed; top: 44px; right: 0; left: 0; height: 48px; z-index: 30; box-sizing: border-box;
+      align-items: center; gap: 8px; padding: 2px 8px calc(2px + env(safe-area-inset-top, 0px));
+      background: rgba(13,17,23,.96); border-bottom: 1px solid var(--border); }
+    #mobileBar .mobile-pos { flex: 1; min-width: 0; text-align: center; font: 12px var(--mono);
+      color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    #mobileBar .mobile-control { background: #161b22; border: 1px solid var(--border); border-radius: 8px;
+      color: var(--text); font: 13px var(--mono); padding: 0 10px; cursor: pointer; }
+    #mobileBar .mobile-control:disabled { opacity: .45; cursor: default; }
+    /* One card, drawn at the whole screen between the bar and the footer. Geometry here is
+       presentation only — the saved rect and the desktop view are what they always were. */
+    #world > .card.mobile-open { display: flex; position: fixed; left: 0 !important; right: 0 !important;
+      top: calc(44px + 48px) !important; width: auto !important; min-height: 0; z-index: 5 !important;
+      height: calc(var(--mvh, 100dvh) - 116px - env(safe-area-inset-bottom, 0px)) !important;
+      max-height: none; --zoom: 1; border-radius: 0; border-left: 0; border-right: 0; }
+    /* A folded card still opens whole: the narrow presentation has no canvas to fold to. */
+    #world > .card.mobile-open.mini .body { display: block; }
+    #world > .card.mobile-open.mini .thread { display: flex; }
+    #world > .card.mobile-open.mini .card-live { display: flex; }
+    #world > .card.mobile-open.mini .composer { display: flex; }
+    #world > .card.mobile-open.mini .head { border-bottom: 1px solid var(--border); }
+    #world > .card.mobile-open .min, #world > .card.mobile-open .resize { display: none; }
+    /* The tiles, two across, grouped by thread. Words the card already painted, written as text. */
+    .mobile-tiles{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:9px}
+    .mobile-tile{display:flex;flex-direction:column;gap:7px;min-width:0;min-height:112px;text-align:left;padding:10px;border:1px solid var(--border);border-radius:10px;overflow-wrap:anywhere}
+    .mobile-tile{color:var(--text);background:var(--card);font:inherit;cursor:pointer}
+    .mobile-tile[aria-current=true]{border-color:var(--accent)}
+    .mobile-title{font-weight:600;font-size:13px}
+    .mobile-preview{display:-webkit-box;-webkit-line-clamp:3;-webkit-box-orient:vertical;overflow:hidden;color:var(--muted);font-size:12px}
+    .mobile-status{font:11px var(--mono);color:var(--muted)}
+    .mobile-tile.wants .mobile-status{color:var(--pink)}
+    .mobile-scroll{flex:1;min-height:0;overflow:auto;overscroll-behavior:contain}
+    .mobile-group{margin:0 0 14px}
+    .mobile-group-head{display:flex;align-items:baseline;gap:8px;margin:0 0 8px;font:11px var(--mono);color:var(--muted)}
+    .mobile-group-name{color:var(--text);font-weight:600;font-size:12px;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+    .mobile-group-count{margin-left:auto}
+    .mobile-empty{padding:24px 4px;color:var(--muted);font:13px var(--mono)}
+    .mobile-control{min-height:44px}
+    /* The thread starter floats over the board on threads boards: above the picker so it stays
+       tappable at this width, and the picker keeps the space under it so it never covers the
+       last tile. */
+    body.threads #newThread { z-index: 35; }
+    body.threads #mobilePicker { padding-bottom: calc(92px + env(safe-area-inset-bottom, 0px)); }
+    /* A one-session board keeps its bottom bar beside the picker: above the grid and clear of the
+       footer, so the field stays usable in both views, with the picker and the open card ending
+       where the bar begins. */
+    body:not(.threads) #composerHome { bottom: 24px; z-index: 35; }
+    body:not(.threads) #mobilePicker {
+      height: calc(var(--mvh, 100dvh) - 68px - var(--composer-h, 96px) - env(safe-area-inset-bottom, 0px)); }
+    body:not(.threads) #world > .card.mobile-open {
+      height: calc(var(--mvh, 100dvh) - 116px - var(--composer-h, 96px) - env(safe-area-inset-bottom, 0px)) !important; }
+  }
+
   /* Each of the board's three animations repeats a state the text already spells out, so the board
      loses nothing when the reader asks for less motion. Last, because it kills rules from the card
      states, the header and the rail alike. */
@@ -2043,6 +2119,19 @@
   <div id="world"></div>
   <div class="empty" id="empty">press + or t to start a thread</div>
 </div>
+
+<!-- The narrow presentation: a picker of cards grouped by thread, and the bar that stands over
+     an open card. Both are shown only at a narrow width, by board.js, and the cards themselves
+     stay in #world either way. -->
+<aside id="mobilePicker" aria-label="cards in this workspace">
+  <div class="mobile-scroll" id="mobileScroll"><div id="mobileGroups"></div></div>
+</aside>
+<nav id="mobileBar" aria-label="open card">
+  <button id="mobileBack" class="mobile-control" type="button" title="back to all cards">‹ All cards</button>
+  <span id="mobilePos" class="mobile-pos"></span>
+  <button id="mobilePrev" class="mobile-control" type="button" title="previous card in this conversation">‹</button>
+  <button id="mobileNext" class="mobile-control" type="button" title="next card in this conversation">›</button>
+</nav>
 
 <!-- The board at a glance, drawn from the cards this page already holds. It is a mouse handle on
      the view; the keyboard has f, 0 and n for the same journeys. -->
