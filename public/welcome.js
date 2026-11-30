@@ -30,6 +30,19 @@
     omni: document.getElementById("omniInput"),
     modeBadge: document.getElementById("omniModeBadge"),
     browse: document.getElementById("browseBtn"),
+    folderPicker: document.getElementById("folderPicker"),
+    folderPickerBackdrop: document.getElementById("folderPickerBackdrop"),
+    folderPickerClose: document.getElementById("folderPickerClose"),
+    folderPickerUp: document.getElementById("folderPickerUp"),
+    folderPickerHome: document.getElementById("folderPickerHome"),
+    folderPickerPath: document.getElementById("folderPickerPath"),
+    folderPickerFilter: document.getElementById("folderPickerFilter"),
+    folderPickerDots: document.getElementById("folderPickerDots"),
+    folderPickerStatus: document.getElementById("folderPickerStatus"),
+    folderPickerList: document.getElementById("folderPickerList"),
+    folderPickerEmpty: document.getElementById("folderPickerEmpty"),
+    folderPickerCancel: document.getElementById("folderPickerCancel"),
+    folderPickerSelect: document.getElementById("folderPickerSelect"),
     sort: document.getElementById("sortSelect"),
     pathRow: document.getElementById("pathActionRow"),
     pathLabel: document.getElementById("pathActionLabel"),
@@ -623,22 +636,154 @@
     }
   }
 
-  async function browse() {
+  // ---------- the in-tab folder picker -------------------------------------
+  //
+  // The host dialog (POST /pick-folder) spawns zenity on the daemon's machine: headless hosts have
+  // no dialog, and a remote browser would see it open on the wrong display. The picker below reads
+  // folders from the daemon's own listing instead, so it works from any browser over any link.
+
+  /** Bumped on every listing request, so a slow answer cannot paint over a newer folder. */
+  let pickerSeq = 0;
+  /** The last listing the server answered with, or null before the first answer lands. */
+  let pickerData = null;
+  /** The folder the picker is showing (or last asked for), so filter and dots refetch in place. */
+  let pickerPath = "~";
+  /** Index of the highlighted folder row, or -1 when nothing is highlighted. */
+  let pickerHighlight = -1;
+
+  function folderPickerOpen() {
+    return Boolean(nodes.folderPicker) && !nodes.folderPicker.hidden;
+  }
+
+  /** Open the picker where the omnibar already points: a typed path, otherwise home. */
+  function browse() {
+    if (!nodes.folderPicker) return;
     pathError = "";
     applyFilter();
+    pickerData = null;
+    pickerHighlight = -1;
+    pickerPath = looksLikePath(nodes.omni.value.trim()) ? nodes.omni.value.trim() : "~";
+    nodes.folderPickerFilter.value = "";
+    nodes.folderPickerDots.checked = false;
+    nodes.folderPickerStatus.hidden = true;
+    nodes.folderPickerStatus.textContent = "";
+    nodes.folderPicker.hidden = false;
+    nodes.folderPickerFilter.focus();
+    void loadFolderListing(pickerPath);
+  }
+
+  /** Close the picker and hand the keyboard back to the shelf. */
+  function closeFolderPicker() {
+    if (!folderPickerOpen()) return;
+    nodes.folderPicker.hidden = true;
+    pickerSeq++;
+    nodes.browse.focus();
+  }
+
+  /** Read one folder from the daemon. An answer older than the newest request is dropped. */
+  async function loadFolderListing(path) {
+    if (!folderPickerOpen()) return;
+    pickerPath = path;
+    const mine = ++pickerSeq;
+    const params = new URLSearchParams();
+    params.set("path", path);
+    const query = nodes.folderPickerFilter.value.trim();
+    if (query) params.set("q", query);
+    if (nodes.folderPickerDots.checked) params.set("dots", "1");
+    nodes.folderPickerPath.textContent = path;
     try {
-      // A browser cannot hand us an absolute path, so the daemon asks the machine's own dialog.
-      const response = await fetch("/pick-folder", { method: "POST" });
+      const response = await fetch("/browse?" + params.toString());
+      if (mine !== pickerSeq) return;
       if (!response.ok) throw new Error((await response.text()).slice(0, 140) || response.statusText);
       const data = await response.json();
-      if (data.cancelled) return;
-      nodes.omni.value = data.folder;
-      applyFilter();
-      nodes.omni.focus();
+      if (mine !== pickerSeq) return;
+      pickerData = data;
+      renderFolderListing();
     } catch (error) {
-      pathError = `no folder dialog: ${error.message || error} — type the path instead`;
-      applyFilter();
+      if (mine !== pickerSeq) return;
+      nodes.folderPickerStatus.hidden = false;
+      nodes.folderPickerStatus.textContent = `could not list ${path}: ${error.message || error}`;
+      if (!pickerData) {
+        nodes.folderPickerList.replaceChildren();
+        nodes.folderPickerList.hidden = true;
+        nodes.folderPickerEmpty.hidden = false;
+      }
     }
+  }
+
+  /** One folder row: a click steps into it, like a workspace row opens its board. */
+  function folderRowFor(entry, at) {
+    const row = el("li", "folder-picker-row");
+    row.setAttribute("role", "option");
+    row.dataset.path = entry.path;
+    row.append(
+      el("span", "folder-picker-glyph", "📁"),
+      el("span", "folder-picker-name", entry.name),
+      el("span", "folder-picker-row-path", entry.path),
+    );
+    row.addEventListener("click", () => {
+      void loadFolderListing(entry.path);
+    });
+    row.addEventListener("mouseenter", () => {
+      pickerHighlight = at;
+      markFolderHighlight();
+    });
+    return row;
+  }
+
+  /** Paint a listing: directories only, the newest answer wins, the highlight starts cleared. */
+  function renderFolderListing() {
+    const data = pickerData;
+    if (!data) return;
+    nodes.folderPickerPath.textContent = data.path;
+    nodes.folderPickerPath.title = data.path;
+    const dirs = (data.entries || []).filter((entry) => entry.dir);
+    nodes.folderPickerList.replaceChildren(...dirs.map(folderRowFor));
+    pickerHighlight = -1;
+    markFolderHighlight();
+    nodes.folderPickerList.hidden = dirs.length === 0;
+    nodes.folderPickerEmpty.hidden = dirs.length > 0;
+    nodes.folderPickerUp.disabled = data.parent === data.path;
+    nodes.folderPickerSelect.disabled = !data.path;
+    if (data.truncated) {
+      nodes.folderPickerStatus.hidden = false;
+      nodes.folderPickerStatus.textContent = "showing the first 200 entries — type to filter";
+    } else {
+      nodes.folderPickerStatus.hidden = true;
+      nodes.folderPickerStatus.textContent = "";
+    }
+  }
+
+  /** Highlight and focus move together, so Enter names the folder the eye is on. */
+  function markFolderHighlight() {
+    const rows = [...nodes.folderPickerList.children];
+    rows.forEach((row, at) => {
+      const active = at === pickerHighlight;
+      row.classList.toggle("is-highlighted", active);
+      row.setAttribute("aria-selected", String(active));
+      row.tabIndex = active ? 0 : -1;
+    });
+    const current = rows[pickerHighlight];
+    if (current) current.scrollIntoView({ block: "nearest" });
+  }
+
+  function moveFolderHighlight(step) {
+    const rows = [...nodes.folderPickerList.children];
+    if (!rows.length) return;
+    const next = pickerHighlight < 0 ? (step > 0 ? 0 : rows.length - 1) : Math.min(Math.max(pickerHighlight + step, 0), rows.length - 1);
+    pickerHighlight = next;
+    markFolderHighlight();
+    rows[next].focus();
+  }
+
+  /** Enter with nothing highlighted picks the folder that is open. */
+  function selectFolder() {
+    if (!pickerData?.path) return;
+    nodes.omni.value = pickerData.path;
+    nodes.folderPicker.hidden = true;
+    pickerSeq++;
+    applyFilter();
+    nodes.omni.focus();
   }
 
   /** Enter means one thing: open the path if there is one, otherwise the selected workspace. */
@@ -1871,6 +2016,11 @@
 
   function showView(next) {
     view = next;
+    if (folderPickerOpen()) {
+      // A view switch leaves the shelf, and the picker lives on it: close it without stealing focus.
+      nodes.folderPicker.hidden = true;
+      pickerSeq++;
+    }
     const settings = next === "settings";
     // The two surfaces are different widths: the shelf is an 880px column, the settings tree takes the
     // window. The stylesheet keys on this attribute rather than on which section is showing.
@@ -1891,7 +2041,23 @@
 
   nodes.door.addEventListener("click", () => showView("settings"));
   nodes.back.addEventListener("click", () => showView("shelf"));
-  nodes.browse.addEventListener("click", () => void browse());
+  nodes.browse.addEventListener("click", () => browse());
+  nodes.folderPickerFilter.addEventListener("input", () => {
+    void loadFolderListing(pickerPath);
+  });
+  nodes.folderPickerDots.addEventListener("change", () => {
+    void loadFolderListing(pickerPath);
+  });
+  nodes.folderPickerUp.addEventListener("click", () => {
+    if (pickerData && pickerData.parent !== pickerData.path) void loadFolderListing(pickerData.parent);
+  });
+  nodes.folderPickerHome.addEventListener("click", () => {
+    void loadFolderListing(pickerData?.home || "~");
+  });
+  nodes.folderPickerCancel.addEventListener("click", closeFolderPicker);
+  nodes.folderPickerClose.addEventListener("click", closeFolderPicker);
+  nodes.folderPickerBackdrop.addEventListener("click", closeFolderPicker);
+  nodes.folderPickerSelect.addEventListener("click", selectFolder);
   nodes.sort.value = sortMode;
   nodes.sort.addEventListener("change", () => {
     if (!SORT_MODES.includes(nodes.sort.value)) return;
@@ -1920,6 +2086,42 @@
   });
 
   document.addEventListener("keydown", (event) => {
+    if (folderPickerOpen()) {
+      // The picker is modal: its keys never reach the shelf, so Esc neither clears the omnibar nor switches views.
+      if (event.key === "Escape") {
+        event.preventDefault();
+        event.stopPropagation();
+        closeFolderPicker();
+        return;
+      }
+      if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+        event.preventDefault();
+        moveFolderHighlight(event.key === "ArrowDown" ? 1 : -1);
+        return;
+      }
+      if (event.key === "Enter") {
+        const active = document.activeElement;
+        // Buttons keep their own Enter: Up, home, Cancel, Select, the close press and the check box
+        // behave as buttons; anywhere else Enter opens the highlighted folder (or picks the open one).
+        if (active === nodes.folderPickerUp || active === nodes.folderPickerHome || active === nodes.folderPickerCancel || active === nodes.folderPickerSelect || active === nodes.folderPickerClose || active === nodes.folderPickerDots) return;
+        event.preventDefault();
+        const highlighted = [...nodes.folderPickerList.children][pickerHighlight];
+        if (highlighted) void loadFolderListing(highlighted.dataset.path);
+        else selectFolder();
+        return;
+      }
+      if (event.key === "Backspace") {
+        const active = document.activeElement;
+        // Deleting a filter word edits it; an empty filter (or the list) steps up instead.
+        if (active === nodes.folderPickerFilter && nodes.folderPickerFilter.value) return;
+        if (active === nodes.folderPickerFilter || !active || active.tagName !== "INPUT") {
+          event.preventDefault();
+          if (pickerData && pickerData.parent !== pickerData.path) void loadFolderListing(pickerData.parent);
+        }
+        return;
+      }
+      return;
+    }
     if (event.altKey && event.key.toLowerCase() === "m") {
       event.preventDefault();
       showView(view === "settings" ? "shelf" : "settings");
