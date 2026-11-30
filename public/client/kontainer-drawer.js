@@ -553,16 +553,31 @@ export function createKontainerDrawer({ workspace, typingSomewhere, openTerminal
       { sep: true },
     ];
     if (src.kind === "compose") {
+      // A verb family is one parent row; the flags live one level down. The first
+      // child of each family is what the flat menu used to do, so nothing moves.
       items.push(
-        { id: "up", label: "compose up -d", run: run({ action: "compose.up", file: src.relPath }, "compose up") },
-        { id: "restart", label: "compose restart", run: run({ action: "compose.restart", file: src.relPath }, "compose restarted") },
-        { id: "down", label: "compose down", danger: true, disabled: src.unbuilt, hint: "no stack containers are up", run: run({ action: "compose.down", file: src.relPath }, "compose down") },
-        { id: "logs", label: "compose logs ↗", run: () => execToTerminal({ mode: "compose-logs", composeFile: src.relPath }) },
+        { id: "up", label: "compose up", hint: "four ways to start this stack", children: [
+          { id: "upDetached", label: "up -d", hint: "start detached (background); builds only if an image is missing, an edited Dockerfile is not rebuilt", run: run({ action: "compose.up", file: src.relPath }, "compose up") },
+          { id: "upDetachedBuild", label: "up -d --build", hint: "rebuild images from the Dockerfile, then start detached; picks up Dockerfile edits, slower", run: run({ action: "compose.up", file: src.relPath, build: true }, "compose up (built)") },
+          { id: "upBuildAttached", label: "up --build ↗", hint: "rebuild, then start attached (foreground) in the terminal; stopping the command stops the stack", run: () => execToTerminal({ mode: "compose-up", composeFile: src.relPath, build: true }) },
+          { id: "upAttached", label: "up ↗", hint: "start attached (foreground) in the terminal, without rebuilding", run: () => execToTerminal({ mode: "compose-up", composeFile: src.relPath }) },
+        ] },
+        { id: "restart", label: "compose restart", hint: "restart the running stack containers in place", run: run({ action: "compose.restart", file: src.relPath }, "compose restarted") },
+        { id: "down", label: "compose down", danger: true, disabled: src.unbuilt, hint: src.unbuilt ? "no stack containers are up" : "five ways to stop this stack; the clean variants delete data or images", children: [
+          { id: "downPlain", label: "down", hint: "stop and remove stack containers; keeps volumes and images", run: run({ action: "compose.down", file: src.relPath }, "compose down") },
+          { id: "downVolumes", label: "down -v", danger: true, hint: "also remove named and anonymous volumes; this deletes container data and cannot be undone", run: run({ action: "compose.down", file: src.relPath, volumes: true }, "compose down (volumes removed)") },
+          { id: "downRmiLocal", label: "down --rmi local", danger: true, hint: "also remove this stack’s images that have no custom tag", run: run({ action: "compose.down", file: src.relPath, rmi: "local" }, "compose down (images removed)") },
+          { id: "downRmiAll", label: "down --rmi all", danger: true, hint: "also remove every image this stack uses, tagged or not", run: run({ action: "compose.down", file: src.relPath, rmi: "all" }, "compose down (all images removed)") },
+          { id: "downClean", label: "down -v --rmi local", danger: true, hint: "remove volumes and untagged images together; the full clean", run: run({ action: "compose.down", file: src.relPath, volumes: true, rmi: "local" }, "compose down (cleaned)") },
+        ] },
+        { id: "logs", label: "compose logs ↗", hint: "follow the stack logs in the terminal", run: () => execToTerminal({ mode: "compose-logs", composeFile: src.relPath }) },
       );
     } else {
       items.push(
-        { id: "build", label: "build image…", run: () => openSheet("build", { dockerfile: src.relPath, context: src.dir === "./" ? "." : src.dir.replace(/\/$/, ""), tag: suggestedTag(src) }) },
-        { id: "buildNoCache", label: "build (no cache)…", run: () => openSheet("build", { dockerfile: src.relPath, context: src.dir === "./" ? "." : src.dir.replace(/\/$/, ""), tag: suggestedTag(src), noCache: true }) },
+        { id: "build", label: "build image", hint: "two ways to build this image", children: [
+          { id: "buildCached", label: "build", hint: "build with the layer cache; fast, unchanged layers are reused", run: () => openSheet("build", { dockerfile: src.relPath, context: src.dir === "./" ? "." : src.dir.replace(/\/$/, ""), tag: suggestedTag(src) }) },
+          { id: "buildNoCache", label: "build (no cache)", hint: "build ignoring the cache; slowest, always fresh layers", run: () => openSheet("build", { dockerfile: src.relPath, context: src.dir === "./" ? "." : src.dir.replace(/\/$/, ""), tag: suggestedTag(src), noCache: true }) },
+        ] },
       );
     }
     items.push({ sep: true }, { id: "copyPath", label: "copy path", run: () => copyText(src.relPath) });
@@ -571,9 +586,54 @@ export function createKontainerDrawer({ workspace, typingSomewhere, openTerminal
 
   const CTX_MENUS = { image: imageCtx, container: containerCtx, port: portCtx, network: networkCtx, volume: volumeCtx, source: sourceCtx };
 
+  // A verb family's flags live one level down: the parent row only opens its
+  // children, and every leaf carries its own id so the pointer, the keyboard
+  // and this lookup share one path. ctxSub is the open second level, if any.
+  let ctxSub = null;
+  let ctxSubFor = null;
+  // Returning focus to a parent row after ArrowLeft must not reopen its level:
+  // the focus that move causes is the one the listener below would answer to.
+  let ctxSubSkipFocus = false;
+  function ctxFind(id) {
+    if (!ctxHeld) return null;
+    for (const one of CTX_MENUS[ctxHeld.kind]?.(ctxHeld.node) ?? []) {
+      if (one.id === id) return one;
+      const child = one.children?.find((c) => c.id === id);
+      if (child) return child;
+    }
+    return null;
+  }
+  function ctxSubClose() {
+    ctxSub?.remove();
+    ctxSub = null;
+    ctxSubFor = null;
+  }
+  function ctxSubOpen(item, anchor) {
+    if (!item.children?.length) return;
+    ctxSubClose();
+    ctxSubFor = item.id;
+    ctxSub = el("div", "k-ctx-menu k-ctx-sub");
+    ctxSub.setAttribute("role", "menu");
+    for (const child of item.children) {
+      const button = el("button", `k-ctx-item${child.danger ? " k-danger-item" : ""}`);
+      button.type = "button"; button.dataset.ctx = child.id; button.setAttribute("role", "menuitem");
+      button.disabled = Boolean(child.disabled);
+      button.append(el("span", null, child.label));
+      if (child.hint) button.title = child.hint;
+      ctxSub.append(button);
+    }
+    document.body.append(ctxSub);
+    // Beside the parent row, flipped to its left when the window has no room.
+    const box = ctxSub.getBoundingClientRect();
+    const at = anchor.getBoundingClientRect();
+    const left = at.right + box.width + 4 <= window.innerWidth ? at.right + 2 : at.left - box.width - 2;
+    ctxSub.style.left = `${Math.max(4, Math.min(left, window.innerWidth - box.width - 4))}px`;
+    ctxSub.style.top = `${Math.max(4, Math.min(at.top, window.innerHeight - box.height - 4))}px`;
+  }
   function ctxOpen(kind, entity, event, card) {
     const table = CTX_MENUS[kind];
     if (!table || !entity) return;
+    ctxSubClose();
     ctxHeld = { kind, id: entity.id, node: { ...entity } };
     ctxMenu.replaceChildren(...table(ctxHeld.node).flatMap((item) => {
       if (item.sep) return [el("div", "k-ctx-sep")];
@@ -582,8 +642,21 @@ export function createKontainerDrawer({ workspace, typingSomewhere, openTerminal
       button.disabled = Boolean(item.disabled);
       button.append(el("span", null, item.label));
       if (item.keys) button.append(el("span", "k-ctx-keys", item.keys));
-      // A greyed item says why it is greyed, since a press never reaches it.
-      if (item.disabled && item.hint) button.title = item.hint;
+      if (item.children?.length && !item.disabled) {
+        button.setAttribute("aria-haspopup", "true");
+        button.append(el("span", "k-ctx-arrow", "▸"));
+        button.addEventListener("mouseenter", () => ctxSubOpen(item, button));
+        button.addEventListener("focus", () => {
+          if (ctxSubSkipFocus) { ctxSubSkipFocus = false; return; }
+          ctxSubOpen(item, button);
+        });
+      } else if (!item.disabled) {
+        // Moving to a plain row puts the open level away.
+        button.addEventListener("mouseenter", () => ctxSubClose());
+        button.addEventListener("focus", () => ctxSubClose());
+      }
+      // Every row explains itself on hover; a greyed one also says why it is greyed.
+      if (item.hint) button.title = item.hint;
       return [button];
     }));
     ctxMenu.hidden = false;
@@ -597,35 +670,59 @@ export function createKontainerDrawer({ workspace, typingSomewhere, openTerminal
     ctxMenu.querySelector("button:not(:disabled)")?.focus();
   }
   function ctxClose() {
-    if (ctxMenu.hidden) return;
+    if (ctxMenu.hidden && !ctxSub) return;
     ctxHeld = null;
     ctxMenu.hidden = true;
+    ctxSubClose();
   }
-  /** One press of the node menu, by name, so the pointer and the keyboard share one path. */
+  /** One press of the node menu, by name, so the pointer and the keyboard share one path. A parent row has no run of its own: it only opens. */
   function ctxRun(id) {
-    const held = ctxHeld;
-    if (!held) return;
-    const item = CTX_MENUS[held.kind]?.(held.node).find((one) => one.id === id);
+    const item = ctxFind(id);
+    if (!item || item.disabled || !item.run) return;
     ctxClose();
-    if (item && !item.disabled) item.run();
+    item.run();
+  }
+  function ctxMenuKey(event, root) {
+    const buttons = [...root.querySelectorAll("button:not(:disabled)")];
+    const at = buttons.indexOf(document.activeElement);
+    if (event.key === "Tab") { ctxClose(); return true; }
+    if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+      event.preventDefault();
+      const step = event.key === "ArrowDown" ? 1 : -1;
+      buttons[(at + step + buttons.length) % buttons.length]?.focus();
+      return true;
+    }
+    if (event.key === "ArrowRight") {
+      const item = document.activeElement?.dataset?.ctx ? ctxFind(document.activeElement.dataset.ctx) : null;
+      if (item?.children?.length) { event.preventDefault(); ctxSubOpen(item, document.activeElement); ctxSub?.querySelector("button:not(:disabled)")?.focus(); return true; }
+    }
+    if (event.key === "ArrowLeft" && root === ctxSub && document.activeElement?.dataset?.ctx) {
+      event.preventDefault();
+      const parent = ctxSubFor;
+      ctxSubClose();
+      ctxSubSkipFocus = true;
+      ctxMenu.querySelector(`button[data-ctx="${parent}"]`)?.focus();
+      ctxSubSkipFocus = false;
+      return true;
+    }
+    return false;
   }
   ctxMenu.addEventListener("click", (event) => {
     const button = event.target.closest("button[data-ctx]");
     if (button && !button.disabled) return ctxRun(button.dataset.ctx);
   });
-  ctxMenu.addEventListener("keydown", (event) => {
-    const buttons = [...ctxMenu.querySelectorAll("button:not(:disabled)")];
-    const at = buttons.indexOf(document.activeElement);
-    if (event.key === "Tab") { ctxClose(); return; }
-    if (event.key !== "ArrowDown" && event.key !== "ArrowUp") return;
-    event.preventDefault();
-    const step = event.key === "ArrowDown" ? 1 : -1;
-    buttons[(at + step + buttons.length) % buttons.length]?.focus();
+  ctxMenu.addEventListener("keydown", (event) => ctxMenuKey(event, ctxMenu));
+  document.addEventListener("click", (event) => {
+    const button = event.target.closest?.("button[data-ctx]");
+    if (button?.closest?.(".k-ctx-sub") && !button.disabled) return ctxRun(button.dataset.ctx);
+  });
+  document.addEventListener("keydown", (event) => {
+    if (ctxSub && event.target?.closest?.(".k-ctx-sub")) ctxMenuKey(event, ctxSub);
   });
   // A press anywhere else puts the menu away; Escape reaches it through `handleEscape`.
   document.addEventListener("pointerdown", (event) => {
     if (ctxMenu.hidden) return;
-    if (event.target.closest?.("#kCtxMenu")) return;
+    if (event.target.closest?.("#kCtxMenu") || event.target.closest?.(".k-ctx-sub")) return;
     ctxClose();
   }, true);
 
