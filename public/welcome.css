@@ -7,65 +7,19 @@
   --raised: #1a1f27;
   --border: #1f242c;
   --border-2: #2a303a;
-  --text: #e6edf3;
+  --text: var(--studio-color-text, #e6edf3);
   --dim: #c9d1d9;
   --muted: #8b949e;
   --accent: #3b82f6;
-  --ok: #3fb950;
+  --ok: var(--studio-color-success, #3fb950);
   --warn: #e3b341;
-  --bad: #f85149;
+  --bad: var(--studio-color-danger-strong, #f85149);
   --mono: ui-monospace, SFMono-Regular, Menlo, "DejaVu Sans Mono", monospace;
-  --sans: system-ui, -apple-system, "Segoe UI", sans-serif;
+  --sans: var(--studio-font-ui, system-ui, -apple-system, "Segoe UI", sans-serif);
 
-  /* Visual unification, phase one (packet 3): compatibility aliases. The shared
-     tokens sheet defines the approved --studio-* defaults, but this surface's
-     current values differ for several roles, so the studio tokens are pinned
-     here to the locals above and the locals stay the source of truth. No rule
-     below references a --studio-* variable yet, and no .studio-* primitive class
-     is added, so computed values are unchanged with or without the shared
-     sheets; the pins only keep any future primitive use on this surface's
-     legacy values. Removing the pins below is the separate convergence step
-     that adopts the approved defaults (notably accent #58a6ff for the current
-     #3b82f6, the shared mono order, and larger type/radius). Roles are mapped
-     by use in this file, not by matching hex: --panel-2 (#161b22) is the
-     hover/header fill here, so it aliases surface-hover, not panel, even
-     though its hex equals the approved panel. --bg serves both page and inset
-     fields, --border-2 serves both emphasized dividers and field edges, and
-     --bad serves both danger roles; each conflation is pinned as-is and split
-     only at convergence. --dim (#c9d1d9), the subtle tints, shadows, pill
-     radius, title size and code leading have no single legacy counterpart
-     here and stay local literals. Compact sizing is pinned to this file's
-     dominant values (11.5px label, 13px dense/UI, 5px controls, 8px panels,
-     1px focus offset) rather than the approved scale. */
-  --studio-color-page: var(--bg);
-  --studio-color-panel: var(--panel);
-  --studio-color-raised: var(--raised);
-  --studio-color-inset: var(--bg);
-  --studio-color-surface-hover: var(--panel-2);
-  --studio-color-divider: var(--border);
-  --studio-color-divider-emphasis: var(--border-2);
-  --studio-color-control-border: var(--border-2);
-  --studio-color-text: var(--text);
-  --studio-color-text-muted: var(--muted);
-  --studio-color-on-solid: #fff;
-  --studio-color-accent: var(--accent);
-  --studio-color-success: var(--ok);
-  --studio-color-warning: var(--warn);
-  --studio-color-danger-strong: var(--bad);
-  --studio-color-danger-text: var(--bad);
-  --studio-font-ui: var(--sans);
-  --studio-font-mono: var(--mono);
-  --studio-border-width: 1px;
-  --studio-focus-width: 2px;
-  --studio-focus-offset: 1px;
-  --studio-disabled-opacity: 0.6;
-  --studio-radius-small: 4px;
-  --studio-radius-control: 5px;
-  --studio-radius-panel: 8px;
-  --studio-type-label: 11.5px;
-  --studio-type-dense: 13px;
-  --studio-type-ui: 13px;
-  --studio-leading-ui: 1.5;
+  /* Where a Welcome value already equals the shared token, consume it; each fallback is
+     the current value, so computed styles hold with or without the shared sheet. Diverging
+     colors, the mono stack and all sizes stay local. */
 }
 
 * {
