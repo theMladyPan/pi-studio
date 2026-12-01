@@ -1,5 +1,4 @@
 import assert from "node:assert/strict";
-import { spawn } from "node:child_process";
 import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -7,32 +6,13 @@ import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 
 import { MAX_DROPPED_FILES, MAX_DROP_BYTES } from "../server/limits.ts";
+import { bootDaemon } from "../test-support/daemon.ts";
 
 const repo = dirname(dirname(fileURLToPath(import.meta.url)));
 
 /** One daemon on a state folder of its own, started the way a human starts it. */
 async function boot(state: string) {
-	const child = spawn(process.execPath, [join(repo, "server.ts"), "--no-open"], {
-		cwd: repo,
-		env: { ...process.env, PI_STUDIO_STATE: state, PI_STUDIO_PORT: "" },
-		stdio: ["ignore", "pipe", "pipe"],
-	});
-	const noise: string[] = [];
-	child.stderr.on("data", (chunk) => noise.push(String(chunk)));
-	const url = await new Promise<string>((resolve, reject) => {
-		let seen = "";
-		const timer = setTimeout(() => reject(new Error(`no listening line in 20s: ${noise.join("")}`)), 20_000);
-		child.stdout.on("data", (chunk) => {
-			seen += String(chunk);
-			const match = seen.match(/listening on (http:\/\/127\.0\.0\.1:\d+\/\?token=[0-9a-f]+)/);
-			if (!match) return;
-			clearTimeout(timer);
-			resolve(match[1]);
-		});
-		child.on("exit", (code) => reject(new Error(`the daemon exited with ${code}: ${noise.join("").slice(-400)}`)));
-	});
-	const parsed = new URL(url);
-	return { child, noise, base: parsed.origin, token: parsed.searchParams.get("token") ?? "" };
+	return bootDaemon({ repo, state });
 }
 
 type Daemon = Awaited<ReturnType<typeof boot>>;

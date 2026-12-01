@@ -12,6 +12,7 @@
 
 - fix: Centralize first-party app visual tokens and icon fonts, extract the board stylesheet, and connect renderer defaults to shared styles. Use the shared palette, type roles, focus rings, and clearer field borders across the board and app surfaces, including a blue Unlock action. [t-9bf1516a] [t-050f0084] [t-7f848f0c] [t-3717b144] [t-59e9317e] [t-8e8ead8b] [t-ab23269b] [t-bfc0a68a] [t-5be90956] [t-bf4be1ae] [t-3ff675bf] [t-923d4eee]
 - fix: Keep a malformed, oversized or literal-null body from stopping every run on POST /stop — a readJson 400/413 now ends the request with that one error, a literal `null` is answered 400 instead of stop-all, and an empty or object body still stops all runs or the named run. [t-28d87e35]
+- fix: Share one test-daemon launcher instead of eight copies — the suites that boot a daemon now start it through `test-support/daemon.ts`, which waits for the listening line with a bounded diagnostic tail, answers spawn errors instead of hanging, and kills a timed-out child so a failed start never leaves a daemon behind; the TLS, failed-bind, signal and release boots keep their own because they prove behaviour the shared path does not have. [t-78742ff8]
 
 ## [0.11.2] - 2026-11-26
 
