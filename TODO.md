@@ -47,7 +47,7 @@ breadcrumb per tool batch and spoke each sentence as it streamed, so the voice o
 instead of following them, then spoke a 40-word wrap-up when the run settled — what changed, and the
 one question worth answering next. `humanizeForSpeech` read `src/config/settings.py` as "settings py in
 src config folder", `alt+s`/`alt+x`/`alt+l` and `/voice` drove it, English and Slovak came from one
-setting, and speech in and out went to `gemini-3.8-flash` and `gemini-3.8-flash-tts`. The last tree is
+setting, and separate models handled speech input and output. The last tree is
 branch `archive/voice-mode` (`06d5868`) in the extensions repository. Here the text is already on the
 wire — a child's `text_delta` reaches the daemon (`server/thought.ts:371`) — and the breadcrumb is a
 system-prompt section, which the daemon already writes per role (`server/child/roles.ts`). Touches the

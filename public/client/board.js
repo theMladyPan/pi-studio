@@ -3997,8 +3997,7 @@ function paintFooter() {
   if (held) {
     // One thread: everything the daemon knows about it, because that is what a selection asks.
     const stats = held.stats ?? {};
-    // Who answered, named in full: a footer that said only `deepseek-v4.1` left the reader guessing
-    // which endpoint it came from.
+    // Show both parts so the footer identifies the answering provider as well as the model.
     const where = [held.provider, held.model].filter(Boolean).join("/");
     model.textContent = where;
     model.title = where;
@@ -4031,9 +4030,9 @@ function paintFooter() {
     }
   }
   const meta = boardMetaCache ?? {};
-  const where = [boardConfig.provider, meta.model].filter(Boolean).join("/");
+  const where = [boardConfig.provider, boardConfig.model].filter(Boolean).join("/");
   model.textContent = where;
-  model.title = `the board's default · ${where}`;
+  model.title = where ? `the board's default · ${where}` : "no model assigned to this board";
   tokens.innerHTML = meta.tokensIn || meta.tokensOut ? `↑${shortNum(meta.tokensIn)} ↓${shortNum(meta.tokensOut)}${cache ? ` cache ${shortNum(cache)}` : ""}` : "";
   cost.textContent = money(meta.cost);
   footCtx.textContent = context ? `ctx ${compact(context)}${max ? `/${compact(max)} · ${Math.round((context / max) * 100)}%` : ""}` : "";
@@ -9775,7 +9774,9 @@ function paintRuntime(inst) {
   inst.thinkBtn.textContent = runtime.thinking ? `think ${runtime.thinking}` : "think off";
   paintHeat(inst, runtime.thinking);
   const where = held ? `“${cardName(held)}” answers with` : "a new thread starts with";
-  inst.modelBtn.title = `${where} ${runtime.provider ?? ""}/${runtime.model ?? ""}`;
+  inst.modelBtn.title = runtime.provider && runtime.model
+    ? `${where} ${runtime.provider}/${runtime.model}`
+    : "no model assigned — choose one";
   inst.thinkBtn.title = `${held ? "this card" : "a new thread"} thinks at ${runtime.thinking || "off"}`;
   paintCtx(inst);
   paintUsage(inst);
@@ -9785,17 +9786,6 @@ function paintRuntime(inst) {
 
 /** What the board itself says: each thread's cost, the live rows, the footer and the tool switches. */
 function paintBoardFacts() {
-  // The bottom bar of a one-session board has no card of its own, so its chips speak for the board's
-  // default, which is whatever the newest thread was started with until a new choice is made.
-  const bar = composers.get("");
-  if (bar && !boardConfig.model) {
-    const newest = [...byId.values()]
-      .filter((entry) => entry.data.type === "sticky")
-      .sort((left, right) => (right.data.at ?? 0) - (left.data.at ?? 0))[0];
-    if (newest) {
-      boardConfig = { ...boardConfig, provider: newest.data.provider, model: newest.data.model, thinking: newest.data.thinking };
-    }
-  }
   paintConfig();
   // One pass over the cards says what every thread is doing and what it has spent, because a card is
   // where a thread is read — its own card, or the card a hidden child answers for.
@@ -10214,7 +10204,7 @@ async function chooseRuntime(kind, value) {
     });
     await checkResponse(response);
     const payload = await response.json();
-    if (payload.config) boardConfig = { ...boardConfig, ...payload.config };
+    if (payload.config) boardConfig = payload.config;
     hintLine(kind === "model" ? `model: ${shortModel(value.model)}` : `thinking: ${value}`, false, pickInst);
     closePick();
     paintRuntime();
@@ -10499,8 +10489,8 @@ async function loadTools() {
 
 /** The daemon's copy of the configuration is the truth; whatever arrives is what the panel shows. */
 function applyConfig(config) {
-  if (!config || !config.model) return;
-  boardConfig = { ...boardConfig, ...config };
+  if (!config) return;
+  boardConfig = config;
   paintRuntime();
   paintFocus();
 }

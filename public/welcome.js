@@ -1176,16 +1176,17 @@ import { groupPath, settingsWriteBody } from "./client/settings-tree.js";
         const choices = modelChoices();
         // The current choice stays even when it is not scoped, so the control never lies about it.
         const offered = current && !choices.includes(current) ? [current, ...choices] : choices;
-        select.replaceChildren(
-          ...offered.map((choice) => {
-            const item = document.createElement("option");
-            item.value = choice;
-            item.textContent = choice;
-            item.selected = choice === current;
-            return item;
-          }),
-        );
-        if (!offered.length) select.replaceChildren(el("option", "", modelsTrouble ? `the model list is unavailable: ${modelsTrouble}` : "asking the daemon for its models…"));
+        select.replaceChildren(...offered.map((choice) => new Option(choice, choice)));
+        if (!current) {
+          const trouble = modelsTrouble || modelCatalogue?.trouble;
+          const label = offered.length ? field.placeholder || "choose a model"
+            : trouble ? `the model list is unavailable: ${trouble}`
+            : modelCatalogue ? "no models available" : "asking the daemon for its models…";
+          const placeholder = new Option(label, "");
+          placeholder.disabled = true;
+          select.prepend(placeholder);
+        }
+        select.value = current;
       };
       paint();
       void loadModels().then(paint);

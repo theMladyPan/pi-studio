@@ -21,6 +21,8 @@
 - fix: Share group keys and write payloads between Board and Welcome Settings. Each keeps its own collapse defaults, drafts, and save feedback. [t-ec77da7d] [t-923d4eee]
 - fix: Make `open path` on the welcome shelf a button — a click now opens the typed folder the way Enter does, instead of only announcing that Enter would; Enter stays the hotkey from the omnibar and the rows, and one open at a time keeps a second press from posting twice. [t-c4632ad4]
 
+- fix: Use only assigned models for threads and helper actions. **Breaking:** Built-in models and the legacy model environment overrides are gone; if you relied on them, choose a thread model and optionally a helper model in Settings. Existing saved choices are unchanged. [t-b24ca31e]
+
 ## [0.11.2] - 2026-11-26
 
 - fix: Stop the kontainer drawer listing Podman's build layers as images and charging them many times over — intermediate layer records (untagged images that are the parent of another image) are hidden like Docker hides them, a tagged base that happens to be a parent stays listed, and the unused and disk totals now sum each image's unique bytes from `system df` instead of its cumulative size, so a 825 MB image with a dozen layers no longer reads as 9 GB unused; a childless orphan layer is still listed as dangling and prunable, and a layer a container actually runs from stays listed too.

@@ -121,6 +121,9 @@ The human step-by-step for cutting and publishing a release lives in `docs/relea
   [ADR 003](docs/adr/003-share-app-visual-tokens.md) for the scope and rationale.
 
 ## Rules and notes
+- Keep concrete model IDs in `~/.agents/AGENTS.md`, not in this repository. Studio uses model
+  assignments from Settings or an explicit caller choice; refer to assignments by variable or role
+  in code and docs. Use fictional IDs only for test data and examples.
 - this application is visual element based wrapper on pi.dev harness. There is no point to make it 
   screen-reader accessible. Do not bother. 
 - if there is component that is similar and can be reused - REUSE IT. Ask user if there are corners

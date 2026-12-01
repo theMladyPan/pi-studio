@@ -9,7 +9,7 @@ import { card, diskRow } from "./bus.ts";
 import { ownedCards } from "./routes/board/message.ts";
 import { activeConfig, homeDefaults, workspaceById } from "./workspaces.ts";
 import { answer, fail } from "./http.ts";
-import { MODEL, PROVIDER, THINKING_LEVELS } from "./models.ts";
+import { assignedModel, THINKING_LEVELS } from "./models.ts";
 import { ROLE_NAMES } from "./child/roles.ts";
 import { MODE_NAMES, PATH_NAMES } from "./child/modes.ts";
 import { sweepTrees, thumbImages } from "./cards.ts";
@@ -252,8 +252,7 @@ export function restoredThread(raw, folder) {
 		title: typeof raw.title === "string" && raw.title ? raw.title : "thread",
 		sessionId: typeof raw.sessionId === "string" ? raw.sessionId : null,
 		status: "idle",
-		provider: typeof raw.provider === "string" ? raw.provider : PROVIDER,
-		model: typeof raw.model === "string" ? raw.model : MODEL,
+		...assignedModel(raw.provider, raw.model),
 		...(THINKING_LEVELS.includes(raw.thinking) ? { thinking: raw.thinking } : {}),
 		...(raw.stats && typeof raw.stats === "object" ? { stats: raw.stats } : {}),
 		at: Number.isFinite(raw.at) ? raw.at : Date.now(),

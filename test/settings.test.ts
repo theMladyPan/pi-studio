@@ -3,7 +3,7 @@ import { test } from "node:test";
 
 import { settingsDocument } from "../server/settings-document.ts";
 import { PROMPT_FOLDERS, promptFiles } from "../server/child/modes.ts";
-import { NAME_MODEL, THINKING_LEVELS } from "../server/models.ts";
+import { THINKING_LEVELS } from "../server/models.ts";
 
 /**
  * The crossroads' settings document is a view of the defaults object the caller hands in, so it is read
@@ -14,10 +14,10 @@ import { NAME_MODEL, THINKING_LEVELS } from "../server/models.ts";
 
 /** The defaults a human set on the crossroads: the choices this test asserts, and the rest at theirs. */
 const defaults = {
-	provider: "klotilda",
-	model: "deepseek-ai/DeepSeek-V4.1-Flash-1017",
-	helperProvider: "openrouter",
-	helperModel: "deepseek/deepseek-v4.1-flash-1017",
+	provider: "provider-c",
+	model: "family/model-c",
+	helperProvider: "provider-d",
+	helperModel: "family/model-d",
 	thinking: "high",
 	editor: "/usr/bin/code",
 	path: "simple",
@@ -213,15 +213,15 @@ test("every setting leaf of the defaults writes to /defaults, and nothing else",
 
 test("the model leaf splits at the first slash, and one key carries the value everywhere else", () => {
 	assert.equal(byId.model.split, "/");
-	assert.equal(byId.model.value, "klotilda/deepseek-ai/DeepSeek-V4.1-Flash-1017");
+	assert.equal(byId.model.value, "provider-c/family/model-c");
 	// A model id holds slashes of its own, so a split over every one of them would leave `@rest` a tail.
 	const [head, ...rest] = String(byId.model.value).split(byId.model.split);
-	assert.equal(head, "klotilda");
-	assert.equal(rest.join("/"), "deepseek-ai/DeepSeek-V4.1-Flash-1017");
+	assert.equal(head, "provider-c");
+	assert.equal(rest.join("/"), "family/model-c");
 	assert.deepEqual(byId.model.write.body, { provider: "@head", model: "@rest" });
 	assert.deepEqual(byId.helperModel.write.body, { helperProvider: "@head", helperModel: "@rest" });
 	assert.equal(byId.helperModel.split, "/");
-	assert.equal(byId.helperModel.value, "openrouter/deepseek/deepseek-v4.1-flash-1017");
+	assert.equal(byId.helperModel.value, "provider-d/family/model-d");
 	assert.equal(byId.helperModel.help, "the model that names a thread and drafts a commit message");
 	// `/defaults` reads `thinking`, which is the key the defaults object holds.
 	assert.deepEqual(byId.thinking.write.body, { thinking: "@value" });
@@ -316,16 +316,14 @@ test("every leaf carries a value, and the defaults object the caller passed is w
 	}
 });
 
-test("a value nobody chose reads as the default rather than as an empty control", () => {
-	// The crossroads' own object before anybody has chosen anything: every key it omits still has an answer.
+test("fresh settings distinguish unassigned models from built-in non-model defaults", () => {
 	const fresh = settingsDocument({ scope: "defaults", values: {}, ...LINES });
 	const freshById = Object.fromEntries(leavesOf(fresh.groups).map((field) => [field.id, field]));
 	assert.equal(freshById.thinking.value, "off");
 	// Nobody has chosen an editor yet, and an empty control with a placeholder is how that reads.
 	assert.equal(freshById.editor.value, "");
-	// Nobody has chosen a helper model yet, and the daemon's own naming model is what the control shows.
-	const [nameProvider, ...nameRest] = NAME_MODEL.split("/");
-	assert.equal(freshById.helperModel.value, `${nameProvider}/${nameRest.join("/")}`);
+	assert.equal(freshById.model.value, "");
+	assert.equal(freshById.helperModel.value, "");
 	assert.equal(freshById.path.value, "auto");
 	assert.equal(freshById.childIntegration.value, "merge");
 	assert.equal(freshById.dimOthers.value, true);

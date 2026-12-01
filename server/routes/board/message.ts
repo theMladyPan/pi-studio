@@ -8,6 +8,7 @@ import { boardStatusBlock } from "./status.ts";
 import { cardPreamble, field, refusal, threadPreamble } from "./thread.ts";
 import { randomUUID } from "node:crypto";
 import { runtimeDefaults } from "../../workspaces.ts";
+import { MODEL_UNASSIGNED } from "../../models.ts";
 import { card, update, updateCard } from "../../bus.ts";
 import { acceptedImages, promptImages, thumbImages, threadError } from "../../cards.ts";
 import { liveTurn, prompt } from "../../child/run.ts";
@@ -123,6 +124,9 @@ export async function messageOnBoard(board, body) {
 			answeredByOwner = true;
 		}
 	}
+	if (thread?.status === "dead") throw refusal(409, "thread ended");
+	const runtime = thread ?? runtimeDefaults(board);
+	if (!runtime.provider || !runtime.model) throw refusal(409, MODEL_UNASSIGNED);
 	const preamble = askedCard ? cardPreamble(askedCard, !answeredByOwner) : "";
 	// What the message names, in the order the human named it: the agent reads the same words the board
 	// shows, and the card it is asked about comes first.
@@ -147,7 +151,7 @@ export async function messageOnBoard(board, body) {
 			title: title.slice(0, 60),
 			sessionId: null,
 			status: "idle",
-			...runtimeDefaults(board),
+			...runtime,
 			at: Date.now(),
 			turns: [],
 			queued: [],
@@ -166,7 +170,6 @@ export async function messageOnBoard(board, body) {
 			card(board, thread);
 		}
 	}
-	if (thread.status === "dead") throw refusal(409, "thread ended");
 	// What the chips bring to the turn: a skill named for the agent to read, a template's text carried, an
 	// extension command run, both before the message goes out — one turn and one answer is what the human asked
 	// the chips to be.

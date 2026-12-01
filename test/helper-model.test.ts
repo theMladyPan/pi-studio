@@ -7,9 +7,7 @@ import { test } from "node:test";
 
 /**
  * The helper model is one studio-wide choice that both quick jobs read at call time: naming a thread
- * and drafting a commit message. This proves the resolution — a saved pair wins, and with no pair the
- * daemon's own naming model stands — and that the drafting call is handed the chosen pair, not a
- * hardcoded one.
+ * and drafting a commit message. With no saved pair, both skip the model call.
  */
 
 // The state folder is resolved once, when the modules below load, so it is set first.
@@ -17,7 +15,6 @@ const state = mkdtempSync(join(tmpdir(), "pi-studio-helper-state-"));
 process.env.PI_STUDIO_STATE = state;
 
 const { helperModel, reloadWorkspaces, activeHomeDefaults } = await import("../server/workspaces.ts");
-const { NAME_MODEL } = await import("../server/models.ts");
 const { sourceControlMessage } = await import("../server/git/source-control.ts");
 const { scratchRepo } = await import("../test-support/git.ts");
 
@@ -29,31 +26,39 @@ function writeDefaults(defaults: Record<string, unknown>) {
 	reloadWorkspaces();
 }
 
-test("the chosen pair is the helper model, and no pair means the daemon's own", () => {
-	writeDefaults({ helperProvider: "github-copilot", helperModel: "gemini-4-argon" });
-	assert.equal(helperModel(), "github-copilot/gemini-4-argon");
-	assert.equal(activeHomeDefaults().helperProvider, "github-copilot");
-	assert.equal(activeHomeDefaults().helperModel, "gemini-4-argon");
+test("the helper model is the saved pair, or unassigned", () => {
+	writeDefaults({ helperProvider: "provider-b", helperModel: "model-b" });
+	assert.equal(helperModel(), "provider-b/model-b");
+	assert.equal(activeHomeDefaults().helperProvider, "provider-b");
+	assert.equal(activeHomeDefaults().helperModel, "model-b");
 
 	writeDefaults({});
-	assert.equal(helperModel(), NAME_MODEL);
+	assert.equal(helperModel(), undefined);
+	assert.equal(activeHomeDefaults().helperModel, undefined);
 });
 
-test("a commit draft is asked of the chosen pair", async () => {
-	writeDefaults({ helperProvider: "github-copilot", helperModel: "gemini-4-argon" });
+test("commit drafting requires the saved helper and returns one line", async () => {
+	writeDefaults({});
 	const repo = scratchRepo();
 	try {
 		writeFileSync(join(repo, "note.txt"), "hello\n");
 		git(repo, "add", "note.txt");
-		let asked: string | undefined;
+		const missing = await sourceControlMessage(repo, {
+			run: async () => assert.fail("draft ran without a helper assignment"),
+		});
+		assert.match(!missing.ok ? missing.error : "", /no helper model assigned/);
+
+		writeDefaults({ helperProvider: "provider-b", helperModel: "model-b" });
 		const drafted = await sourceControlMessage(repo, {
-			run: async (_cli: unknown, _folder: unknown, _prompt: unknown, model: unknown) => {
-				asked = model as string;
-				return "feat(note): add a note\n";
+			run: async (_cli, _folder, prompt, model) => {
+				assert.equal(model, "provider-b/model-b");
+				assert.match(prompt, /note\.txt/);
+				return "```\nfeat(note): add a note\nsecond thoughts\n```\n";
 			},
 		});
-		assert.equal(drafted.ok, true, drafted.ok ? "" : drafted.error);
-		assert.equal(asked, "github-copilot/gemini-4-argon");
+		assert.deepEqual(drafted, { ok: true, message: "feat(note): add a note" });
+		const silent = await sourceControlMessage(repo, { run: async () => "   \n" });
+		assert.match(!silent.ok ? silent.error : "", /no message/);
 	} finally {
 		rmSync(repo, { recursive: true, force: true });
 		rmSync(state, { recursive: true, force: true });

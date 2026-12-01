@@ -9,8 +9,8 @@ test("a thread file from today reloads with its fields intact", () => {
 	const saved = {
 		id: "t1",
 		title: "fix the parser",
-		provider: "klotilda",
-		model: "deepseek-ai/DeepSeek-V4.1-Flash-1017",
+		provider: "provider-c",
+		model: "family/model-c",
 		thinking: "high",
 		at: now,
 		turns: [{ text: "hello", status: "answered" }],

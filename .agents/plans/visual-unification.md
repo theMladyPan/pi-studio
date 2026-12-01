@@ -6,7 +6,7 @@ Implement [ADR 003](../../docs/adr/003-share-app-visual-tokens.md) and the [appr
 
 ## Five worker packets
 
-Dispatch in parallel on separate branches from the same approved commit. Request `openrouter/meta/muse-ember`, `thinking: max` where available. Each worker starts by mapping the files and consumers in its own slice, then reports the smallest coherent diff, its checks, and any visual exceptions. Cross-slice changes go back to the coordinator with file and line evidence. Only the coordinator edits the ADR, plan or shared changelog.
+Dispatch in parallel on separate branches from the same approved commit. Use the scout model assigned by your home agent instructions, with `thinking: max` where available. Each worker starts by mapping the files and consumers in its own slice, then reports the smallest coherent diff, its checks, and any visual exceptions. Cross-slice changes go back to the coordinator with file and line evidence. Only the coordinator edits the ADR, plan or shared changelog.
 
 | Worker | Exclusive write scope | Deliverable and acceptance evidence |
 | --- | --- | --- |

@@ -98,31 +98,6 @@ test("a folder that is not a repository says so", async () => {
 	}
 });
 
-test("a draft is one line, and a model that answers nothing is a refusal, not a message", async () => {
-	const repo = scratchRepo();
-	try {
-		writeFileSync(join(repo, "readme.md"), "changed\n");
-		await sourceControlStage(repo, ["readme.md"], true);
-
-		let asked = "";
-		const drafted = await sourceControlMessage(repo, {
-			run: async (_cli: unknown, _folder: string, prompt: string) => {
-				asked = prompt;
-				return "```\ndocs(readme): refresh the hello line\nsecond thoughts\n```\n";
-			},
-		});
-		assert.equal(drafted.ok, true, drafted.ok ? "" : drafted.error);
-		assert.equal(drafted.ok && drafted.message, "docs(readme): refresh the hello line");
-		assert.match(asked, /readme\.md/);
-
-		const silent = await sourceControlMessage(repo, { run: async () => "   \n" });
-		assert.equal(silent.ok, false);
-		assert.match(!silent.ok ? silent.error : "", /no message/);
-	} finally {
-		rmSync(repo, { recursive: true, force: true });
-	}
-});
-
 test("a draft with nothing staged asks nobody", async () => {
 	const repo = scratchRepo();
 	try {

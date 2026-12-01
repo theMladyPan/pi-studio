@@ -37,9 +37,9 @@ test("groupPath joins one dot per nesting level, top first", () => {
 
 test("the model leaf splits at the first slash only", () => {
 	const field = { split: "/", write: { body: { provider: "@head", model: "@rest" } } };
-	assert.deepEqual(settingsWriteBody(field, "klotilda/deepseek-ai/DeepSeek-V4.1-Flash-1017"), {
-		provider: "klotilda",
-		model: "deepseek-ai/DeepSeek-V4.1-Flash-1017",
+	assert.deepEqual(settingsWriteBody(field, "provider-c/family/model-c"), {
+		provider: "provider-c",
+		model: "family/model-c",
 	});
 });
 
@@ -53,7 +53,7 @@ test("a one-key body carries the control value as it is", () => {
 
 test("a value with no separator gives the whole text to @head and nothing to @rest", () => {
 	const field = { split: "/", write: { body: { provider: "@head", model: "@rest" } } };
-	assert.deepEqual(settingsWriteBody(field, "klotilda"), { provider: "klotilda", model: "" });
+	assert.deepEqual(settingsWriteBody(field, "provider-c"), { provider: "provider-c", model: "" });
 	assert.deepEqual(settingsWriteBody(field, ""), { provider: "", model: "" });
 	assert.deepEqual(settingsWriteBody(field, null), { provider: "", model: "" });
 	assert.deepEqual(settingsWriteBody(field, undefined), { provider: "", model: "" });

@@ -78,8 +78,8 @@ test("a card carries each turn's pictures on the turn, not a count on the card",
 		at: 1,
 		status: "idle",
 		turns,
-		provider: "klotilda",
-		model: "deepseek-ai/DeepSeek-V4.1-Flash-1017",
+		provider: "provider-c",
+		model: "family/model-c",
 	};
 	const card = cardFor(thread) as any;
 	assert.equal("images" in card, false, "the card itself counts no pictures");
@@ -130,6 +130,8 @@ const idleThread = (): any => ({
 	id: "1111aaaa",
 	title: "look at this",
 	status: "idle",
+	provider: "provider-c",
+	model: "family/model-c",
 	mode: "agent",
 	runMode: "agent",
 	hidden: false,
