@@ -22,6 +22,7 @@
 - fix: Make `open path` on the welcome shelf a button — a click now opens the typed folder the way Enter does, instead of only announcing that Enter would; Enter stays the hotkey from the omnibar and the rows, and one open at a time keeps a second press from posting twice. [t-c4632ad4]
 
 - fix: Use only assigned models for threads and helper actions. **Breaking:** Built-in models and the legacy model environment overrides are gone; if you relied on them, choose a thread model and optionally a helper model in Settings. Existing saved choices are unchanged. [t-b24ca31e]
+- fix: Document the plan for browser dictation on desktop and mobile, including how to choose a transcription model and review text before sending. Dictation is not implemented yet. [t-d79e4a03]
 
 ## [0.11.2] - 2026-11-26
 
