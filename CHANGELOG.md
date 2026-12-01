@@ -9,7 +9,7 @@
 - feat: Pick a workspace folder in this tab — `browse…` now opens an in-tab folder browser on the welcome shelf (with search and a hidden-files toggle) instead of a dialog on the host display, so it works from a remote browser; the host folder dialog stays on the server for callers that still use it. [t-3a75bb24]
 - feat: Read the board on a phone as a picker of cards — at a narrow width the canvas gives way to two-column tiles grouped by thread, and tapping one opens the card itself at the size of the screen with All cards and previous/next walking one conversation; the header, drawers, desktop canvas and saved layout are unchanged. The per-second tick and a snapshot replay no longer rebuild the picker, and opening an open question by tile or step rings its first choice the way a question landing on the board does. [t-e296fa78] [t-80326a3e] [t-069743cb]
 
-- fix: Document how to unify first-party visual styles without changing the current appearance, including the component and renderer boundaries to verify during migration. [t-9bf1516a]
+- fix: Record the approved shared visual design and the rollout that separates CSS extraction from visible style changes, so component and renderer regressions can be checked independently. [t-9bf1516a]
 
 ## [0.11.2] - 2026-11-26
 
