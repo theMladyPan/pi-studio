@@ -9,6 +9,8 @@
 - feat: Pick a workspace folder in this tab — `browse…` now opens an in-tab folder browser on the welcome shelf (with search and a hidden-files toggle) instead of a dialog on the host display, so it works from a remote browser; the host folder dialog stays on the server for callers that still use it. [t-3a75bb24]
 - feat: Read the board on a phone as a picker of cards — at a narrow width the canvas gives way to two-column tiles grouped by thread, and tapping one opens the card itself at the size of the screen with All cards and previous/next walking one conversation; the header, drawers, desktop canvas and saved layout are unchanged. The per-second tick and a snapshot replay no longer rebuild the picker, and opening an open question by tile or step rings its first choice the way a question landing on the board does. [t-e296fa78] [t-80326a3e] [t-069743cb]
 
+- fix: Document how to unify first-party visual styles without changing the current appearance, including the component and renderer boundaries to verify during migration. [t-9bf1516a]
+
 ## [0.11.2] - 2026-11-26
 
 - fix: Stop the kontainer drawer listing Podman's build layers as images and charging them many times over — intermediate layer records (untagged images that are the parent of another image) are hidden like Docker hides them, a tagged base that happens to be a parent stays listed, and the unused and disk totals now sum each image's unique bytes from `system df` instead of its cumulative size, so a 825 MB image with a dozen layers no longer reads as 9 GB unused; a childless orphan layer is still listed as dangling and prunable, and a layer a container actually runs from stays listed too.

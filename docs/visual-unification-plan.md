@@ -1,0 +1,40 @@
+# Visual unification: evidence and migration plan
+
+**Proposed.** Put first-party app visual values behind shared semantic CSS tokens, then migrate component consumers without an incidental redesign. See [ADR 003](adr/003-share-app-visual-tokens.md) for the architectural choice. This inventory comes from static inspection of `f714b17`; it is not a screenshot baseline.
+
+## Evidence by surface
+
+| Surface | Current ownership and risk |
+| --- | --- |
+| Board chrome, cards, drawers, Explorer | [`public/index.html:8–1791`](../public/index.html#L8) contains the main CSS block. The root mixes palette and mono font with rail and terminal dimensions. Focus rings and several borders compensate for board zoom. Explorer declares Seti and Codicon at [line 1457](../public/index.html#L1457); the phone layout starts at [line 1712](../public/index.html#L1712). A mechanical extraction must preserve source order and zoom math. |
+| Welcome and Settings | [`public/welcome.css:3`](../public/welcome.css#L3) has its own surface colors, accent, status names, mono and sans stacks, and scrollbars. Its mobile rules start at [line 1349](../public/welcome.css#L1349). Do not infer equivalent roles from matching names or hex values. |
+| Git Graph | [`gitgraph.css:1–59`](../public/client/gitgraph/gitgraph.css#L1) duplicates most of the board root and Codicon but diverges on muted text, red, typography and focus. It is a separate document with a [same-origin style/font policy](../server/routes/gitgraph.ts#L25); load shared tokens in its head, not only on the parent board. [Lane colors](../public/client/gitgraph/host.js#L484) come from [server configuration](../server/git/gitgraph/config.ts#L196), so preserve repo overrides and keep that contract separate from the UI chrome migration. |
+| Kontainer | [`kontainer-drawer.css:5`](../public/client/kontainer-drawer.css#L5) duplicates board values as `--k-*`, and also has local color variants. The [context menu](../public/client/kontainer-drawer.js#L86) and [submenu](../public/client/kontainer-drawer.js#L625) are moved under `document.body`; they cannot inherit drawer-only aliases. Check both detached nodes as well as the drawer. |
+| Unlock | [`public/unlock.html:8–17`](../public/unlock.html#L8) defines its own inline palette, font, form and sizing. [`server/main.ts:410–448`](../server/main.ts#L410) has a distinct password prompt branch, a plain no-password message branch, and the shared static CSS route. Verify a signed-out browser can load the chosen URL before migrating the form. |
+| Renderers and runtime layout | [`board.js:556`](../public/client/board.js#L556) already reads CSS values to measure text; [`board.js:1550`](../public/client/board.js#L1550) has board arrow ink, [`:1741`](../public/client/board.js#L1741) Mermaid defaults, [`:1774`](../public/client/board.js#L1774) chart colors, [`:1933`](../public/client/board.js#L1933) Chart.js defaults, and [`:6428`](../public/client/board.js#L6428) minimap colors. [`terminal-drawer.js:173`](../public/client/terminal-drawer.js#L173) hardcodes a font stack. By contrast, values such as [`--term`](../public/client/drawer-common.js#L21), [`--zoom`](../public/client/board.js#L1532), and [`--composer-h`](../public/client/board.js#L9047) are runtime geometry, not design tokens. |
+| Separate delivery and content boundaries | [GitHub Pages publishes only `site/`](../.github/workflows/pages.yml#L31). [PDF figures](../server/pdf/figures.ts#L6) deliberately render for white paper in a restricted document. [HTML cards](../public/client/board.js#L2366) and [plugin panels](plugins.md#L129) are sandboxed; they own their contents. The app can style their surrounding chrome without crossing those boundaries. Leave vendored styles untouched. |
+
+## Migration sequence
+
+1. **Capture a baseline and classify literals.** Capture desktop and mobile app surfaces and their interactive states before changing CSS. Inventory shared design choices separately from local layout, runtime state, data/configuration colors, and renderer exceptions. Agree which visible differences should converge; otherwise preserve them. In particular, compare Welcome accent and font fallback order, Git Graph muted/danger text, and unlock form contrast.
+2. **Establish the contract and pilot it.** Add a proposed `/client/styles/tokens.css` and shared font declarations. Introduce role names such as `--studio-color-text-muted`, `--studio-color-control-accent`, and `--studio-font-mono`; use scoped compatibility aliases rather than changing all computed values in one pass. Pilot on board + Kontainer: their existing palette overlap gives a parity check. Validate drawer submenus and link order before removing `--k-*` aliases. The server already serves `/client/…css`, and [release staging copies `public/` recursively](../bin/build-release.mjs#L135); verify both delivery paths rather than introducing a bundler.
+3. **Migrate the remaining app documents.** Move board rules out of HTML without reordering their cascade relative to Kontainer and xterm. Adopt tokens in Welcome/Settings and Git Graph, including its embedded document, and then Unlock. Use one Codicon declaration for both consumers; audit glyph names and sizes separately so font sharing does not change layout. Introduce opt-in recipes for repeated controls, scrollbar and focus only where their states match; keep the board’s zoom-adjusted focus and each page’s overrides.
+4. **Connect JS renderers.** Resolve tokens from the relevant element, not unconditionally from the document root. For renderers that require concrete paint values, ensure the output is a color in a supported format rather than an unresolved `var()` or color expression. Preserve explicit chart/diagram settings and Git Graph lane overrides. Verify lazy renderer initialization, typography measurements, and canvas output. Do not rename data-driven custom properties as part of this pass.
+5. **Retire aliases and prevent drift.** Remove obsolete definitions only after each surface passes parity checks. Start a scoped check for new raw design literals and undefined tokens in migrated first-party rules, excluding vendor code, generated and user content, dynamic values, and named exceptions. Prefer a parser or a narrow allowlist to a blanket regex ban on numbers or hex values. Add the token ownership rules to contributor documentation once the contract is adopted.
+
+## Verification and rollout
+
+- Run `npm run check` per migration branch. Add route assertions for the new CSS path, MIME type, and signed-out availability if Unlock links it. Exercise Git Graph’s same-origin font/CSS loading and check packaged assets from a staged release.
+- Compare fixed-state before/after screenshots and computed styles: desktop board at default and fitted zoom; phone card picker and drawer; Welcome shelf, Settings, and folder picker; Kontainer drawer and detached submenu; Git Graph standalone and framed; Unlock with a configured password; and the board’s fonts, charts, Mermaid, minimap, and terminal. Include hover, focus, disabled, warning, and error states where relevant. Mask volatile content rather than widening pixel tolerances indiscriminately.
+- Land independently revertible slices. Keep migration parity and any chosen restyle in separate commits. No intentional visible changes until they are reviewed explicitly.
+
+## Parallel evidence still useful before implementation
+
+| Scout slice | Return with evidence |
+| --- | --- |
+| Board CSS, markup and `board.js` state classes | Ordered extraction seams; selectors and generated markup that depend on global rules, zoom or mobile breakpoints. |
+| Welcome/Settings + Unlock | Font and semantic-role deltas; repeated controls; signed-out asset-loading evidence. |
+| Git Graph + Kontainer | Token inheritance boundaries, configurable vs. chrome palette, glyph and detached-menu checks. |
+| Renderers + packaging/verification | Concrete-value API requirements, renderer overrides, CSP and release-path checks, reproducible screenshot fixtures. |
+
+These are dispatch assignments for a parent thread, not findings from independent delegates.
