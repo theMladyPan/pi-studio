@@ -10,6 +10,8 @@
 - feat: Read the board on a phone as a picker of cards — at a narrow width the canvas gives way to two-column tiles grouped by thread, and tapping one opens the card itself at the size of the screen with All cards and previous/next walking one conversation; the header, drawers, desktop canvas and saved layout are unchanged. The per-second tick and a snapshot replay no longer rebuild the picker, and opening an open question by tile or step rings its first choice the way a question landing on the board does. [t-e296fa78] [t-80326a3e] [t-069743cb]
 - fix: Step the composer's token meter during a run — each finished turn now folds its provider-reported usage into the thread's totals and context, so the figure between tool calls reflects what the run has spent so far; the settle-time session stats read still reconciles at the end, correcting for tool and compaction usage the per-turn fold cannot see. [t-32749a78]
 
+- fix: Record the approved shared visual design and the rollout that separates CSS extraction from visible style changes, so component and renderer regressions can be checked independently. [t-9bf1516a]
+
 ## [0.11.2] - 2026-11-26
 
 - fix: Stop the kontainer drawer listing Podman's build layers as images and charging them many times over — intermediate layer records (untagged images that are the parent of another image) are hidden like Docker hides them, a tagged base that happens to be a parent stays listed, and the unused and disk totals now sum each image's unique bytes from `system df` instead of its cumulative size, so a 825 MB image with a dozen layers no longer reads as 9 GB unused; a childless orphan layer is still listed as dangling and prunable, and a layer a container actually runs from stays listed too.
