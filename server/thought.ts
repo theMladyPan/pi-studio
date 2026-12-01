@@ -227,39 +227,38 @@ export function rowWithThought(row) {
  * this thread has spent since it started, the same shape the settle read writes; `messages` and `tools`
  * stay with that read, since pi's `totalMessages` counts every session message and a per-turn count
  * would not match it. The settle read still reconciles at the end, which is what corrects for tool and
- * compaction usage this path never sees. Context is what this request carried — pi's own sum of the
- * usage — against the window a previous settle reported; an aborted or failed turn spent its tokens but
- * says nothing about the context, so it moves the totals only. Returns whether anything moved, so the
- * caller knows a repaint is owed even when the turn had no words to say.
+ * compaction usage this path never sees. The fold's total is the sum of the parts, the way pi's session
+ * totals add them, while the context is what this request carried — pi's `totalTokens`, falling back to
+ * that sum — against the window a previous settle reported. That context is estimated between settles:
+ * pi's projected context also counts the tool results appended since, so the next settle may move it.
+ * An aborted or failed turn spent its tokens but says nothing about the context, so it moves the totals
+ * only. Returns whether anything moved, so the caller knows a repaint is owed even when the turn had no
+ * words to say.
  */
 export function accumulateTurnUsage(thread, message) {
 	const usage = message?.usage;
 	if (!usage || typeof usage !== "object") return false;
-	const input = Number(usage.input) || 0;
-	const output = Number(usage.output) || 0;
-	const cacheRead = Number(usage.cacheRead) || 0;
-	const cacheWrite = Number(usage.cacheWrite) || 0;
-	const costTotal =
-		typeof usage.cost?.total === "number"
-			? usage.cost.total
-			: usage.cost && typeof usage.cost === "object"
-				? (Number(usage.cost.input) || 0) + (Number(usage.cost.output) || 0) + (Number(usage.cost.cacheRead) || 0) + (Number(usage.cost.cacheWrite) || 0)
-				: 0;
-	const total = Number(usage.totalTokens) || input + output + cacheRead + cacheWrite;
+	const input = usage.input ?? 0;
+	const output = usage.output ?? 0;
+	const cacheRead = usage.cacheRead ?? 0;
+	const cacheWrite = usage.cacheWrite ?? 0;
+	const spent = input + output + cacheRead + cacheWrite;
+	const carried = usage.totalTokens || spent;
+	const costTotal = typeof usage.cost?.total === "number" ? usage.cost.total : 0;
 	// A provider that reports nothing yet has no numbers to fold in, and a zero context would hide the
 	// meter the settle already drew, so an all-zero usage leaves the totals exactly as they stand.
-	if (!(total > 0 || input > 0 || output > 0 || costTotal > 0)) return false;
+	if (!(carried > 0 || costTotal > 0)) return false;
 	thread.stats ??= { input: 0, output: 0, cacheRead: 0, total: 0, cost: 0, messages: 0, tools: 0 };
 	const stats = thread.stats;
-	stats.input = (Number(stats.input) || 0) + input;
-	stats.output = (Number(stats.output) || 0) + output;
-	stats.cacheRead = (Number(stats.cacheRead) || 0) + cacheRead;
-	stats.total = (Number(stats.total) || 0) + total;
-	stats.cost = (Number(stats.cost) || 0) + costTotal;
-	if (message.stopReason !== "aborted" && message.stopReason !== "error" && total > 0) {
-		stats.context = total;
-		const window = Number(stats.contextMax) || 0;
-		if (window > 0) stats.contextPercent = Math.round((total / window) * 100);
+	stats.input = (stats.input ?? 0) + input;
+	stats.output = (stats.output ?? 0) + output;
+	stats.cacheRead = (stats.cacheRead ?? 0) + cacheRead;
+	stats.total = (stats.total ?? 0) + spent;
+	stats.cost = (stats.cost ?? 0) + costTotal;
+	if (message.stopReason !== "aborted" && message.stopReason !== "error" && carried > 0) {
+		stats.context = carried;
+		const window = stats.contextMax ?? 0;
+		if (window > 0) stats.contextPercent = Math.round((carried / window) * 100);
 	}
 	return true;
 }
@@ -312,7 +311,9 @@ export function handleChildLine(board, thread, line) {
 			const carried = usage?.tokens ?? usage?.used ?? thread.compactedTo ?? 0;
 			thread.compactedTo = 0;
 			// Context is what the last request carried, so it is the number a compaction turns on; the
-			// totals are what this thread has spent since it started.
+			// totals are what this thread has spent since it started. This read replaces the whole
+			// figure the per-turn fold in `accumulateTurnUsage` stepped during the run, so the two
+			// writers can never add to the same turn twice.
 			thread.stats = {
 				input: data.tokens.input ?? 0,
 				output: data.tokens.output ?? 0,
@@ -535,6 +536,9 @@ export function handleChildLine(board, thread, line) {
 			thread: threadRef(thread),
 		});
 		if (turn && asked) updateCard(board, asked);
+		// No turn to carry the words, but the meter moved: the card it answers for still has to hear
+		// it, the way a tool-only turn is repainted above.
+		else if (asked && usageMoved) updateCard(board, asked);
 		else if (!thread.answering?.cardId) update(board, thread);
 		return;
 	}

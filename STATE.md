@@ -516,7 +516,7 @@ commit's own account rather than on a check run now, the section below says so.
   steps between tool calls instead of waiting for the settle; the settle read replaces the whole
   figure and reconciles, correcting for tool and compaction usage the per-turn fold cannot see.
   `thread.stats` keeps input, output, cache reads, total, cost, message and tool counts, and the
-  context the last request carried.
+  context the last request carried, estimated between settles.
   A thread's activity section head shows its context and its cost; the footer along the
   bottom edge follows the selection the way the wheel and the dimming do: with a card selected it is
   that thread in full — provider and model in the clear, tokens, cache, cost, context against the
