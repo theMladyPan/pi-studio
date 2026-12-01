@@ -1,6 +1,9 @@
 # Audio dictation in the thread composer
 
-**Status:** Implementation plan; not shipped. The board mockups are visual references, not working recorders. No paid provider test has been run yet.
+**Status:** The OpenAI relay and composer controls are implemented but unreleased. The plan below
+includes proposed work: paid OpenAI session and real-device mobile verification are pending, and
+Gemini is unverified and not implemented. See the [README](../README.md#dictate-into-a-thread-draft)
+for current setup and usage.
 
 ## Goal and acceptance criteria
 
