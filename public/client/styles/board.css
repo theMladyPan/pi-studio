@@ -1764,6 +1764,11 @@
     #world > .card.mobile-open.mini .head { border-bottom: 1px solid var(--border); }
     #world > .card.mobile-open .min, #world > .card.mobile-open .resize { display: none; }
     .composer .dictate { width: 44px; height: 44px; border-radius: var(--studio-radius-pill); }
+    /* On a phone the status can take more lines, but never width from Send or Stop. */
+    .card.mobile-open .composer .side { min-width: 0; }
+    .card.mobile-open .composer .acts { max-width: 100%; }
+    .card.mobile-open .composer :is(.hintline, .usage) { white-space: normal; overflow-wrap: anywhere; }
+    .card.mobile-open .composer .usage { flex: 0 1 auto; min-width: 0; }
     /* The tiles, two across, grouped by thread. Words the card already painted, written as text. */
     .mobile-tiles{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:9px}
     .mobile-tile{display:flex;flex-direction:column;gap:7px;min-width:0;min-height:112px;text-align:left;padding:10px;border:1px solid var(--border);border-radius:10px;overflow-wrap:anywhere}
