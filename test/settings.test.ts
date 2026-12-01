@@ -67,7 +67,7 @@ const byId = Object.fromEntries(leavesOf(document.groups).map((field) => [field.
  */
 const writtenLeaves = settingLeaves.filter((field) => field.id !== "overviewMap");
 
-/** A copy of the tree with the one thing the scopes are allowed to differ in taken out. */
+/** A copy of the shared groups without their scope-specific write routes. */
 function withoutWrites(groups: any[]): any[] {
 	return groups.map((group) => ({
 		...group,
@@ -76,19 +76,20 @@ function withoutWrites(groups: any[]): any[] {
 	}));
 }
 
-test("the defaults document is five groups in the order the panel draws them", () => {
+test("the defaults document lists groups in the order the panel draws them", () => {
 	assert.equal(document.version, 1);
 	assert.equal(document.scope, "defaults");
 	assert.deepEqual([document.title, document.subtitle, document.foot], [LINES.title, LINES.subtitle, LINES.foot]);
 	assert.deepEqual(
 		document.groups.map((group) => group.id),
-		["general", "thread", "tools", "cards", "canvas", "prompts"],
+		["general", "audio", "thread", "tools", "cards", "canvas", "prompts"],
 	);
 	// Folded or not, and what the group is for, travels with it: the panel has no copy of these words.
 	assert.deepEqual(
 		document.groups.map((group) => [group.label, group.open, group.help]),
 		[
 			["general", true, "applies the next time the daemon starts"],
+			["audio", undefined, "OpenAI only · credential not configured"],
 			["thread", true, "the argv a new child starts with"],
 			["tools", true, "what a new child may touch"],
 			["cards", false, "cardsBlock(config) → the prompt"],
@@ -102,14 +103,11 @@ test("the defaults document is five groups in the order the panel draws them", (
 	);
 });
 
-test("the two scopes build one tree, and part only where the prompts belong", () => {
+test("the two scopes share settings for boards, but have different prompt files", () => {
 	assert.equal(boardDocument.version, document.version);
-	// Every group but the prompts is the same document in both scopes: a setting is a setting wherever it
-	// is edited, and only the object the caller hands in decides what a control is worth.
-	const settingsOnly = (doc: any) => doc.groups.filter((group: any) => group.id !== "prompts" && group.id !== "general");
-	assert.deepEqual(withoutWrites(settingsOnly(boardDocument)), withoutWrites(settingsOnly(document)));
-	// The prompts group is the one place the pages part: the studio's files on the crossroads, which every
-	// board reads, and the two files a workspace carries on a board's own page.
+	const sharedSettings = (doc: typeof document) => doc.groups.filter((group) => !["prompts", "general", "audio"].includes(group.id));
+	assert.deepEqual(withoutWrites(sharedSettings(boardDocument)), withoutWrites(sharedSettings(document)));
+	// The studio's files are on the crossroads, and a board lists the two files its workspace carries.
 	assert.deepEqual(
 		boardDocument.groups.map((group) => group.id),
 		["thread", "tools", "cards", "canvas", "prompts"],
@@ -128,14 +126,14 @@ test("the two scopes build one tree, and part only where the prompts belong", ()
 		["STUDIO.md", "AGENTS.md"],
 	);
 	assert.equal(promptGroup(boardDocument).groups, undefined);
-	// Nineteen setting leaves on the crossroads: the publish choices and their certificate button, six for the thread, two for
-	// the tools, six for the cards, two for the canvas.
+	// The crossroads offers the publish choices, the certificate button, and audio before the board settings.
 	assert.deepEqual(
 		settingLeaves.map((field) => field.id),
 		[
 			"publishAddress",
 			"publishAllowPlainHttp",
 			"tlsGenerate",
+			"transcriptionModel",
 			"model",
 			"helperModel",
 			"thinking",
@@ -154,13 +152,14 @@ test("the two scopes build one tree, and part only where the prompts belong", ()
 			"overviewMap",
 		],
 	);
-	assert.equal(settingLeaves.length, 19);
+	assert.equal(settingLeaves.length, 20);
 	assert.deepEqual(
 		settingLeaves.map((field) => field.label),
 		[
 			"publish address",
 			"allow plain http",
 			"generate certificate",
+			"transcription model",
 			"model",
 			"helper model",
 			"thinking",
@@ -184,16 +183,15 @@ test("the two scopes build one tree, and part only where the prompts belong", ()
 	for (const gone of ["timeoutSeconds", "per-board-overrides"]) assert.ok(!whole.includes(gone), `${gone} is back`);
 });
 
-test("every setting leaf of the defaults writes to /defaults, and nothing else", () => {
+test("the defaults leaves write to /defaults or their dedicated daemon route", () => {
 	// The overview map writes nowhere in either scope: it is the browser's own switch, drawn as a row like
 	// any other and answered by the page.
 	for (const field of writtenLeaves) {
 		assert.ok(field.write, `${field.id} has no write`);
-		const expected = field.id === "tlsGenerate" ? "/settings/tls/generate" : field.id === "publishAddress" || field.id === "publishAllowPlainHttp" ? "/settings/general" : "/defaults";
+		const expected = field.id === "transcriptionModel" ? "/settings/audio" : field.id === "tlsGenerate" ? "/settings/tls/generate" : field.id === "publishAddress" || field.id === "publishAllowPlainHttp" ? "/settings/general" : "/defaults";
 		assert.equal(field.write.route, expected, `${field.id} writes to ${field.write.route}`);
-		// A toggle is flipped where it stands, so it names no picker; everything else opens a list, except
-		// the editor, which is typed and filled in from the machine's own file dialog (`browse`).
-		if (field.type === "toggle" || field.type === "button" || field.browse) continue;
+		// Audio is typed without a picker. The editor also accepts typing, with a file dialog (`browse`).
+		if (field.type === "toggle" || field.type === "button" || field.browse || field.id === "transcriptionModel") continue;
 		assert.ok(
 			["model", "thinking", "path", "childIntegration", "tools", "verbosity", "audience", "code", "math", "charts", "refs", "options"].includes(
 				field.pick,
@@ -252,7 +250,7 @@ test("the board's document differs from the defaults' in the route a change goes
 	// The helper model is studio-wide too, so a board's page writes it where it is kept.
 	assert.equal(boardById.helperModel.write.route, "/defaults");
 	assert.deepEqual(boardById.helperModel.write.body, { helperProvider: "@head", helperModel: "@rest" });
-	for (const field of writtenLeaves.filter((one) => !["model", "thinking", "editor", "helperModel", "publishAddress", "publishAllowPlainHttp", "tlsGenerate"].includes(one.id))) {
+	for (const field of writtenLeaves.filter((one) => !["model", "thinking", "editor", "helperModel", "publishAddress", "publishAllowPlainHttp", "tlsGenerate", "transcriptionModel"].includes(one.id))) {
 		assert.equal(boardById[field.id].write.route, "/config", `${field.id} writes to ${boardById[field.id].write.route}`);
 		assert.deepEqual(boardById[field.id].write.body, field.write.body, `${field.id} changed its body with its route`);
 	}
@@ -332,6 +330,23 @@ test("fresh settings distinguish unassigned models from built-in non-model defau
 	assert.equal(freshById.cardsVerbosity.value, "normal");
 	assert.equal(freshById.cardsAudience.value, "programmer");
 	assert.equal(freshById.showCodeFragments.value, "some");
+});
+
+test("the defaults-only transcription field starts Off and takes a typed assignment without a catalogue", () => {
+	const field = byId.transcriptionModel;
+	assert.equal(field.type, "combo");
+	assert.equal(field.value, "");
+	assert.equal(field.placeholder, "Off");
+	for (const key of ["pick", "source", "options", "split"]) assert.equal(field[key], undefined, key);
+	assert.deepEqual(field.write, { route: "/settings/audio", body: { transcriptionModel: "@value" } });
+	const transcriptionModel = "openai/example-family/example-transcriber";
+	const audio = { transcriptionModel, keyConfigured: true, dictationAvailable: true };
+	const configured = settingsDocument({ scope: "defaults", values: { audio }, ...LINES });
+	const group = configured.groups.find((one) => one.id === "audio");
+	assert.equal(group?.help, "OpenAI only · credential present");
+	assert.equal(group?.fields?.[0].value, transcriptionModel);
+	const board = settingsDocument({ scope: "board", values: { audio }, ...LINES });
+	assert.equal(board.groups.some((one) => one.id === "audio"), false);
 });
 
 test("the general group carries the publish choice and the current address", () => {
