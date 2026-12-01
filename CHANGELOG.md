@@ -19,6 +19,7 @@
 - fix: Share read-only Git checkout discovery between Explorer and Git Graph while preserving each surface’s timeout and path handling. [t-2b31a5e6] [t-923d4eee]
 - fix: Share the board’s standard request error formatting without changing successful responses. [t-4ab843ae] [t-923d4eee]
 - fix: Share group keys and write payloads between Board and Welcome Settings. Each keeps its own collapse defaults, drafts, and save feedback. [t-ec77da7d] [t-923d4eee]
+- fix: Make `open path` on the welcome shelf a button — a click now opens the typed folder the way Enter does, instead of only announcing that Enter would; Enter stays the hotkey from the omnibar and the rows, and one open at a time keeps a second press from posting twice. [t-c4632ad4]
 
 ## [0.11.2] - 2026-11-26
 

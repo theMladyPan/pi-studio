@@ -1004,6 +1004,22 @@ body[data-view="settings"] #settingsView {
   padding: 3px 7px;
   border-radius: 4px;
   white-space: nowrap;
+  cursor: pointer;
+  flex: none;
+}
+
+.omni-mode:hover {
+  border-color: var(--accent);
+}
+
+.omni-mode:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+
+.omni-mode:disabled {
+  cursor: wait;
+  opacity: 0.6;
 }
 
 .omni-browse {
