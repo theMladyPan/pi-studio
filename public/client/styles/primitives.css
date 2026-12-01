@@ -15,7 +15,6 @@
 }
 .studio-control:hover:not(:disabled):not([aria-disabled="true"]) {
   background: var(--studio-color-surface-hover);
-  border-color: var(--studio-color-divider-emphasis);
 }
 .studio-control:disabled,
 .studio-control[aria-disabled="true"] {

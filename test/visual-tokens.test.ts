@@ -61,17 +61,17 @@ const EXPECTED_TOKENS: Record<string, string> = {
 	"--studio-color-control-border": "#657285",
 	"--studio-color-text": "#e6edf3",
 	"--studio-color-text-muted": "#9da6b1",
-	"--studio-color-on-solid": "#0d1117",
+	"--studio-color-on-solid": "var(--studio-color-page)",
 	"--studio-color-accent": "#58a6ff",
 	"--studio-color-success": "#3fb950",
 	"--studio-color-warning": "#d29922",
 	"--studio-color-danger-text": "#ff9189",
 	"--studio-color-danger-strong": "#f85149",
 	"--studio-color-needs-human": "#db61a2",
-	"--studio-color-accent-subtle": "rgba(88, 166, 255, .12)",
-	"--studio-color-warning-subtle": "rgba(210, 153, 34, .12)",
-	"--studio-color-danger-subtle": "rgba(248, 81, 73, .12)",
-	"--studio-color-needs-human-subtle": "rgba(219, 97, 162, .12)",
+	"--studio-color-accent-subtle": "color-mix(in srgb, var(--studio-color-accent) 12%, transparent)",
+	"--studio-color-warning-subtle": "color-mix(in srgb, var(--studio-color-warning) 12%, transparent)",
+	"--studio-color-danger-subtle": "color-mix(in srgb, var(--studio-color-danger-strong) 12%, transparent)",
+	"--studio-color-needs-human-subtle": "color-mix(in srgb, var(--studio-color-needs-human) 12%, transparent)",
 	"--studio-border-width": "1px",
 	"--studio-focus-width": "2px",
 	"--studio-focus-offset": "2px",
@@ -143,6 +143,10 @@ test("primitives.css is opt-in only and draws every value from the tokens", () =
 	assert.ok(primitives.includes("var(--studio-shadow-card)"), "the panel carries the card shadow");
 	assert.ok(primitives.includes("var(--studio-color-accent)"), "the focus ring uses the action color");
 	assert.ok(primitives.includes("var(--studio-disabled-opacity)"), "the disabled state uses the shared opacity");
+	const hover = stripComments(primitives).match(/\.studio-control:hover[^{]*\{([\s\S]*?)\}/)?.[1] ?? "";
+	assert.ok(hover, "the control hover rule must exist");
+	assert.doesNotMatch(hover, /--studio-color-divider-emphasis/, "hover must not switch the field edge to the decorative divider");
+	assert.doesNotMatch(hover, /border-color/, "hover must keep the strong field edge from the base rule");
 });
 
 test("the packaged tree copies public/client/styles with the rest of public/", () => {
