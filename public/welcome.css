@@ -7,15 +7,19 @@
   --raised: #1a1f27;
   --border: #1f242c;
   --border-2: #2a303a;
-  --text: #e6edf3;
+  --text: var(--studio-color-text, #e6edf3);
   --dim: #c9d1d9;
   --muted: #8b949e;
   --accent: #3b82f6;
-  --ok: #3fb950;
+  --ok: var(--studio-color-success, #3fb950);
   --warn: #e3b341;
-  --bad: #f85149;
+  --bad: var(--studio-color-danger-strong, #f85149);
   --mono: ui-monospace, SFMono-Regular, Menlo, "DejaVu Sans Mono", monospace;
-  --sans: system-ui, -apple-system, "Segoe UI", sans-serif;
+  --sans: var(--studio-font-ui, system-ui, -apple-system, "Segoe UI", sans-serif);
+
+  /* Where a Welcome value already equals the shared token, consume it; each fallback is
+     the current value, so computed styles hold with or without the shared sheet. Diverging
+     colors, the mono stack and all sizes stay local. */
 }
 
 * {
