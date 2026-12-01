@@ -509,10 +509,14 @@ commit's own account rather than on a check run now, the section below says so.
   thread retires the closed children it spawned. `/close` sweeps trees too, so the difference is not that
   a thread route deletes one: collect is the one thread route that retires a tree its caller does not
   stand in, which is why it refuses its own card the way `/close` does.
-- **Usage is asked for, then shown twice.** A pi child keeps its own numbers, so at every settle the
+- **Usage is asked for, then shown twice, and folded in between.** A pi child keeps its own numbers, so at every settle the
   daemon sends `{"type":"get_session_stats"}` and holds the child's stdin open until the answer
-  arrives — `stdin.end()` before it threw the last run's cost away. `thread.stats` keeps input,
-  output, cache reads, total, cost, message and tool counts, and the context the last request carried.
+  arrives — `stdin.end()` before it threw the last run's cost away. Between settles, each finished
+  turn folds its provider-reported usage into the same totals on `turn_end`, so the composer's meter
+  steps between tool calls instead of waiting for the settle; the settle read replaces the whole
+  figure and reconciles, correcting for tool and compaction usage the per-turn fold cannot see.
+  `thread.stats` keeps input, output, cache reads, total, cost, message and tool counts, and the
+  context the last request carried, estimated between settles.
   A thread's activity section head shows its context and its cost; the footer along the
   bottom edge follows the selection the way the wheel and the dimming do: with a card selected it is
   that thread in full — provider and model in the clear, tokens, cache, cost, context against the
