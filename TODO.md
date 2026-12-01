@@ -1,14 +1,13 @@
 # Open issues
 
-The one list of what is open. `STATE.md` says what works; this says what does not, yet. Each entry
-says what it is, what it would touch, and what has to be settled before it can start. Line numbers are
-`dev` at `c723fc3`.
+The one list of what is open. `STATE.md` says what works; this says what remains to do. Line numbers
+are `dev` at `c723fc3`.
 
 Eight entries, in three groups: **fix** is something that reads wrong on screen today, **feat** is
-something the board cannot do yet, **chore** is work on the code itself.
+something the board cannot do yet, **chore** is maintenance or verification.
 
 One decision still blocks the screenshot fix: where a screenshot's bytes live once the daemon has
-restarted. The browser microphone design is recorded in the audio dictation plan below.
+restarted.
 
 ## fix
 
@@ -36,14 +35,13 @@ stands in them (`server/git/exec.ts`). To settle: what the board says to a threa
 under it while the thread was idle, because the live guard only knows a child that is running now, so a
 human merging or resetting an idle thread's tree moves it in silence.
 
-**Dictation in the thread composer.** Capture in the browser and append the final speech-to-text
-result to the editable draft. On desktop, click the mic to start/stop or hold `m`; on mobile, hold
-the mic and release. Pick the transcription model in Crossroads Settings → Audio. The
-[implementation plan](docs/audio-dictation-plan.md) names the files and provider checks. This is
-not a port of the old TUI-only `voice` extension (`archive/voice-mode`, `06d5868` in the extensions
-repository): playback and native audio prompts are not part of this work.
-
 ## chore
+
+**Validate thread composer dictation.** The unreleased implementation is OpenAI-only and off by
+default. Run an opt-in paid OpenAI session to verify that stopping returns the final text, and test
+hold/release on real iOS Safari and Android Chrome over trusted HTTPS. Gemini remains unsupported:
+verify that its dedicated live transcription path reliably signals the final text before enabling
+it. See the [dictation validation plan](docs/audio-dictation-plan.md#4-verify-and-hand-off).
 
 **Let the type checker inspect the server.** `tsc` runs in `npm run check`, but 34 of the 92 daemon
 files carry `@ts-nocheck`, so it checks fifty-eight of them. Measured by stripping every pragma: **775

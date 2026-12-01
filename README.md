@@ -187,6 +187,69 @@ version folders stay on disk, and a running daemon keeps running on the old one 
 folders and the launcher. Boards, sessions, prompt edits, the cloned source, Node and `pi` all stay
 where they are. None of this uses `sudo` and none of it edits `PATH`.
 
+## Dictate into a thread draft
+
+Dictation is **Off** by default and currently implemented only for OpenAI. It is unreleased; a
+paid OpenAI session and real-device mobile tests are still pending. Dictation does not change the
+thread's model.
+
+**Before you enable it:** Studio relays microphone audio to OpenAI while you record, before you
+press **Send**. OpenAI may bill your API project separately from any chat subscription and may
+retain audio under its [API data controls](https://developers.openai.com/api/docs/guides/your-data).
+Not sending the draft does not undo the audio already relayed.
+
+1. On the machine running Studio, provision a dedicated OpenAI API key as the daemon's user. The
+   daemon reads `audio/openai.key` in its global state directory, not Pi's credentials or the service
+   environment. The default is `~/.local/state/pi-studio/audio/openai.key`; use the daemon's actual
+   state directory if it uses an absolute `XDG_STATE_HOME` (with the `pi-studio` subdirectory),
+   `--state`, or `PI_STUDIO_STATE`. The state directory must belong to the daemon user and must not
+   be writable by group or others. The `audio` directory must be private, and `openai.key` must be a
+   regular file owned by the daemon user, with mode `0600` and no links.
+
+   In Bash on Linux, paste the key at the hidden prompt, not into a command or shell history:
+
+   ```bash
+   (
+     set +x
+     set +a
+     set -e
+     umask 077
+     state_dir="$HOME/.local/state/pi-studio"  # Change this if your daemon uses another state directory.
+     audio_dir="$state_dir/audio"
+     [[ ! -L "$audio_dir" ]]
+     install -d -m 700 -- "$audio_dir"
+     tmp=$(mktemp "$audio_dir/.openai.key.XXXXXX")
+     trap 'rm -f -- "$tmp"' EXIT
+     unset audio_key
+     IFS= read -rsp 'OpenAI API key: ' audio_key
+     printf '\n' >&2
+     [[ -n "$audio_key" ]]
+     printf '%s\n' "$audio_key" > "$tmp"
+     unset audio_key
+     mv -fT -- "$tmp" "$audio_dir/openai.key"
+   )
+   ```
+
+2. In **Crossroads → Settings → Audio → Transcription model**, enter `openai/<model-id>` using a
+   model ID from [OpenAI's Realtime transcription guide](https://developers.openai.com/api/docs/guides/realtime-transcription)
+   that your API project can use. This is a free-text field, not Pi's model picker. Leave the field
+   to save; clear it and leave the field to turn dictation **Off**. **credential present** means
+   the key file was accepted locally, not that OpenAI has verified the key or model.
+3. Open or reload the board in a browser with microphone support. Plain HTTP works on loopback
+   (`localhost` or `127.0.0.1`) in the browser running on the daemon machine. From another device,
+   use HTTPS with a certificate the browser trusts; plain LAN HTTP cannot capture the microphone.
+   If you use a reverse proxy, it must forward WebSocket upgrades.
+
+On desktop, click the mic in the thread composer to start and click again to stop. Or activate a
+thread card and hold bare `m` while no editor has focus; release it to stop. On mobile, hold the
+44 × 44 CSS-pixel mic button and release to stop, even if your finger has moved off it. Allow
+microphone access when prompted and wait for the **recording** status before speaking.
+
+The final transcript is appended to the current editable draft, including any text you typed while
+recording. Review it and press **Send** yourself; stopping never sends a message to the thread.
+Bare `m` no longer toggles the minimap, even with dictation off. The map is still under
+**Board settings → Canvas → Overview map**.
+
 ## What lives where
 
 Two kinds of state, and the difference matters the day a folder moves.
