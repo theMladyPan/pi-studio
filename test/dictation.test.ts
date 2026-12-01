@@ -1,16 +1,19 @@
 import assert from "node:assert/strict";
 import { fork } from "node:child_process";
+import { createHash } from "node:crypto";
 import { once } from "node:events";
 import { chmodSync, linkSync, mkdirSync, mkdtempSync, readFileSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
-import { request } from "node:http";
+import { createServer, request } from "node:http";
 import { createConnection } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import type { Duplex } from "node:stream";
 import { test } from "node:test";
 import type { TestContext } from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 
+import { connectDictationUpstream, MAX_PROVIDER_MESSAGE_BYTES, MAX_UPSTREAM_QUEUE_BYTES } from "../server/dictation-upstream.ts";
 import type { SettingsDocument } from "../server/settings-document.ts";
 import { waitForListeningLine } from "../test-support/daemon.ts";
 import type { ProviderCommand, ProviderEvent } from "../test-support/dictation-daemon.ts";
@@ -38,8 +41,8 @@ const setup = (id: string) => ({
 	},
 });
 
-async function until<T>(label: string, read: () => T | undefined): Promise<T> {
-	const end = performance.now() + 10_000;
+async function until<T>(label: string, read: () => T | undefined, timeout = 10_000): Promise<T> {
+	const end = performance.now() + timeout;
 	do {
 		const value = read();
 		if (value !== undefined) return value;
@@ -68,12 +71,11 @@ function fixture(t: TestContext) {
 		writeFileSync(keyFile, `${key}\n`, { mode: 0o600 });
 	};
 
-	async function boot() {
+	async function boot(loopback?: string) {
 		const child = fork(join(repo, "test-support/dictation-daemon.ts"), ["--no-open"], {
 			cwd: repo,
-			// Use the daemon fixture's isolated state and ephemeral-port convention. The child entry
-			// always injects a fake connector, so even an unexpected admission can't dial a paid session.
-			env: { ...process.env, PI_STUDIO_STATE: state, PI_STUDIO_PORT: "", PI_STUDIO_HOST: "127.0.0.1" },
+			// Only a fake or a loopback test peer can be reached by this daemon.
+			env: { ...process.env, PI_STUDIO_STATE: state, PI_STUDIO_PORT: "", PI_STUDIO_HOST: "127.0.0.1", PI_STUDIO_TEST_DICTATION_UPSTREAM: loopback },
 			execArgv: [],
 			silent: true,
 		});
@@ -126,7 +128,8 @@ function fixture(t: TestContext) {
 		const connect = () => browserSocket(base, path, headers);
 		const dials = () => seen.filter((event) => event.type === "connect");
 		const frames = (id: number) => seen.flatMap((event) => event.type === "sent" && event.id === id ? [event.frame] : []);
-		const select = async (id: number, type: ProviderEvent["type"]) => until(`provider ${id} ${type}`, () => seen.find((event) => event.id === id && event.type === type));
+		const select = async (id: number, type: ProviderEvent["type"], match = (_: ProviderEvent) => true) =>
+			until(`provider ${id} ${type}`, () => seen.find((event) => event.id === id && event.type === type && match(event)));
 		const provider = (command: ProviderCommand) => new Promise<void>((resolve, reject) => child.send(command, (err) => err ? reject(err) : resolve()));
 		const emit = (id: number, ...events: object[]) => provider({ type: "messages", id, frames: events });
 		const open = async (id: number) => {
@@ -224,10 +227,10 @@ function rawSocket(t: TestContext, daemon: DictationDaemon, head: Buffer = Buffe
 	return { send: (...frames: Buffer[]) => socket.write(Buffer.concat(frames)), next, json: async () => JSON.parse((await next(1)).toString()) };
 }
 
-async function configured(t: TestContext) {
+async function configured(t: TestContext, loopback?: string) {
 	const f = fixture(t);
 	f.installKey();
-	const daemon = await f.boot();
+	const daemon = await f.boot(loopback);
 	await daemon.save(model, true);
 	return daemon;
 }
@@ -526,6 +529,42 @@ test("cancel during setup frees an active slot but not the daemon's start budget
 	assert.deepEqual(daemon.frames(1), [], "late setup must not send anything after cancel");
 });
 
+test("four closing upstreams still occupy admission until exit, and shutdown forces a closing upstream", async (t) => {
+	const daemon = await configured(t);
+	const clients = [];
+	for (let id = 1; id <= 4; id++) {
+		const client = daemon.connect();
+		clients.push(client);
+		await daemon.open(id);
+		await client.expectReady();
+		await daemon.provider({ type: "hold-exit", id });
+	}
+	for (const client of clients) client.ws.close();
+	await Promise.all(clients.map(async (client, i) => {
+		await client.expectClosed(ready);
+		await daemon.closed(i + 1);
+		assert.deepEqual(await daemon.select(i + 1, "closing"), { type: "closing", id: i + 1, immediate: false });
+	}));
+	await delay(275); // Even after the nominal grace period, a worker that has not exited still counts.
+	await daemon.connect().expectClosed(error("capacity"));
+	assert.equal(daemon.dials().length, 4, "native close without worker exit does not free admission");
+
+	await daemon.provider({ type: "exit", id: 1 });
+	await daemon.select(1, "exited");
+	const next = daemon.connect();
+	await daemon.select(5, "connect");
+	await next.waitOpen();
+	await daemon.connect().expectClosed(error("capacity"));
+	assert.equal(daemon.dials().length, 5, "only the worker that exited frees a slot");
+
+	await daemon.stop();
+	for (let id = 2; id <= 4; id++) {
+		await daemon.select(id, "closing", (event) => event.type === "closing" && event.immediate);
+		await daemon.select(id, "exited");
+	}
+	await next.expectClosed();
+});
+
 test("bounded text assembles fragments across a ping, and rejects oversized and pre-ready messages", async (t) => {
 	const daemon = await configured(t);
 	const early = rawSocket(t, daemon, maskedFrame(1, Buffer.from(JSON.stringify(audio(tail)))));
@@ -563,6 +602,189 @@ test("bounded text assembles fragments across a ping, and rejects oversized and 
 		await invalid.next(8);
 		await daemon.closed(id);
 		assert.equal(daemon.frames(id).length, 1);
+	}
+});
+
+// This upstream deliberately never responds to WebSocket close frames.
+async function unresponsivePeer(t: TestContext, phase: "http" | "session" | "ready") {
+	const attempts: { socket: Duplex; authorization: string | undefined; closeFrame: boolean; textFrame: boolean; ended: boolean }[] = [];
+	const sockets = new Set<Duplex>();
+	const server = createServer();
+	server.on("upgrade", (req, socket, head) => {
+		const attempt = { socket, authorization: req.headers.authorization, closeFrame: false, textFrame: false, ended: false };
+		attempts.push(attempt);
+		sockets.add(socket);
+		socket.once("end", () => { attempt.ended = true; socket.destroy(); });
+		socket.once("close", () => sockets.delete(socket));
+		socket.on("error", () => socket.destroy());
+		let input = head;
+		socket.on("data", (chunk: Buffer) => {
+			input = Buffer.concat([input, chunk]);
+			while (input.length >= 2) {
+				const marker = input[1] & 127;
+				if (marker === 127 || (marker === 126 && input.length < 4)) return;
+				const size = marker === 126 ? 8 + input.readUInt16BE(2) : 6 + marker;
+				if (input.length < size) return;
+				if ((input[0] & 15) === 8) attempt.closeFrame = true;
+				if ((input[0] & 15) === 1 && !attempt.textFrame) {
+					attempt.textFrame = true;
+					if (phase === "ready") {
+						const session = Buffer.from(JSON.stringify({ type: "session.updated" }));
+						socket.write(Buffer.concat([Buffer.from([0x81, session.length]), session]));
+					}
+				}
+				input = input.subarray(size);
+			}
+		});
+		if (phase === "http") return;
+		const accept = createHash("sha1").update(`${req.headers["sec-websocket-key"]}258EAFA5-E914-47DA-95CA-C5AB0DC85B11`).digest("base64");
+		socket.write(`HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Accept: ${accept}\r\n\r\n`);
+	});
+	server.listen(0, "127.0.0.1");
+	await once(server, "listening");
+	t.after(() => {
+		for (const socket of sockets) socket.destroy();
+		server.close();
+	});
+	const address = server.address();
+	assert.ok(address && typeof address !== "string");
+	return { url: `ws://127.0.0.1:${address.port}/upstream`, next: () => until("upstream attempt", () => attempts.shift()) };
+}
+
+test("the daemon disconnects a real upstream even if it never acknowledges close", async (t) => {
+	const peer = await unresponsivePeer(t, "ready");
+	const daemon = await configured(t, peer.url);
+	const client = daemon.connect();
+	const attempt = await peer.next();
+	assert.equal(attempt.authorization, `Bearer ${key}`);
+	await client.expectReady();
+	const canceledAt = performance.now();
+	client.ws.close();
+	await client.expectClosed(ready);
+	await until("upstream close frame", () => attempt.closeFrame || undefined, 2_000);
+	await until("upstream TCP EOF", () => attempt.ended || undefined, 2_000);
+	assert.ok(performance.now() - canceledAt >= 225, "the worker allows a close handshake before termination");
+});
+
+test("startup cancellation disconnects real upstreams without a close handshake", async (t) => {
+	for (const phase of ["http", "session"] as const) await t.test(phase, async (t) => {
+		const peer = await unresponsivePeer(t, phase);
+		const daemon = await configured(t, peer.url);
+		const client = daemon.connect();
+		const attempt = await peer.next();
+		if (phase === "session") await until("upstream session setup", () => attempt.textFrame || undefined);
+		await client.waitOpen();
+		client.ws.close();
+		await client.expectClosed();
+		await until("upstream TCP EOF", () => attempt.ended || undefined, 2_000);
+		assert.equal(attempt.closeFrame, false);
+	});
+});
+
+test("daemon shutdown disconnects a real established upstream without a close handshake", async (t) => {
+	const peer = await unresponsivePeer(t, "ready");
+	const daemon = await configured(t, peer.url);
+	const client = daemon.connect();
+	const attempt = await peer.next();
+	await client.expectReady();
+	await daemon.stop();
+	await client.expectClosed(ready);
+	await until("upstream TCP EOF", () => attempt.ended || undefined, 2_000);
+	assert.equal(attempt.closeFrame, false);
+});
+
+const transportOptions = { headers: { Authorization: `Bearer ${key}` } };
+
+function backgroundUpstream(t: TestContext, url: string) {
+	const upstream = connectDictationUpstream(url, transportOptions);
+	t.after(async () => {
+		upstream.close(true);
+		await upstream.exited;
+	});
+	return upstream;
+}
+
+function providerFrame(bytes: number, opcode = 1) {
+	const wide = bytes > 0xffff;
+	const header = Buffer.alloc(wide ? 10 : 4);
+	header[0] = 0x80 | opcode;
+	header[1] = wide ? 127 : 126;
+	if (wide) header.writeBigUInt64BE(BigInt(bytes), 2);
+	else header.writeUInt16BE(bytes, 2);
+	return Buffer.concat([header, Buffer.alloc(bytes, 0x61)]);
+}
+
+test("the upstream worker only credits sends after the native queue drains", async (t) => {
+	const peer = await unresponsivePeer(t, "session");
+	const upstream = backgroundUpstream(t, peer.url);
+	assert.equal(upstream.readyState, WebSocket.CONNECTING);
+	const { socket } = await peer.next();
+	await until("worker open", () => upstream.readyState === WebSocket.OPEN || undefined);
+	socket.pause();
+	const frame = "a".repeat(0xffff);
+	const batch = 2 * Buffer.byteLength(frame);
+	// Fill the kernel buffers without relying on a particular TCP window size. Each batch
+	// fits under the IPC cap; the first batch still charged after the peer stalls must drain on resume.
+	let stalled = false;
+	for (let i = 0; i < 256; i++) {
+		upstream.send(frame);
+		upstream.send(frame);
+		assert.equal(upstream.bufferedAmount, batch, "posted writes still count");
+		const end = performance.now() + 100;
+		while (upstream.bufferedAmount && performance.now() < end) await delay(5);
+		if (upstream.bufferedAmount) { stalled = true; break; }
+	}
+	assert.ok(stalled, "the paused peer must eventually back up the native send queue");
+	assert.equal(upstream.bufferedAmount, batch, "the worker has no drain credit to return while blocked");
+	socket.resume();
+	await until("native drain and worker credit", () => upstream.bufferedAmount === 0 || undefined, 2_000);
+
+	const full = once(upstream, "capacity");
+	upstream.send(frame);
+	upstream.send(frame);
+	upstream.send("");
+	await full;
+	assert.ok(upstream.bufferedAmount <= MAX_UPSTREAM_QUEUE_BYTES, "even empty sends consume queue budget");
+	assert.equal(upstream.readyState, WebSocket.CLOSING);
+});
+
+test("the upstream worker bounds provider payload size, queued bytes and message count", async (t) => {
+	for (const [label, expected, frame, count] of [
+		["oversize", "provider", providerFrame(MAX_PROVIDER_MESSAGE_BYTES + 1), 1],
+		["binary", "provider", providerFrame(126, 2), 1],
+		["burst of large text frames", "capacity", providerFrame(64 * 1024), 4],
+		["burst of empty text frames", "capacity", Buffer.from([0x81, 0]), 4096],
+	] as const) await t.test(label, async (t) => {
+		const peer = await unresponsivePeer(t, "session");
+		const upstream = backgroundUpstream(t, peer.url);
+		const failed = once(upstream, expected, { signal: AbortSignal.timeout(2_000) });
+		let received = 0;
+		upstream.addEventListener("message", () => received++);
+		const { socket } = await peer.next();
+		await until("worker open", () => upstream.readyState === WebSocket.OPEN || undefined);
+		socket.write(count === 1 ? frame : Buffer.concat(Array(count).fill(frame)));
+		// Withhold relay credits while the worker gets the burst, as if the daemon were busy.
+		if (count > 1) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 150);
+		await failed;
+		if (count === 1) assert.equal(received, 0, "oversize or binary payload stays out of IPC");
+		else assert.ok(received > 0 && received < count, "the worker stops forwarding at the queue cap");
+	});
+});
+
+test("upstream worker initialization and network failure surface only generic events", async (t) => {
+	const server = createServer((_req, res) => res.writeHead(401).end());
+	server.listen(0, "127.0.0.1");
+	await once(server, "listening");
+	t.after(() => server.close());
+	const address = server.address();
+	assert.ok(address && typeof address !== "string");
+	for (const url of ["invalid URL", `ws://127.0.0.1:${address.port}`]) {
+		const upstream = backgroundUpstream(t, url);
+		const errors: Event[] = [];
+		upstream.addEventListener("error", (event) => errors.push(event));
+		await upstream.exited;
+		assert.deepEqual(errors.map((event) => event.constructor), [Event]);
+		assert.equal(upstream.readyState, WebSocket.CLOSED);
 	}
 });
 
