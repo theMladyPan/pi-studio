@@ -8,6 +8,8 @@ import { delimiter, dirname, join } from "node:path";
 import { describe, test } from "node:test";
 import { fileURLToPath } from "node:url";
 
+import { bootDaemon } from "../test-support/daemon.ts";
+import { writeManagedPi } from "../test-support/pi-stub.ts";
 import { MAX_WORKSPACE_PROMPT_CHARS } from "../server/limits.ts";
 import { removeTree } from "../test-support/temp.ts";
 import { MAX_TEMPLATE_CHARS } from "../server/routes/board/chips.ts";
@@ -26,27 +28,7 @@ const ZSH = existsSync("/usr/bin/zsh") ? "/usr/bin/zsh" : "";
  * put a stub `pi` in the daemon's way.
  */
 async function boot(folder: string, env: Record<string, string> = {}) {
-	const child = spawn(process.execPath, [join(repo, "server.ts"), "--no-open"], {
-		cwd: repo,
-		env: { ...process.env, PI_STUDIO_STATE: folder, PI_STUDIO_PORT: "", ...env },
-		stdio: ["ignore", "pipe", "pipe"],
-	});
-	const noise: string[] = [];
-	child.stderr.on("data", (chunk) => noise.push(String(chunk)));
-	const url = await new Promise<string>((resolve, reject) => {
-		let seen = "";
-		const timer = setTimeout(() => reject(new Error(`no listening line in 20s: ${noise.join("")}`)), 20_000);
-		child.stdout.on("data", (chunk) => {
-			seen += String(chunk);
-			const match = seen.match(/listening on (http:\/\/127\.0\.0\.1:\d+\/\?token=[0-9a-f]+)/);
-			if (!match) return;
-			clearTimeout(timer);
-			resolve(match[1]);
-		});
-		child.on("exit", (code) => reject(new Error(`the daemon exited with ${code}: ${noise.join("").slice(-400)}`)));
-	});
-	const parsed = new URL(url);
-	return { child, noise, base: parsed.origin, token: parsed.searchParams.get("token") ?? "" };
+	return bootDaemon({ repo, state: folder, env });
 }
 
 type Daemon = { child: { kill: () => void }; noise: string[]; base: string; token: string };
@@ -1715,20 +1697,8 @@ describe("routes", { concurrency: 8 }, () => {
 
 	/** Write that stub into a temp folder shaped like the managed install the daemon drives. */
 	function stubPi(root: string) {
-		const version = "0.0.0-test";
-		const packageDir = join(root, "releases", version, "node_modules", "@earendil-works", "pi-coding-agent");
-		const bundle = join(packageDir, "dist", "bundle");
-		const cli = join(bundle, "cli.js");
-		mkdirSync(bundle, { recursive: true });
-		writeFileSync(join(root, "current-version"), `${version}\n`);
-		// The install carries its own manifest, so the stub is read as CommonJS whatever folder the temp
-		// root happened to be made in.
-		writeFileSync(join(packageDir, "package.json"), `${JSON.stringify({ name: "@earendil-works/pi-coding-agent", type: "commonjs" })}\n`);
-		writeFileSync(cli, STUB_PI);
-		// A stub that was not written would leave the daemon falling back to a real `pi` on PATH, which is
-		// the one thing a test may not start.
-		assert.ok(existsSync(cli), `the stub pi was not written to ${cli}`);
-		return { root, envFile: join(bundle, "child-env.json") };
+		const pi = writeManagedPi(root, STUB_PI);
+		return { root, envFile: join(pi.bundle, "child-env.json") };
 	}
 
 	/**

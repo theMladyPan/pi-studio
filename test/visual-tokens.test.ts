@@ -1,9 +1,10 @@
 import assert from "node:assert/strict";
-import { spawn } from "node:child_process";
 import { existsSync, mkdtempSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { test } from "node:test";
+import { bootDaemon } from "../test-support/daemon.ts";
+import { removeTree } from "../test-support/temp.ts";
 import { fileURLToPath } from "node:url";
 
 /**
@@ -157,27 +158,8 @@ test("the packaged tree copies public/client/styles with the rest of public/", (
 });
 
 async function boot() {
-	const child = spawn(process.execPath, [join(repo, "server.ts"), "--no-open"], {
-		cwd: repo,
-		env: { ...process.env, PI_STUDIO_STATE: mkdtempSync(join(tmpdir(), "pi-studio-visual-tokens-")), PI_STUDIO_PORT: "" },
-		stdio: ["ignore", "pipe", "pipe"],
-	});
-	const noise: string[] = [];
-	child.stderr.on("data", (chunk) => noise.push(String(chunk)));
-	const url = await new Promise<string>((resolve, reject) => {
-		let seen = "";
-		const timer = setTimeout(() => reject(new Error(`no listening line in 20s: ${noise.join("")}`)), 20_000);
-		child.stdout.on("data", (chunk) => {
-			seen += String(chunk);
-			const match = seen.match(/listening on (http:\/\/127\.0\.0\.1:\d+\/\?token=[0-9a-f]+)/);
-			if (!match) return;
-			clearTimeout(timer);
-			resolve(match[1]);
-		});
-		child.on("exit", (code) => reject(new Error(`the daemon exited with ${code}: ${noise.join("").slice(-400)}`)));
-	});
-	const parsed = new URL(url);
-	return { child, base: parsed.origin };
+	const state = mkdtempSync(join(tmpdir(), "pi-studio-visual-tokens-"));
+	return { ...await bootDaemon({ repo, state }), state };
 }
 
 test("the daemon serves both sheets and both fonts with no session", async () => {
@@ -198,5 +180,6 @@ test("the daemon serves both sheets and both fonts with no session", async () =>
 		}
 	} finally {
 		daemon.child.kill();
+		await removeTree(daemon.state);
 	}
 });

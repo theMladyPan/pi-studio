@@ -1,9 +1,10 @@
 "use strict";
+import { groupPath, settingsWriteBody } from "./client/settings-tree.js";
 /**
  * The shelf: one column of workspaces, one dual-purpose omnibar, and a settings page rendered from the
  * JSON document the daemon serves at /settings/defaults. It never becomes a board — a workspace is a
- * page, not a state. One file on purpose: `bin/check-imports.mjs` does not know this page, so a second
- * client module here would 404 at runtime with every check green.
+ * page, not a state. The settings tree's dotted path and write body are this page's and the board's
+ * one helper, so the two surfaces cannot drift on either.
  */
 (() => {
   // No token rides on a request: the browser's session cookie is the credential, and the daemon
@@ -966,24 +967,6 @@
   }
 
   /**
-   * The body a field's own `write` mapping asks for. `@value` stands for the control's value as it is,
-   * `@head` and `@rest` for the halves either side of `field.split` at its first separator, and any other
-   * string is a literal the daemon expects. Nothing here knows which route a field names.
-   */
-  function bodyOf(field, value) {
-    const split = field.split ?? "/";
-    const text = String(value ?? "");
-    const at = text.indexOf(split);
-    const head = at < 0 ? text : text.slice(0, at);
-    const rest = at < 0 ? "" : text.slice(at + split.length);
-    const body = {};
-    for (const [key, slot] of Object.entries(field.write?.body ?? {})) {
-      body[key] = slot === "@value" ? value : slot === "@head" ? head : slot === "@rest" ? rest : slot;
-    }
-    return body;
-  }
-
-  /**
    * A field written through the route its own `write` names. `paint` is the field's own badge: only a
    * prompt carries one, because only a prompt is saved by a press rather than on change.
    */
@@ -993,7 +976,7 @@
     if (!write?.route) return;
     const method = write.method || "POST";
     const route = write.route;
-    const body = bodyOf(field, value);
+    const body = settingsWriteBody(field, value);
     paint("saving…", "dirty");
     setSaved("dirty", `saving… · ${field.label}`);
     try {
@@ -1549,7 +1532,7 @@
 
   /** One recursive walk: any depth of groups, any mix of fields and children, becomes the tree. */
   function walkGroup(group, depth, parentPath, collapseMap) {
-    const path = parentPath ? `${parentPath}.${group.id}` : group.id;
+    const path = groupPath(parentPath, group.id);
     const details = el("details", "cfg-group");
     details.dataset.depth = String(depth);
     details.dataset.path = path;

@@ -74,7 +74,7 @@ import type { Dirent, Stats } from "node:fs";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { homedir } from "node:os";
 import { isAbsolute, join, matchesGlob, relative, sep } from "node:path";
-import { runGit } from "../../git/exec.ts";
+import { gitCheckoutRoot, runGit } from "../../git/exec.ts";
 import { answer, fail, readBytes, readJson } from "../../http.ts";
 import { CONTROL_CHARS } from "../../limits.ts";
 
@@ -667,9 +667,9 @@ function excluded(rel: string, name: string, siblings: string[], rules: Record<s
 
 /** The top of the repository the folder belongs to, as the disk spells it, or "" when it is not one. */
 async function gitToplevel(root: string): Promise<string> {
-	const found = await runGit(root, ["rev-parse", "--show-toplevel"], { kind: "read", timeoutMs: 5000 });
-	if (!found.ok) return "";
-	const text = found.stdout.toString("utf8").trim();
+	// The explorer's own limit, 5 s rather than the graph's 10 s; a root that cannot be canonicalised
+	// is still the repository here, so git's spelling stands in for it.
+	const text = await gitCheckoutRoot(root, 5000);
 	if (!text) return "";
 	try {
 		return realpathSync(text);

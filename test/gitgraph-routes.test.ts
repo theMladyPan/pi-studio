@@ -1,13 +1,14 @@
 import assert from "node:assert/strict";
-import { spawn } from "node:child_process";
 import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { test } from "node:test";
+import { after, test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { STATE_VERSION, workspaceId } from "../server/paths.ts";
 import { ensureWorktree } from "../server/worktrees/make.ts";
 import { git, scratchRepo } from "../test-support/git.ts";
+import { bootDaemon } from "../test-support/daemon.ts";
+import { removeTree } from "../test-support/temp.ts";
 
 /**
  * The three routes, reached the way a browser reaches them: a real daemon, a real token and a real
@@ -23,29 +24,19 @@ const repo = dirname(dirname(fileURLToPath(import.meta.url)));
 
 type Daemon = { child: { kill: () => void }; base: string; token: string };
 
+/** Default state folders a boot made for itself, thrown away when the file is done. */
+const defaultStates: string[] = [];
+after(async () => {
+	for (const gone of defaultStates) await removeTree(gone);
+});
+
 /** One daemon against a scratch state folder, with whatever environment a test needs. */
-async function boot(env: Record<string, string> = {}, state = mkdtempSync(join(tmpdir(), "pi-studio-gitgraph-routes-"))): Promise<Daemon> {
-	const child = spawn(process.execPath, [join(repo, "server.ts"), "--no-open"], {
-		cwd: repo,
-		env: { ...process.env, PI_STUDIO_STATE: state, PI_STUDIO_PORT: "", ...env },
-		stdio: ["ignore", "pipe", "pipe"],
-	});
-	const noise: string[] = [];
-	child.stderr.on("data", (chunk) => noise.push(String(chunk)));
-	const url = await new Promise<string>((resolve, reject) => {
-		let seen = "";
-		const timer = setTimeout(() => reject(new Error(`no listening line in 20s: ${noise.join("")}`)), 20_000);
-		child.stdout.on("data", (chunk) => {
-			seen += String(chunk);
-			const match = seen.match(/listening on (http:\/\/127\.0\.0\.1:\d+\/\?token=[0-9a-f]+)/);
-			if (!match) return;
-			clearTimeout(timer);
-			resolve(match[1]);
-		});
-		child.on("exit", (code) => reject(new Error(`the daemon exited with ${code}: ${noise.join("").slice(-400)}`)));
-	});
-	const parsed = new URL(url);
-	return { child, base: parsed.origin, token: parsed.searchParams.get("token") ?? "" };
+async function boot(env: Record<string, string> = {}, state?: string): Promise<Daemon> {
+	if (!state) {
+		state = mkdtempSync(join(tmpdir(), "pi-studio-gitgraph-routes-"));
+		defaultStates.push(state);
+	}
+	return bootDaemon({ repo, state, env });
 }
 
 const get = async (daemon: Daemon, path: string, init?: RequestInit) => {

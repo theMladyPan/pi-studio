@@ -1,78 +1,24 @@
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { Readable } from "node:stream";
 import { test } from "node:test";
+import { jsonRequest, scratchBoard, scratchRes, unschedule } from "../test-support/board.ts";
 
 // The transcript a removal deletes is the one `sessionFile` names, and that folder is resolved once, when
-// the modules below load. A throwaway state folder is set first, so the test never touches a real board.
+// the modules below load. A throwaway state folder is set first, so the test never touches a real board. The git
+// helper is imported after it too: it imports the production worktree code, which resolves that folder at
+// load as well.
 process.env.PI_STUDIO_STATE = mkdtempSync(join(tmpdir(), "pi-studio-trash-state-"));
 
+const { git, scratchRepo } = await import("../test-support/git.ts");
 const { onFragmentRemove, onFragments, onRemove, onRemovePreview } = await import("../server/routes/board/lifecycle.ts");
 const { PREVIEW_IGNORED_FILES } = await import("../server/worktrees/fragments.ts");
 const { discardBranch } = await import("../server/worktrees/retire.ts");
 const { ensureWorktree } = await import("../server/worktrees/make.ts");
 const { sessionFile } = await import("../server/session.ts");
 
-const git = (folder: string, ...args: string[]) =>
-	execFileSync("git", ["-C", folder, ...args], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim();
-
-/** A throwaway repository with one commit on `dev`. Never the human's. */
-function scratchRepo() {
-	const folder = mkdtempSync(join(tmpdir(), "pi-studio-trash-"));
-	git(folder, "init", "-b", "dev");
-	git(folder, "config", "user.email", "test@example.invalid");
-	git(folder, "config", "user.name", "test");
-	writeFileSync(join(folder, "readme.md"), "hello\n");
-	git(folder, "add", ".");
-	git(folder, "commit", "-m", "first");
-	return folder;
-}
-
-/** A board no file backs, so nothing a route writes has a place to land. */
-function scratchBoard(repo: string) {
-	return {
-		id: "scratch",
-		folder: repo,
-		name: "scratch",
-		children: new Map(),
-		threads: new Map(),
-		cards: new Map(),
-		activity: [] as any[],
-		askers: new Map(),
-		trees: [] as any[],
-		trash: [] as any[],
-		saveTimer: null as any,
-		clients: new Set(),
-	};
-}
-
-/** A response a route can answer on, holding what it said so a test can read the status back. */
-function scratchRes() {
-	const res: { status: number; body: string; writeHead: (status: number) => void; end: (body: string) => void } = {
-		status: 0,
-		body: "",
-		writeHead(status) {
-			res.status = status;
-		},
-		end(body) {
-			res.body = body;
-		},
-	};
-	return res;
-}
-
-const jsonRequest = (body: unknown) => Readable.from([Buffer.from(JSON.stringify(body))]);
-
 const answered = (res: { body: string }) => JSON.parse(res.body);
-
-/** The save a route schedules is dropped: this board is a literal, not a folder of JSON. */
-function unschedule(board: { saveTimer: any }) {
-	if (board.saveTimer) clearTimeout(board.saveTimer);
-	board.saveTimer = null;
-}
 
 /**
  * A thread with a tree of its own, a branch it committed on, and the transcript pi would have written for

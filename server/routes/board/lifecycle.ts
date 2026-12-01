@@ -612,7 +612,14 @@ export async function onDuplicate(req, res, board) {
 
 
 export async function onStop(req, res, board) {
-	const body = (await readJson(req, res)) ?? {};
+	const body = await readJson(req, res);
+	if (body === null) {
+		// `readJson` answers 400/413 itself on a malformed or oversized body and returns null, so the
+		// caller stops here; a literal `null` also returns null without an answer, and is answered 400
+		// rather than becoming a stop-all.
+		if (!res.headersSent) fail(res, 400, "bad json");
+		return;
+	}
 	let stopped;
 	try {
 		stopped = stopOnBoard(board, body);

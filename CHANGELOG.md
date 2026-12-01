@@ -11,6 +11,14 @@
 - fix: Step the composer's token meter during a run — each finished turn now folds its provider-reported usage into the thread's totals and context, so the figure between tool calls reflects what the run has spent so far; the settle-time session stats read still reconciles at the end, correcting for tool and compaction usage the per-turn fold cannot see. [t-32749a78]
 
 - fix: Centralize first-party app visual tokens and icon fonts, extract the board stylesheet, and connect renderer defaults to shared styles. Use the shared palette, type roles, focus rings, and clearer field borders across the board and app surfaces, including a blue Unlock action. [t-9bf1516a] [t-050f0084] [t-7f848f0c] [t-3717b144] [t-59e9317e] [t-8e8ead8b] [t-ab23269b] [t-bfc0a68a] [t-5be90956] [t-bf4be1ae] [t-3ff675bf] [t-923d4eee]
+- fix: Reject malformed, oversized, or null Stop requests without interrupting running threads. Valid requests still stop all runs or the named run. [t-28d87e35] [t-923d4eee]
+- fix: Share daemon startup and common Git, Pi, and board fixtures across tests. The shared launcher waits for a complete readiness line and escalates shutdown if a test daemon does not start in time. [t-78742ff8] [t-6c29e34a] [t-e26bf152] [t-923d4eee]
+- fix: Use one Pi runner for Git error explanations and commit-message drafts so their flags and error handling stay consistent. Each keeps its own time and output limits. [t-01b4efd6] [t-923d4eee]
+- fix: Test that the composer and daemon agree on the five-command cap and how a skill’s prefix is shown. [t-4fc1eded] [t-923d4eee]
+- fix: Share the clipboard fallback across Board, Explorer, and Git Graph. It restores focus and selection when possible and does not retry a denied clipboard request. [t-b02b30da] [t-923d4eee]
+- fix: Share read-only Git checkout discovery between Explorer and Git Graph while preserving each surface’s timeout and path handling. [t-2b31a5e6] [t-923d4eee]
+- fix: Share the board’s standard request error formatting without changing successful responses. [t-4ab843ae] [t-923d4eee]
+- fix: Share group keys and write payloads between Board and Welcome Settings. Each keeps its own collapse defaults, drafts, and save feedback. [t-ec77da7d] [t-923d4eee]
 
 ## [0.11.2] - 2026-11-26
 
