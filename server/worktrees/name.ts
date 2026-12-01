@@ -21,12 +21,7 @@ import { helperModel } from "../workspaces.ts";
 export const TITLE_FROM_REQUEST_CHARS = 48;
 
 
-/**
- * The model that names a thread once its first request is in hand; the choice on the settings page
- * (`helperModel()`), which is itself the `NAME_MODEL` default until one is made. Empty turns naming off.
- */
-
-
+/** Maximum wait for one naming request. */
 export const NAME_TIMEOUT_MS = 8000;
 
 
@@ -159,11 +154,11 @@ export function askOnce(argv, timeoutMs) {
  * overwritten.
  */
 export async function nameThread(board, thread, request) {
+	const chosen = helperModel();
+	if (!chosen) return;
 	const asked = request.slice(0, 2000);
 	const cli = piCli();
-	const chosen = helperModel();
-	// Thinking off is part of the name rather than a preference: a naming model that reasons about four
-	// words spends the whole 8s budget on the question, and this one answers in 1.2s with it off.
+	// Naming is a short request; thinking can consume its entire timeout.
 	const argv = [cli.command, ...cli.args, "-p", "--no-session", "-ne", "-nt", "-nc", "-ns", "--model", chosen, "--thinking", "off"];
 	const prompt = namePrompt(asked);
 	// Two samples of four words each: a model that reads a short request as something to answer gives a

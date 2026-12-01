@@ -333,6 +333,8 @@ export async function sourceControlMessage(folder: string, deps: ScDraftDeps = {
 	if (!status.ok) return status;
 	if (status.status.operation === "merge") return { ok: false, error: "a merge is in flight: its message is already written" };
 	if (!status.status.staged.length) return { ok: false, error: "nothing is staged: stage a file first" };
+	const model = helperModel();
+	if (!model) return { ok: false, error: "no helper model assigned — choose one in settings" };
 	const summary = await draftSummary(folder);
 	const prompt = [
 		"Write exactly one line of a git commit message in conventional style: type(scope): summary.",
@@ -343,7 +345,7 @@ export async function sourceControlMessage(folder: string, deps: ScDraftDeps = {
 	].join("\n");
 	let answer: string;
 	try {
-		answer = await (deps.run ?? runDraft)(piCli(), folder, prompt, helperModel());
+		answer = await (deps.run ?? runDraft)(piCli(), folder, prompt, model);
 	} catch (error) {
 		return { ok: false, error: `the model could not draft a message: ${(error as Error).message}` };
 	}

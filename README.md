@@ -56,6 +56,11 @@ without reading the English. `--json` prints the same report as data. The three 
 shell would start the command with, git for the repository features, and the pi install a thread is
 started from. The graph needs none of them to be found: its page and its client are part of the app.
 
+In the home screen’s **Settings**, choose a **model** for threads on new boards. On an existing board,
+use the board’s Settings for new threads or the model chip to change a specific thread. Studio does
+not ship a model assignment. The **helper model** is optional: without one, threads use their opening
+words as a title, and model-assisted Git actions are unavailable.
+
 ### From a checkout
 
 ```bash

@@ -108,7 +108,7 @@ test("a message on a thread whose mode changed carries the note, and every other
 test("the provider's bad weather is sent again, and its own bad request is not", () => {
 	// What the human sees when a model call fails is one line, so this is what the decision reads.
 	assert.equal(transientFailure('429: {"message":"Provider returned error","code":429}'), true);
-	assert.equal(transientFailure("meta/muse-ember is temporarily rate-limited upstream"), true);
+	assert.equal(transientFailure("provider-b/model-b is temporarily rate-limited upstream"), true);
 	assert.equal(transientFailure("502 Bad Gateway"), true);
 	assert.equal(transientFailure("the request timed out"), true);
 	assert.equal(transientFailure("read ECONNRESET"), true);

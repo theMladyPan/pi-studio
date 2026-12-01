@@ -6,7 +6,7 @@ import { boardSettingsValues, settingsDocument } from "../server/settings-docume
 import { PATH_NAMES, PROMPT_FOLDERS } from "../server/child/modes.ts";
 import { CARD_AUDIENCE, CARD_LEVELS, CARD_VERBOSITY } from "../server/card-settings.ts";
 import { CHILD_INTEGRATION } from "../server/integration.ts";
-import { NAME_MODEL, THINKING_LEVELS } from "../server/models.ts";
+import { THINKING_LEVELS } from "../server/models.ts";
 
 /**
  * The board's settings document is a view of what `activeConfig(board)` answers, so it is read here from
@@ -16,7 +16,7 @@ import { NAME_MODEL, THINKING_LEVELS } from "../server/models.ts";
  */
 
 /** The model this board answers with: the id holds a slash of its own, which is what `split` is about. */
-const CHOSEN = { provider: "klotilda", model: "deepseek-ai/DeepSeek-V4.1-Flash-1017" };
+const CHOSEN = { provider: "provider-c", model: "family/model-c" };
 
 /** What `activeConfig` says about a board somebody has set up already, with the rest at their defaults. */
 const config = {
@@ -164,11 +164,11 @@ test("every setting names its picker and the route a change goes back through", 
 
 test("a one-key body carries the control's value, and the model leaf splits at the first slash", () => {
 	assert.equal(byId.model.split, "/");
-	assert.equal(byId.model.value, "klotilda/deepseek-ai/DeepSeek-V4.1-Flash-1017");
+	assert.equal(byId.model.value, "provider-c/family/model-c");
 	// A model id holds slashes of its own, so a split over every one of them would leave `@rest` a tail.
 	const [head, ...rest] = String(byId.model.value).split(byId.model.split);
-	assert.equal(head, "klotilda");
-	assert.equal(rest.join("/"), "deepseek-ai/DeepSeek-V4.1-Flash-1017");
+	assert.equal(head, "provider-c");
+	assert.equal(rest.join("/"), "family/model-c");
 	assert.deepEqual(byId.model.write.body, { provider: "@head", model: "@rest" });
 	// A board's `/thinking` reads `level`, which is the key its own route takes.
 	assert.deepEqual(byId.thinking.write.body, { level: "@value" });
@@ -287,9 +287,8 @@ test("the text editor leaf reads the studio's value, because a board keeps no co
 	assert.equal(editorOf({ editor: "/usr/bin/code" }), "/usr/bin/code");
 	// Nobody has chosen one yet: an empty control with a placeholder is how that reads, on both pages.
 	assert.equal(editorOf({}), "");
-	const [nameProvider, ...nameRest] = NAME_MODEL.split("/");
-	assert.equal(helperOf({ helperProvider: "github-copilot", helperModel: "gemini-4-argon" }), "github-copilot/gemini-4-argon");
-	assert.equal(helperOf({}), `${nameProvider}/${nameRest.join("/")}`);
+	assert.equal(helperOf({ helperProvider: "provider-b", helperModel: "model-b" }), "provider-b/model-b");
+	assert.equal(helperOf({}), "");
 });
 
 /**

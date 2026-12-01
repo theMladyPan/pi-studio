@@ -85,8 +85,8 @@ commit's own account rather than on a check run now, the section below says so.
   when it settles.
 - **A thread is named by its first request, never by a counter.** `POST /thread` with no title leaves
   the card nameless, and its head shows nothing until there is something to show. The first message
-  names it twice over: `titleFromRequest` takes its opening words at once, and `nameThread` asks the helper model (the `helper model` row on the settings page; `PI_STUDIO_NAME_MODEL`, default `openrouter/deepseek/deepseek-v4.1-flash-1017`, asked with thinking
-  off, naming off when empty) beside the turn for one to five better words, asked twice so a model that
+  takes a title from `titleFromRequest` at once. If a helper model is assigned in Settings, `nameThread`
+  also asks it for one to five better words with thinking off, beside the turn. It asks up to twice so a model that
   answers a short request instead of naming it gets a second sample, keeping the answer only
   when `plausibleTitle` accepts its shape
   and it is not a dull name like "work" or `thread 1a2b3c4d`. `namedBy` records whether the human,
@@ -771,7 +771,7 @@ next thread started with it. **The fork part of that is no longer what the daemo
 drawn thread now, and a card nobody answers for is the only thing that gets a hidden child.
 
 Seen in a browser (the only part of this app that has been): the note card with its comment chain, the
-field of the thread card beside it, the model and thinking chips reading `claude-sonnet-5-5` and `think medium`, the
+field of the thread card beside it, the model chip showing the assigned model and the thinking chip reading `think medium`, the
 model picker listing 590 models grouped by provider with a search field, and each choice repainting the
 chip and landing on the thread behind the card. A fork put its question and answer on the note and
 opened no card. **That was the old routing**: since a comment about a card is answered on the thread

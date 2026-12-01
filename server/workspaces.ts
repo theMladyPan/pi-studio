@@ -8,7 +8,7 @@ import { legacyImportComplete } from "./state-storage.ts";
 import { boards } from "./store.ts";
 import { sessionFacts } from "./session.ts";
 import { basename, join } from "node:path";
-import { BUILTIN_TOOLS, CHILD_EXTENSIONS, MODEL, NAME_MODEL, PROVIDER, THINKING_LEVELS, run } from "./models.ts";
+import { assignedModel, BUILTIN_TOOLS, CHILD_EXTENSIONS, THINKING_LEVELS, run } from "./models.ts";
 import { CARD_AUDIENCE, CARD_LEVELS, CARD_SHOWS, CARD_VERBOSITY, cardSettings } from "./card-settings.ts";
 import { CHILD_INTEGRATION, integrationOf } from "./integration.ts";
 import { existsSync, lstatSync, mkdirSync, readdirSync, realpathSync, rmSync, statSync } from "node:fs";
@@ -154,11 +154,12 @@ function loadHomeDefaults() {
 		homeDefaults = known;
 		return;
 	}
-	if (typeof held.provider === "string" && held.provider) known.provider = held.provider;
-	if (typeof held.model === "string" && held.model) known.model = held.model;
-	// The helper model that names threads and drafts commit messages, as a provider and a model like the main one.
-	if (typeof held.helperProvider === "string" && held.helperProvider) known.helperProvider = held.helperProvider;
-	if (typeof held.helperModel === "string" && held.helperModel) known.helperModel = held.helperModel;
+	Object.assign(known, assignedModel(held.provider, held.model));
+	const helper = assignedModel(held.helperProvider, held.helperModel);
+	if (helper) {
+		known.helperProvider = helper.provider;
+		known.helperModel = helper.model;
+	}
 	if (THINKING_LEVELS.includes(held.thinking)) known.thinking = held.thinking;
 	if (typeof held.dimOthers === "boolean") known.dimOthers = held.dimOthers;
 	// The card settings: two ids checked against the list they belong to, and four levels. A file written
@@ -218,23 +219,19 @@ export function setHomeDefaults(next) {
 
 
 
-/** The helper model as the daemon's default splits it: NAME_MODEL is `provider/model`, split at the first slash. */
-const [NAME_PROVIDER, ...NAME_REST] = NAME_MODEL.split("/");
-const NAME_ID = NAME_REST.join("/");
-
-/** The model that names a thread and drafts a commit message, as `provider/model` for `pi --model`. */
+/** The optional helper assignment, as `provider/model` for `pi --model`. */
 export function helperModel() {
-	if (homeDefaults.helperProvider && homeDefaults.helperModel) return `${homeDefaults.helperProvider}/${homeDefaults.helperModel}`;
-	return NAME_MODEL;
+	return homeDefaults.helperProvider && homeDefaults.helperModel
+		? `${homeDefaults.helperProvider}/${homeDefaults.helperModel}`
+		: undefined;
 }
 
-/** The crossroads' defaults with the daemon's own model filled in, so the page can show them. */
+/** The settings new boards start with, including any model assignments. */
 export function activeHomeDefaults() {
 	return {
-		provider: homeDefaults.provider ?? PROVIDER,
-		model: homeDefaults.model ?? MODEL,
-		helperProvider: homeDefaults.helperProvider ?? NAME_PROVIDER,
-		helperModel: homeDefaults.helperModel ?? NAME_ID,
+		...assignedModel(homeDefaults.provider, homeDefaults.model),
+		helperProvider: homeDefaults.helperProvider,
+		helperModel: homeDefaults.helperModel,
 		...(homeDefaults.thinking ? { thinking: homeDefaults.thinking } : {}),
 		dimOthers: homeDefaults.dimOthers !== false,
 		// A new board is born with the six card settings, chosen or default: the settings page draws every
@@ -498,7 +495,7 @@ export function countSavedThreads(workspace) {
 
 
 
-/** A board's configuration as the browser reads it, with the daemon's own model filled in. */
+/** A board's configuration as the browser reads it. */
 export function activeConfig(board) {
 	const chosen = board.config ?? {};
 	return {
@@ -522,12 +519,11 @@ export function activeConfig(board) {
 
 
 
-/** What a new thread starts with: the last choice made on this board, else the daemon's own. */
+/** What a new thread starts with: the settings assigned on this board. */
 export function runtimeDefaults(board) {
 	const chosen = board.config ?? {};
 	return {
-		provider: typeof chosen.provider === "string" && chosen.provider ? chosen.provider : PROVIDER,
-		model: typeof chosen.model === "string" && chosen.model ? chosen.model : MODEL,
+		...assignedModel(chosen.provider, chosen.model),
 		...(THINKING_LEVELS.includes(chosen.thinking) ? { thinking: chosen.thinking } : {}),
 	};
 }

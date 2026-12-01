@@ -15,7 +15,7 @@ import { CARD_AUDIENCE, CARD_DEFAULTS, CARD_LEVELS, CARD_VERBOSITY } from "./car
 import { PATH_NAMES, PROMPT_FOLDERS, promptFiles } from "./child/modes.ts";
 import { AGENTS_FILE, STUDIO_FILE } from "./workspace-prompt.ts";
 import { CHILD_INTEGRATION, INTEGRATION_DEFAULT } from "./integration.ts";
-import { NAME_MODEL, THINKING_LEVELS } from "./models.ts";
+import { THINKING_LEVELS } from "./models.ts";
 import { programOnPath } from "./paths.ts";
 import { LOOPBACK, localAddresses } from "./listen.ts";
 
@@ -44,7 +44,7 @@ export type SettingsPick =
  *
  * `write` is how a change goes back: the route, and a body written as a template. `@value` is the
  * control's value, `@head` and `@rest` are the two halves of `String(value).split(split)` taken at the
- * first occurrence only (`klotilda/deepseek-ai/…` is a provider and a model, and the model keeps its
+ * first occurrence only (`provider/family/model` is a provider and a model, and the model keeps its
  * slash), and any other string in the body is a literal. One client function sends every leaf because of
  * that.
  */
@@ -333,9 +333,7 @@ function generalGroup(values: SettingsValues): SettingsGroup {
 
 export function settingsDocument({ scope, values, title, subtitle, foot }: SettingsInput): SettingsDocument {
 	const write = (id: string) => writeFor(scope, id);
-	// The helper model's own default, split at the first slash the way a chosen value is.
-	const [nameProvider, ...nameRest] = NAME_MODEL.split("/");
-	const nameId = nameRest.join("/");
+	const modelValue = (provider?: string, model?: string) => provider && model ? `${provider}/${model}` : "";
 	return {
 		version: 1,
 		scope,
@@ -357,7 +355,8 @@ export function settingsDocument({ scope, values, title, subtitle, foot }: Setti
 						pick: "model",
 						source: "/models",
 						split: "/",
-						value: `${values.provider ?? ""}/${values.model ?? ""}`,
+						value: modelValue(values.provider, values.model),
+						placeholder: "choose a model",
 						write: write("model"),
 					},
 					{
@@ -367,12 +366,8 @@ export function settingsDocument({ scope, values, title, subtitle, foot }: Setti
 						pick: "model",
 						source: "/models",
 						split: "/",
-						// No naming model at all (an empty NAME_MODEL and no choice): an empty control, not a bogus "/".
-						value: (() => {
-							const hp = values.helperProvider || nameProvider;
-							const hm = values.helperModel || nameId;
-							return hp && hm ? `${hp}/${hm}` : "";
-						})(),
+						value: modelValue(values.helperProvider, values.helperModel),
+						placeholder: "not assigned",
 						help: "the model that names a thread and drafts a commit message",
 						write: write("helperModel"),
 					},
