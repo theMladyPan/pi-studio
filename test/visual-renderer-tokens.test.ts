@@ -28,6 +28,7 @@ const { tokensFor, rgbaOf } = adapter;
 const BOARD = new URL("../public/client/board.js", import.meta.url);
 const DRAWER = new URL("../public/client/terminal-drawer.js", import.meta.url);
 const ADAPTER = new URL("../public/client/styles/resolve-tokens.js", import.meta.url);
+const boardCss = readFileSync(new URL("../public/client/styles/board.css", import.meta.url), "utf8");
 const boardSource = readFileSync(BOARD, "utf8");
 const drawerSource = readFileSync(DRAWER, "utf8");
 const adapterSource = readFileSync(ADAPTER, "utf8");
@@ -216,10 +217,9 @@ test("the renderer-only colours with no approved role stay as literals, recorded
 	}
 });
 
-test("the terminal keeps its exact legacy stack until the host-scoped alias lands", () => {
+test("the terminal uses the host-scoped font role without changing its stack during extraction", () => {
+	assert.match(boardCss, /#termHost\s*\{\s*--studio-font-mono:\s*ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;/);
 	assert.ok(drawerSource.includes('"ui-monospace, SFMono-Regular, Menlo, Consolas, monospace"'), "the terminal's own stack stands as the fallback");
-	assert.ok(drawerSource.includes("approvedFace"), "the approved stack verbatim is recognised as the un-aliased foundations");
-	assert.match(drawerSource, /face === approvedFace \? legacyFace : face/);
 	assert.match(drawerSource, /tokensFor\(host\)\.font\(\["--studio-font-mono"\]/);
 });
 

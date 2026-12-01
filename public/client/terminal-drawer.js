@@ -171,18 +171,9 @@ export function createTerminalDrawer({ workspace, typingSomewhere }) {
       said("the terminal library did not load");
       return false;
     }
-    // The face is read off the drawer the shell lives in. The size stays the shell's own: it is
-    // cell geometry, not a design choice, so no size role names it. The stack is the terminal's
-    // own, which is neither the board's --mono nor the approved mono, so the legacy literal
-    // stands until worker 2 pins a host-scoped alias (`--studio-font-mono` on #termHost) to
-    // exactly this stack: the approved stack verbatim means the shared sheet loaded without
-    // that pin, and keeping the legacy stack is the parity-preserving answer until it lands.
-    // A caller-set stack that is not the approved one is honoured as written.
-    const legacyFace = "ui-monospace, SFMono-Regular, Menlo, Consolas, monospace";
-    const approvedFace = 'ui-monospace, SFMono-Regular, "SF Mono", Menlo, Consolas, "DejaVu Sans Mono", monospace';
-    const face = tokensFor(host).font(["--studio-font-mono"], legacyFace);
+    // The host keeps the legacy stack during extraction. The size stays local to xterm cell geometry.
     term = new Terminal({
-      fontFamily: face === approvedFace ? legacyFace : face,
+      fontFamily: tokensFor(host).font(["--studio-font-mono"], "ui-monospace, SFMono-Regular, Menlo, Consolas, monospace"),
       fontSize: 13,
       cursorBlink: true,
       scrollback: 1000,
