@@ -1,11 +1,15 @@
 /* kontainer drawer — Neon v2. Every rule hangs off the drawer, scrim, body class or the node menu,
    which is a page element of its own so a drawer in mid-roll cannot be the box it is placed against. */
-/* The menu paints in the drawer's palette from outside the drawer, so the tokens stand on both. */
+/* The menu paints in the drawer's palette from outside the drawer, so the tokens stand on both: the
+   drawer, the body-level context menu and its second level each carry the same aliases. Matching
+   values alias onto the shared roles with the legacy literal as fallback; --k-muted keeps the board's
+   dimmer #7d8590, and --k-accent-dim, --k-green-soft, --k-purple, --k-cyan, --k-mono and --k-sans have
+   no approved role and stay literal. */
 #kontainerDrawer, #kCtxMenu, .k-ctx-sub {
-  --k-bg: #0d1117; --k-bg-deep: #090d13; --k-card: #161b22; --k-head: #1c2128;
-  --k-border: #30363d; --k-border-bright: #3d444d; --k-text: #e6edf3; --k-muted: #7d8590;
-  --k-accent: #58a6ff; --k-accent-dim: #1f6feb; --k-green: #3fb950; --k-green-soft: #7ee08c;
-  --k-amber: #d29922; --k-red: #f85149; --k-red-soft: #ff9189; --k-purple: #d2a8ff; --k-cyan: #56d4dd;
+  --k-bg: var(--studio-color-page, #0d1117); --k-bg-deep: var(--studio-color-inset, #090d13); --k-card: var(--studio-color-panel, #161b22); --k-head: var(--studio-color-raised, #1c2128);
+  --k-border: var(--studio-color-divider, #30363d); --k-border-bright: var(--studio-color-divider-emphasis, #3d444d); --k-text: var(--studio-color-text, #e6edf3); --k-muted: #7d8590;
+  --k-accent: var(--studio-color-accent, #58a6ff); --k-accent-dim: #1f6feb; --k-green: var(--studio-color-success, #3fb950); --k-green-soft: #7ee08c;
+  --k-amber: var(--studio-color-warning, #d29922); --k-red: var(--studio-color-danger-strong, #f85149); --k-red-soft: var(--studio-color-danger-text, #ff9189); --k-purple: #d2a8ff; --k-cyan: #56d4dd;
   --k-mono: ui-monospace, SFMono-Regular, "SF Mono", Menlo, monospace;
   --k-sans: system-ui, -apple-system, "Segoe UI", sans-serif;
 }
