@@ -20,7 +20,7 @@ import { createTextPreview, escapeHtml, highlight } from "./text-preview.js";
 import { createDiffTable } from "./diff-table.js";
 // How a canvas, SVG or terminal default reads a scoped role: the chart, diagram, minimap and
 // text-measurement paint comes through here, so a stylesheet token reaches what CSS cannot paint.
-import { resolveConcrete, rgbaOf } from "./styles/resolve-tokens.js";
+import { rgbaOf, tokensFor } from "./styles/resolve-tokens.js";
 const world = document.getElementById("world");
 const viewport = document.getElementById("viewport");
 // `overflow: clip` keeps the viewport out of the scroll containers, but an engine that ignores
@@ -567,7 +567,9 @@ function measureCharWidths() {
   };
   const prose = "the quick brown fox jumps over a lazy dog, then writes another long line of ordinary prose";
   charWidths = {
-    mono: probe(`13px ${resolveConcrete(document.body, ["--studio-font-mono", "--mono"], 'ui-monospace, SFMono-Regular, "SF Mono", Menlo, monospace')}`, "M".repeat(100)),
+    // The board's own stack first: the approved mono adds a fall-back the board never had, so
+    // the shared token only answers once the board's variable is gone (the convergence step).
+    mono: probe(`13px ${tokensFor(document.body).font(["--mono", "--studio-font-mono"], 'ui-monospace, SFMono-Regular, "SF Mono", Menlo, monospace')}`, "M".repeat(100)),
     prose: probe(getComputedStyle(document.body).font || "13px system-ui, sans-serif", prose),
   };
   return charWidths;
@@ -1738,9 +1740,9 @@ function loadMermaid() {
         // like mermaid's default purple.
         // The roles are the board's, read off the page root: the theme is set once for every
         // diagram on it, so it cannot answer for one card at a time.
-        const page = document.documentElement;
-        const pageInk = resolveConcrete(page, ["--studio-color-page", "--bg"], "#0d1117");
-        const inkText = resolveConcrete(page, ["--studio-color-text", "--text"], "#e6edf3");
+        const page = tokensFor(document.documentElement);
+        const pageInk = page.paint(["--studio-color-page", "--bg"], "#0d1117");
+        const inkText = page.paint(["--studio-color-text", "--text"], "#e6edf3");
         window.mermaid.initialize({
           startOnLoad: false,
           securityLevel: "strict",
@@ -1748,16 +1750,18 @@ function loadMermaid() {
           themeVariables: {
             darkMode: true,
             background: pageInk,
-            primaryColor: resolveConcrete(page, ["--studio-color-raised", "--card-head"], "#1c2128"),
+            primaryColor: page.paint(["--studio-color-raised", "--card-head"], "#1c2128"),
             primaryTextColor: inkText,
-            primaryBorderColor: resolveConcrete(page, ["--studio-color-divider", "--border"], "#30363d"),
-            secondaryColor: resolveConcrete(page, ["--studio-color-panel", "--card"], "#161b22"),
-            tertiaryColor: resolveConcrete(page, ["--studio-color-surface-hover"], "#21262d"),
-            lineColor: resolveConcrete(page, ["--studio-color-text-muted", "--muted"], "#7d8590"),
+            primaryBorderColor: page.paint(["--studio-color-divider", "--border"], "#30363d"),
+            secondaryColor: page.paint(["--studio-color-panel", "--card"], "#161b22"),
+            tertiaryColor: page.paint(["--studio-color-surface-hover"], "#21262d"),
+            // The board's muted is dimmer than the approved one, so its variable answers first
+            // and the approved value cannot move the diagram until the convergence step.
+            lineColor: page.paint(["--muted", "--studio-color-text-muted"], "#7d8590"),
             textColor: inkText,
             edgeLabelBackground: pageInk,
-            fontFamily: resolveConcrete(page, ["--studio-font-ui"], "system-ui, -apple-system, 'Segoe UI', sans-serif"),
-            fontSize: resolveConcrete(page, ["--studio-type-ui"], "14px"),
+            fontFamily: page.font(["--studio-font-ui"], "system-ui, -apple-system, 'Segoe UI', sans-serif"),
+            fontSize: page.length(["--studio-type-ui"], "14px"),
           },
         });
         resolve(window.mermaid);
@@ -1782,15 +1786,16 @@ let chartReady = null;
 /**
  * The board's own series colours, so a config that names none still draws as part of this page.
  * Read off the card the chart lives in, so a colour scoped to that card answers for it. The
- * purple has no approved role, so it stands as the literal it always was — recorded, not remapped.
+ * last two hues have no approved role — the fourth is a generic series colour, not the
+ * needs-answer role, so it is not read through one — and both stand as the literals they
+ * always were, recorded here rather than remapped.
  */
-function seriesColours(holder) {
-  const scope = holder ?? document.documentElement;
+function seriesColours(scope) {
   return [
-    resolveConcrete(scope, ["--studio-color-accent", "--accent"], "#58a6ff"),
-    resolveConcrete(scope, ["--studio-color-warning", "--amber"], "#d29922"),
-    resolveConcrete(scope, ["--studio-color-success", "--green"], "#3fb950"),
-    resolveConcrete(scope, ["--studio-color-needs-human", "--pink"], "#db61a2"),
+    scope.paint(["--studio-color-accent", "--accent"], "#58a6ff"),
+    scope.paint(["--studio-color-warning", "--amber"], "#d29922"),
+    scope.paint(["--studio-color-success", "--green"], "#3fb950"),
+    "#db61a2",
     "#a371f7",
   ];
 }
@@ -1799,13 +1804,14 @@ function seriesColours(holder) {
  * The size is the drawing's own — no approved size holds 10 — so only the family is a role.
  */
 function chartLabelFont(scope) {
-  return `10px ${resolveConcrete(scope, ["--studio-font-ui"], "system-ui, -apple-system, 'Segoe UI', sans-serif")}`;
+  return `10px ${scope.font(["--studio-font-ui"], "system-ui, -apple-system, 'Segoe UI', sans-serif")}`;
 }
 function chartLabelColour(scope) {
-  return resolveConcrete(scope, ["--studio-color-text-muted", "--muted"], "#7d8590");
+  // The board's muted first, as on the diagram: the approved value must not move the label.
+  return scope.paint(["--muted", "--studio-color-text-muted"], "#7d8590");
 }
 function chartGoalColour(scope) {
-  return resolveConcrete(scope, ["--studio-color-warning", "--amber"], "#d29922");
+  return scope.paint(["--studio-color-warning", "--amber"], "#d29922");
 }
 /** A card holds a dozen marks before a number on every one of them reads as grit instead of values. */
 const MAX_VALUE_MARKS = 12;
@@ -1849,8 +1855,8 @@ function sideways(chart) {
  * The palette is filled before the draw: Chart.js otherwise opens with its own red and teal, which are
  * not this board's, and the model rarely names a colour. A colour the config did name is kept.
  */
-function fillPalette(config, holder) {
-  const colours = seriesColours(holder);
+function fillPalette(config, scope) {
+  const colours = seriesColours(scope);
   const sets = Array.isArray(config.data?.datasets) ? config.data.datasets : [];
   sets.forEach((dataset, index) => {
     if (!dataset || typeof dataset !== "object") return;
@@ -1878,9 +1884,13 @@ const boardValues = {
     const area = chart.chartArea;
     if (!area) return;
     const { ctx } = chart;
+    // One scope for the whole draw: the font and the colour are read off one computed style,
+    // not a recalculation each. The scope was snapshotted from the attached holder when the
+    // chart was made (see drawChart) — this canvas is never in the document.
+    const scope = chart.canvas._studioTokens ?? tokensFor(chart.canvas);
     ctx.save();
-    ctx.font = chartLabelFont(chart.canvas);
-    ctx.fillStyle = chartLabelColour(chart.canvas);
+    ctx.font = chartLabelFont(scope);
+    ctx.fillStyle = chartLabelColour(scope);
     ctx.textBaseline = "top";
     ctx.textAlign = "left";
     sets.forEach((set, index) => {
@@ -1923,10 +1933,12 @@ const boardGoal = {
     if (!Number.isFinite(at)) return;
     const { ctx } = chart;
     const text = `goal ${compactNumber(goal)}`;
+    const scope = chart.canvas._studioTokens ?? tokensFor(chart.canvas);
+    const goalColour = chartGoalColour(scope);
     ctx.save();
-    ctx.font = chartLabelFont(chart.canvas);
-    ctx.fillStyle = chartGoalColour(chart.canvas);
-    ctx.strokeStyle = chartGoalColour(chart.canvas);
+    ctx.font = chartLabelFont(scope);
+    ctx.fillStyle = goalColour;
+    ctx.strokeStyle = goalColour;
     ctx.lineWidth = 1;
     ctx.setLineDash([4, 4]);
     ctx.beginPath();
@@ -1962,9 +1974,10 @@ function loadChartJs() {
       script.onload = () => {
         // Not --text: the chart's ink is the dimmer prose colour, so it stays the literal it is —
         // there is no approved role for it, and the text role would move it.
+        const page = tokensFor(document.documentElement);
         window.Chart.defaults.color = "#c9d1d9";
-        window.Chart.defaults.borderColor = resolveConcrete(document.documentElement, ["--studio-color-divider", "--border"], "#30363d");
-        window.Chart.defaults.font.family = resolveConcrete(document.documentElement, ["--studio-font-ui"], "system-ui, -apple-system, 'Segoe UI', sans-serif");
+        window.Chart.defaults.borderColor = page.paint(["--studio-color-divider", "--border"], "#30363d");
+        window.Chart.defaults.font.family = page.font(["--studio-font-ui"], "system-ui, -apple-system, 'Segoe UI', sans-serif");
         // 11 has no approved size role, so it stays the drawing's own number.
         window.Chart.defaults.font.size = 11;
         window.Chart.defaults.animation = false;
@@ -2117,7 +2130,12 @@ function drawChart(holder, body) {
       canvas.width = CHART_WIDTH;
       canvas.height = CHART_HEIGHT;
       // The colours are the board's unless the config named its own, so this runs before the draw.
-      fillPalette(config, holder);
+      // One scope per chart, snapshotted from the holder — the canvas itself is never attached,
+      // so reading it in a plugin would inherit nothing and answer the fallback. The plugins
+      // draw from this same scope, so a chart pays one style read, not one per colour per draw.
+      const scope = tokensFor(holder);
+      canvas._studioTokens = scope;
+      fillPalette(config, scope);
       const chart = new Chart(canvas, {
         ...config,
         options: {
@@ -6459,17 +6477,16 @@ const MAP_W = 208;
 const MAP_H = 140;
 const MAP_PAD = 8;
 /** Every card as a rectangle in its kind's colour. The code purple has no approved role, so it
- * stands as the literal it always was — recorded, not remapped. */
+ * stands as the literal it always was — recorded, not remapped. A question card is the
+ * needs-answer kind, so its square is that role; a generic chart series is not (see
+ * seriesColours). The board's muted answers before the approved one, as everywhere here. */
 function mapColours(scope) {
   return {
-    note: resolveConcrete(scope, ["--studio-color-text-muted", "--muted"], "#7d8590"),
+    note: scope.paint(["--muted", "--studio-color-text-muted"], "#7d8590"),
     code: "#d2a8ff",
-    sticky: resolveConcrete(scope, ["--studio-color-warning", "--amber"], "#d29922"),
-    question: resolveConcrete(scope, ["--studio-color-needs-human", "--pink"], "#db61a2"),
+    sticky: scope.paint(["--studio-color-warning", "--amber"], "#d29922"),
+    question: scope.paint(["--studio-color-needs-human", "--pink"], "#db61a2"),
   };
-}
-function mapAccent(scope) {
-  return resolveConcrete(scope, ["--studio-color-accent", "--accent"], "#58a6ff");
 }
 const mapCanvas = document.getElementById("minimap");
 const mapCtx = mapCanvas.getContext("2d");
@@ -6508,9 +6525,11 @@ function paintMap() {
   // An empty board still has a window, so the map shows where you are with nothing on it.
   const p = mapProjection(boardBounds() ?? screen);
   mapShown = p;
-  // The map is page furniture, so it reads its colours off its own canvas.
-  const colours = mapColours(mapCanvas);
-  const accent = mapAccent(mapCanvas);
+  // The map is page furniture, so it reads its colours off its own canvas, once per paint:
+  // one scope, one computed style, however many cards the paint then draws.
+  const scope = tokensFor(mapCanvas);
+  const colours = mapColours(scope);
+  const accent = scope.paint(["--studio-color-accent", "--accent"], "#58a6ff");
   for (const card of cards) {
     const colour = colours[dotKind(card.dataset.kind)];
     const x = p.ox + parseFloat(card.style.left) * p.s;
