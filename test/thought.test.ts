@@ -124,18 +124,6 @@ test("a context pi cannot measure yet keeps the estimate the compaction gave", (
 /** A finished assistant message as pi reports it, with the usage its own turn folds in. */
 const TURN_END = (message: unknown) => JSON.stringify({ type: "turn_end", message });
 
-/** A tab that records what the daemon broadcasts: `send` writes plain SSE framing to it. */
-function fakeClient(frames: string[]) {
-	return {
-		writableEnded: false,
-		destroyed: false,
-		closed: false,
-		write(frame: string) {
-			frames.push(frame);
-		},
-	};
-}
-
 const USAGE = { input: 1000, output: 250, cacheRead: 500, cacheWrite: 50, totalTokens: 1800, cost: { input: 0.01, output: 0.02, cacheRead: 0.001, cacheWrite: 0.001, total: 0.032 } };
 
 test("a finished turn folds its usage into the totals and the context, before the settle asks", () => {
@@ -216,32 +204,13 @@ test("a text turn steps the meter on its way to the reply", () => {
 
 test("a tool-only turn with no live turn still steps the meter", () => {
 	const board = fakeBoard();
-	const frames: string[] = [];
-	board.clients.add(fakeClient(frames));
 	const thread = fakeThread();
 	thread.status = "running";
 	thread.turns = [];
-	// Nobody named this turn and nobody is streaming into it: the meter is the only thing being said,
-	// so the card has to be told about it in the broadcast itself.
+	// Nobody named this turn and nobody is streaming into it: the meter is the only thing being said.
 	handleChildLine(board, thread, TURN_END({ role: "assistant", stopReason: "toolUse", content: [{ type: "toolCall", id: "c1", name: "read", arguments: {} }], usage: USAGE }));
 	assert.equal(thread.stats.input, 1000);
 	assert.equal(thread.stats.context, 1800);
-	assert.ok(frames.some((frame) => frame.includes('"type":"update"') && frame.includes("1000")), `the meter step was never broadcast: ${frames.join(" | ")}`);
-});
-
-test("a text turn answering a card with no live turn still steps that card's meter", () => {
-	const board: any = fakeBoard();
-	const frames: string[] = [];
-	board.clients.add(fakeClient(frames));
-	const thread = fakeThread();
-	thread.status = "running";
-	thread.answering = { cardId: "c1", turn: 0 };
-	board.cards = new Map([["c1", { id: "c1", type: "note", title: "a note", at: 1, turns: [], markdown: "hi", ownerThread: thread.id }]]);
-	board.threads = new Map([[thread.id, thread]]);
-	handleChildLine(board, thread, TURN_END({ role: "assistant", stopReason: "stop", content: [{ type: "text", text: "hello" }], usage: USAGE }));
-	assert.equal(thread.stats.input, 1000);
-	assert.equal(thread.stats.context, 1800);
-	assert.ok(frames.some((frame) => frame.includes('"type":"update"') && frame.includes("1000")), `the answering card was never told: ${frames.join(" | ")}`);
 });
 
 test("the settle read replaces the per-turn totals instead of adding to them", () => {

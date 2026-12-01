@@ -459,10 +459,9 @@ export function handleChildLine(board, thread, line) {
 		settleThoughts(board, thread);
 		const message = event.message;
 		// What this turn spent is already reported, so the meter steps here rather than at the settle.
-		// The settle read that follows still reconciles, which is what corrects for anything this fold
-		// cannot see.
+		// The settle read that follows still reconciles — and is the point that saves — which is what
+		// corrects for anything this fold cannot see.
 		const usageMoved = accumulateTurnUsage(thread, message);
-		if (usageMoved) scheduleSave(board);
 		const blocks = Array.isArray(message.content) ? message.content : [];
 		const text = blocks
 			.filter((block) => block?.type === "text")
