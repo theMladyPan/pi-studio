@@ -52,7 +52,7 @@ export type SettingsPick =
 export type SettingsField = {
 	id: string;
 	label: string;
-	type: "combo" | "select" | "toggle" | "list" | "prompt" | "prose" | "multi" | "button";
+	type: "combo" | "select" | "toggle" | "list" | "prompt" | "prose" | "multi" | "button" | "credential";
 	value: string | boolean | string[];
 	pick?: SettingsPick;
 	/** The ids a picker offers, where the daemon already knows them. */
@@ -337,7 +337,7 @@ function audioGroup(audio?: AudioSettings): SettingsGroup {
 	return {
 		id: "audio",
 		label: "audio",
-		help: `OpenAI only · credential ${audio?.keyConfigured ? "present" : "not configured"}`,
+		help: "OpenAI only · manage the credential under API keys",
 		fields: [{
 			id: "transcriptionModel",
 			label: "transcription model",
@@ -346,6 +346,21 @@ function audioGroup(audio?: AudioSettings): SettingsGroup {
 			placeholder: "Off",
 			help: "Enter an OpenAI live transcription assignment as openai/model. Clear the field to turn dictation off.",
 			write: { route: "/settings/audio", body: { transcriptionModel: "@value" } },
+		}],
+	};
+}
+
+function apiKeysGroup(audio?: AudioSettings): SettingsGroup {
+	return {
+		id: "apiKeys",
+		label: "API keys",
+		fields: [{
+			id: "openAiKey",
+			label: "OpenAI dictation key",
+			type: "credential",
+			value: audio?.keyConfigured ?? false,
+			help: "Used by Studio for dictation only. The saved key is never displayed.",
+			write: { route: "/settings/api-keys/openai", body: { key: "@value" } },
 		}],
 	};
 }
@@ -360,7 +375,7 @@ export function settingsDocument({ scope, values, title, subtitle, foot }: Setti
 		subtitle,
 		foot,
 		groups: [
-			...(scope === "defaults" ? [generalGroup(values), audioGroup(values.audio)] : []),
+			...(scope === "defaults" ? [generalGroup(values), apiKeysGroup(values.audio), audioGroup(values.audio)] : []),
 			{
 				id: "thread",
 				label: "thread",

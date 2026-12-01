@@ -906,6 +906,7 @@ import { groupPath, settingsWriteBody } from "./client/settings-tree.js";
 
   function lineOf(field) {
     const labels = Array.isArray(field.labels) ? field.labels : ["off", "on"];
+    if (field.type === "credential") return `${field.label}: ${field.value ? "Configured" : "Not configured"}`;
     if (field.type === "toggle") return `${field.label}: ${field.value ? labels[labels.length - 1] : labels[0]}`;
     // A list holds the names that are off, so an empty list is every name on.
     if (field.type === "list") {
@@ -1156,11 +1157,81 @@ import { groupPath, settingsWriteBody } from "./client/settings-tree.js";
     return button;
   }
 
+  // Credential fields never go through commitWrite: it keeps successful values in the settings tree.
+  function credentialControl(field, entry) {
+    const line = el("div", "cfg-control-line cfg-control-stack");
+    const input = el("input", "cfg-input");
+    input.type = "password";
+    input.id = `field-${field.id}`;
+    input.autocomplete = "off";
+    input.placeholder = "Paste a new key";
+    const actions = el("div", "cfg-prompt-actions");
+    const save = el("button", "cfg-prompt-save");
+    const remove = el("button", "cfg-prompt-save", "Remove key");
+    save.type = remove.type = "button";
+    const status = el("span", "cfg-field-help");
+    const available = Boolean(field.write?.route) && (location.protocol === "https:" ||
+      (location.protocol === "http:" && ["localhost", "127.0.0.1", "[::1]"].includes(location.hostname)));
+    let busy = false;
+    function paint() {
+      input.disabled = busy || !available;
+      save.disabled = input.disabled || !input.value;
+      remove.disabled = input.disabled || !field.value;
+      save.textContent = field.value ? "Replace key" : "Add key";
+      status.textContent = busy ? "Saving…" : field.value ? "Configured" : "Not configured";
+    }
+    async function saveKey(removing) {
+      if (removing ? remove.disabled : save.disabled) return;
+      const body = JSON.stringify({ key: removing ? null : input.value });
+      input.value = "";
+      busy = true;
+      clearFieldError(entry);
+      paint();
+      try {
+        const response = await fetch(field.write.route, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          redirect: "error",
+          body,
+        });
+        if (!response.ok) {
+          showFieldError(entry, response.status === 403 ? "Use a signed-in tab on Studio HTTPS or local loopback."
+            : response.status === 400 || response.status === 413 ? "Invalid key format or length." : "Could not update the key.");
+          return;
+        }
+        const { configured } = await response.json();
+        field.value = configured === true;
+        refreshPreviews();
+      } catch {
+        showFieldError(entry, "Could not confirm the update. Reopen Settings to check the key status.");
+      } finally {
+        busy = false;
+        paint();
+      }
+    }
+    input.addEventListener("input", paint);
+    input.addEventListener("keydown", (event) => {
+      if (event.key !== "Enter" || event.isComposing) return;
+      event.preventDefault();
+      event.stopPropagation();
+      void saveKey(false);
+    });
+    save.addEventListener("click", () => void saveKey(false));
+    remove.addEventListener("click", () => void saveKey(true));
+    entry.set = () => { input.value = ""; paint(); };
+    paint();
+    actions.append(save, remove, status);
+    line.append(input, actions);
+    if (!available) line.append(el("span", "cfg-field-help", "Use Studio HTTPS or local loopback to change keys."));
+    return line;
+  }
+
   /**
    * The control a field draws, decided by its `type` and by the lists in the document. Nothing here
    * knows a field's id: a fourth field, or a fifth level, arrives with the document alone.
    */
   function controlFor(field, entry) {
+    if (field.type === "credential") return credentialControl(field, entry);
     const options = field.options || [];
     const disabled = Boolean(field.disabled);
     const line = el("div", "cfg-control-line");
@@ -1513,7 +1584,7 @@ import { groupPath, settingsWriteBody } from "./client/settings-tree.js";
     });
     error.append(message);
     // A prompt carries its own revert beside the control, so this row only says what the daemon said.
-    if (field.type !== "prompt") error.append(revert);
+    if (field.type !== "prompt" && field.type !== "credential") error.append(revert);
     error.hidden = true;
     entry.error = error;
     entry.message = message;
@@ -2011,6 +2082,12 @@ import { groupPath, settingsWriteBody } from "./client/settings-tree.js";
 
   // ---------- the two views ------------------------------------------------
 
+  function clearCredentialInputs() {
+    for (const entry of entries.values()) if (entry.field.type === "credential") entry.set();
+  }
+
+  window.addEventListener("pagehide", clearCredentialInputs);
+
   function showView(next) {
     view = next;
     if (folderPickerOpen()) {
@@ -2033,6 +2110,7 @@ import { groupPath, settingsWriteBody } from "./client/settings-tree.js";
       void loadPluginSettings();
       return;
     }
+    clearCredentialInputs();
     nodes.omni.focus();
   }
 

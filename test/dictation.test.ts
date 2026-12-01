@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { fork } from "node:child_process";
 import { createHash } from "node:crypto";
 import { once } from "node:events";
-import { chmodSync, linkSync, mkdirSync, mkdtempSync, readFileSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, linkSync, mkdirSync, mkdtempSync, readFileSync, statSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
 import { createServer, request } from "node:http";
 import { createConnection } from "node:net";
 import { tmpdir } from "node:os";
@@ -293,7 +293,7 @@ test("audio settings are opt-in, authenticated, validated and preserved across d
 	daemon = await f.boot();
 	const group = await audioGroup(daemon);
 	assert.equal(group.fields?.[0].value, model);
-	assert.match(group.help ?? "", /credential present/);
+	assert.match(group.help ?? "", /API keys/);
 	assert.equal(await available(daemon), true);
 	const board = await daemon.get(`/settings/board?${daemon.workspace}`);
 	assert.equal(board.status, 200);
@@ -305,6 +305,67 @@ test("audio settings are opt-in, authenticated, validated and preserved across d
 	assert.equal(await available(daemon), false);
 	await daemon.connect().expectClosed(error("not-configured"));
 	assert.deepEqual(daemon.dials(), [], "settings and availability probes do not dial the provider");
+});
+
+test("key management requires a same-origin cookie on a safe transport and never returns the secret", async (t) => {
+	const f = fixture(t);
+	const daemon = await f.boot();
+	await daemon.save(model, false);
+	const path = "/settings/api-keys/openai";
+	const post = (body: unknown, headers = daemon.headers, query = "", type = "application/json") => fetch(daemon.base + path + query, {
+		method: "POST",
+		headers: { "content-type": type, ...headers },
+		body: JSON.stringify(body),
+	});
+	const { cookie, origin } = daemon.headers;
+	assert.equal((await post({ key }, { cookie: "", origin })).status, 403);
+	assert.equal((await post({ key }, daemon.headers, `?token=${daemon.token}`)).status, 403);
+	assert.equal((await post({ key }, { cookie, origin: "" })).status, 403);
+	const crossSite = { cookie, origin: "http://other.invalid", "sec-fetch-site": "same-origin" };
+	assert.equal((await post({ key }, crossSite)).status, 403);
+	const proxy = { cookie, origin, "x-forwarded-proto": "https" };
+	assert.equal((await post({ key }, proxy)).status, 403);
+	assert.equal((await post({ key }, daemon.headers, "", "text/plain")).status, 415);
+	for (const body of [null, {}, { key: "" }, { key: "spaces are invalid" }, { key, extra: true }]) {
+		assert.equal((await post(body)).status, 400);
+	}
+	assert.equal((await post({ key: "x".repeat(5000) })).status, 413);
+	assert.equal(existsSync(f.keyDir), false);
+
+	const replace = async (value: string | null, configured: boolean) => {
+		const res = await post({ key: value });
+		assert.equal(res.status, 200);
+		assert.match(res.headers.get("cache-control") ?? "", /no-store/);
+		assert.deepEqual(await res.json(), { configured });
+	};
+	const replacement = `${key}-replacement`;
+	await replace(key, true);
+	assert.equal(await available(daemon), true);
+	assert.equal(statSync(f.keyDir).mode & 0o777, 0o700);
+	assert.equal(statSync(f.keyFile).mode & 0o777, 0o600);
+	await replace(replacement, true);
+	assert.equal(readFileSync(f.keyFile, "utf8"), replacement);
+	const defaults = await (await daemon.get("/settings/defaults")).text();
+	assert.equal(defaults.includes(key), false);
+	assert.equal((JSON.parse(defaults) as SettingsDocument).groups.find((one) => one.id === "apiKeys")?.fields?.[0].value, true);
+	assert.equal((await (await daemon.get("/logs")).text()).includes(key), false);
+	assert.equal(readFileSync(f.file, "utf8").includes(key), false);
+	await replace(null, false);
+	assert.equal(await available(daemon), false);
+	assert.equal(existsSync(f.keyFile), false);
+	await replace(null, false);
+
+	// Never write through an unsafe directory; replacing a key entry must not follow symlinks.
+	const untouched = join(f.state, "untouched");
+	writeFileSync(untouched, "untouched");
+	symlinkSync(untouched, f.keyFile);
+	await replace(key, true);
+	assert.equal(readFileSync(untouched, "utf8"), "untouched");
+	await replace(null, false);
+	chmodSync(f.keyDir, 0o750);
+	assert.equal((await post({ key })).status, 500);
+	assert.equal(existsSync(f.keyFile), false);
+	assert.deepEqual(daemon.dials(), []);
 });
 
 test("an upgrade requires the human cookie, same origin and one known workspace before dialing", async (t) => {

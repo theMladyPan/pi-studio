@@ -198,7 +198,12 @@ press **Send**. OpenAI may bill your API project separately from any chat subscr
 retain audio under its [API data controls](https://developers.openai.com/api/docs/guides/your-data).
 Not sending the draft does not undo the audio already relayed.
 
-1. On the machine running Studio, provision a dedicated OpenAI API key as the daemon's user. The
+1. In **Crossroads → Settings → API keys**, add a dedicated OpenAI key. Use Studio's own HTTPS
+   listener or a signed-in tab on local loopback; a TLS-terminating reverse proxy is not accepted for
+   key changes. You can replace or remove the key there without restarting. **Configured** means Studio
+   can read the key locally; it does not verify your OpenAI key or model.
+
+   For shell provisioning instead, run on the Studio host as the daemon's user. The
    daemon reads `audio/openai.key` in its global state directory, not Pi's credentials or the service
    environment. The default is `~/.local/state/pi-studio/audio/openai.key`; use the daemon's actual
    state directory if it uses an absolute `XDG_STATE_HOME` (with the `pi-studio` subdirectory),
@@ -233,8 +238,7 @@ Not sending the draft does not undo the audio already relayed.
 2. In **Crossroads → Settings → Audio → Transcription model**, enter `openai/<model-id>` using a
    model ID from [OpenAI's Realtime transcription guide](https://developers.openai.com/api/docs/guides/realtime-transcription)
    that your API project can use. This is a free-text field, not Pi's model picker. Leave the field
-   to save; clear it and leave the field to turn dictation **Off**. **credential present** means
-   the key file was accepted locally, not that OpenAI has verified the key or model.
+   to save; clear it and leave the field to turn dictation **Off**.
 3. Open or reload the board in a browser with microphone support. Plain HTTP works on loopback
    (`localhost` or `127.0.0.1`) in the browser running on the daemon machine. From another device,
    use HTTPS with a certificate the browser trusts; plain LAN HTTP cannot capture the microphone.

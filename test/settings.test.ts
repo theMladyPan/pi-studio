@@ -82,14 +82,15 @@ test("the defaults document lists groups in the order the panel draws them", () 
 	assert.deepEqual([document.title, document.subtitle, document.foot], [LINES.title, LINES.subtitle, LINES.foot]);
 	assert.deepEqual(
 		document.groups.map((group) => group.id),
-		["general", "audio", "thread", "tools", "cards", "canvas", "prompts"],
+		["general", "apiKeys", "audio", "thread", "tools", "cards", "canvas", "prompts"],
 	);
 	// Folded or not, and what the group is for, travels with it: the panel has no copy of these words.
 	assert.deepEqual(
 		document.groups.map((group) => [group.label, group.open, group.help]),
 		[
 			["general", true, "applies the next time the daemon starts"],
-			["audio", undefined, "OpenAI only · credential not configured"],
+			["API keys", undefined, undefined],
+			["audio", undefined, "OpenAI only · manage the credential under API keys"],
 			["thread", true, "the argv a new child starts with"],
 			["tools", true, "what a new child may touch"],
 			["cards", false, "cardsBlock(config) → the prompt"],
@@ -105,7 +106,7 @@ test("the defaults document lists groups in the order the panel draws them", () 
 
 test("the two scopes share settings for boards, but have different prompt files", () => {
 	assert.equal(boardDocument.version, document.version);
-	const sharedSettings = (doc: typeof document) => doc.groups.filter((group) => !["prompts", "general", "audio"].includes(group.id));
+	const sharedSettings = (doc: typeof document) => doc.groups.filter((group) => !["prompts", "general", "apiKeys", "audio"].includes(group.id));
 	assert.deepEqual(withoutWrites(sharedSettings(boardDocument)), withoutWrites(sharedSettings(document)));
 	// The studio's files are on the crossroads, and a board lists the two files its workspace carries.
 	assert.deepEqual(
@@ -133,6 +134,7 @@ test("the two scopes share settings for boards, but have different prompt files"
 			"publishAddress",
 			"publishAllowPlainHttp",
 			"tlsGenerate",
+			"openAiKey",
 			"transcriptionModel",
 			"model",
 			"helperModel",
@@ -152,13 +154,14 @@ test("the two scopes share settings for boards, but have different prompt files"
 			"overviewMap",
 		],
 	);
-	assert.equal(settingLeaves.length, 20);
+	assert.equal(settingLeaves.length, 21);
 	assert.deepEqual(
 		settingLeaves.map((field) => field.label),
 		[
 			"publish address",
 			"allow plain http",
 			"generate certificate",
+			"OpenAI dictation key",
 			"transcription model",
 			"model",
 			"helper model",
@@ -188,10 +191,10 @@ test("the defaults leaves write to /defaults or their dedicated daemon route", (
 	// any other and answered by the page.
 	for (const field of writtenLeaves) {
 		assert.ok(field.write, `${field.id} has no write`);
-		const expected = field.id === "transcriptionModel" ? "/settings/audio" : field.id === "tlsGenerate" ? "/settings/tls/generate" : field.id === "publishAddress" || field.id === "publishAllowPlainHttp" ? "/settings/general" : "/defaults";
+		const expected = field.id === "openAiKey" ? "/settings/api-keys/openai" : field.id === "transcriptionModel" ? "/settings/audio" : field.id === "tlsGenerate" ? "/settings/tls/generate" : field.id === "publishAddress" || field.id === "publishAllowPlainHttp" ? "/settings/general" : "/defaults";
 		assert.equal(field.write.route, expected, `${field.id} writes to ${field.write.route}`);
 		// Audio is typed without a picker. The editor also accepts typing, with a file dialog (`browse`).
-		if (field.type === "toggle" || field.type === "button" || field.browse || field.id === "transcriptionModel") continue;
+		if (field.type === "toggle" || field.type === "credential" || field.type === "button" || field.browse || field.id === "transcriptionModel") continue;
 		assert.ok(
 			["model", "thinking", "path", "childIntegration", "tools", "verbosity", "audience", "code", "math", "charts", "refs", "options"].includes(
 				field.pick,
@@ -250,7 +253,7 @@ test("the board's document differs from the defaults' in the route a change goes
 	// The helper model is studio-wide too, so a board's page writes it where it is kept.
 	assert.equal(boardById.helperModel.write.route, "/defaults");
 	assert.deepEqual(boardById.helperModel.write.body, { helperProvider: "@head", helperModel: "@rest" });
-	for (const field of writtenLeaves.filter((one) => !["model", "thinking", "editor", "helperModel", "publishAddress", "publishAllowPlainHttp", "tlsGenerate", "transcriptionModel"].includes(one.id))) {
+	for (const field of writtenLeaves.filter((one) => !["model", "thinking", "editor", "helperModel", "publishAddress", "publishAllowPlainHttp", "tlsGenerate", "transcriptionModel", "openAiKey"].includes(one.id))) {
 		assert.equal(boardById[field.id].write.route, "/config", `${field.id} writes to ${boardById[field.id].write.route}`);
 		assert.deepEqual(boardById[field.id].write.body, field.write.body, `${field.id} changed its body with its route`);
 	}
@@ -343,10 +346,14 @@ test("the defaults-only transcription field starts Off and takes a typed assignm
 	const audio = { transcriptionModel, keyConfigured: true, dictationAvailable: true };
 	const configured = settingsDocument({ scope: "defaults", values: { audio }, ...LINES });
 	const group = configured.groups.find((one) => one.id === "audio");
-	assert.equal(group?.help, "OpenAI only · credential present");
+	assert.match(group?.help ?? "", /API keys/);
+	assert.equal(byId.openAiKey.value, false);
+	const credential = configured.groups.find((one) => one.id === "apiKeys")?.fields?.[0];
+	assert.equal(credential?.type, "credential");
+	assert.equal(credential?.value, true);
 	assert.equal(group?.fields?.[0].value, transcriptionModel);
 	const board = settingsDocument({ scope: "board", values: { audio }, ...LINES });
-	assert.equal(board.groups.some((one) => one.id === "audio"), false);
+	assert.equal(board.groups.some((one) => one.id === "audio" || one.id === "apiKeys"), false);
 });
 
 test("the general group carries the publish choice and the current address", () => {

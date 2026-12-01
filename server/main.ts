@@ -22,7 +22,7 @@ import { boardSettingsValues, settingsDocument } from "./settings-document.ts";
 import { boardMeta, cardsFor } from "./cards.ts";
 import { closedCards } from "./bus.ts";
 import { BUILTIN_TOOLS, CHILD_EXTENSIONS, THINKING_LEVELS, modelCatalog, readScope, resolveScope, saidScopeProblems } from "./models.ts";
-import { onDefaults, onForgetWorkspace, onOpenWorkspace, onPickFile, onPickFolder, onScratchEmpty, onSettingsAudio, onSettingsDefaults, onSettingsGeneral, onSettingsTlsGenerate } from "./routes/crossroads.ts";
+import { onDefaults, onForgetWorkspace, onOpenWorkspace, onPickFile, onPickFolder, onScratchEmpty, onSettingsAudio, onSettingsOpenAiKey, onSettingsDefaults, onSettingsGeneral, onSettingsTlsGenerate } from "./routes/crossroads.ts";
 import { onBrowse, onEdit, onHtml, onHtmlBridge, onNote, onPrograms, onRename, onReveal } from "./routes/board/content.ts";
 import { onFileCopy, onFileDelete, onFileMove, onFileNew, onFileRaw, onFileRead, onFileRename, onFileWrite, onFilesFind, onFilesList, onFilesReplace, onFilesSearch } from "./routes/board/files.ts";
 import { rowWithThought } from "./thought.ts";
@@ -624,6 +624,15 @@ function requestHandler(req, res) {
 			await onSettingsDefaults(res);
 			return;
 		}
+		if (req.method === "POST" && url.pathname === "/settings/api-keys/openai") {
+			if (caller.via !== "cookie" || url.searchParams.has("token") || !credentialWriteOrigin(req)) {
+				req.resume();
+				fail(res, 403, "API key changes require a same-origin browser session on Studio HTTPS or local loopback");
+				return;
+			}
+			await onSettingsOpenAiKey(req, res);
+			return;
+		}
 		if (req.method === "POST" && url.pathname === "/settings/audio") {
 			await onSettingsAudio(req, res);
 			return;
@@ -1125,6 +1134,19 @@ function dictationOrigin(scheme: "http" | "https", authority: string) {
 		return null;
 	}
 }
+
+/** Do not trust proxy forwarding headers to upgrade cleartext into a credential channel. */
+function credentialWriteOrigin(req) {
+	const { host, origin } = req.headers;
+	const scheme = servedTlsOf(req) ? "https" : "http";
+	const expected = typeof host === "string" ? dictationOrigin(scheme, host) : null;
+	if (!expected || origin !== expected) return false;
+	if (scheme === "https") return true;
+	return !req.headers.forwarded && !req.headers["x-forwarded-host"] && !req.headers["x-forwarded-proto"] &&
+		isLoopbackAddress(req.socket?.remoteAddress) &&
+		["localhost", "127.0.0.1", "[::1]"].includes(new URL(expected).hostname);
+}
+
 
 function startDictationStream(req: IncomingMessage, socket: Duplex, head: Buffer, url: URL) {
 	if (req.method !== "GET") return rejectUpgrade(socket, 400, "bad request method");

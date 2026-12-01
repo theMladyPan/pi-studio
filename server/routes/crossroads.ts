@@ -4,7 +4,7 @@
  * pickers.
  */
 import { answer, fail, readBody, readJson } from "../http.ts";
-import { audioSettings, saveTranscriptionModel } from "../dictation.ts";
+import { audioSettings, MAX_KEY_BYTES, saveOpenAiKey, saveTranscriptionModel } from "../dictation.ts";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { CONTROL_CHARS, MAX_EDITOR_CHARS, SCRATCH_SETTLE_MS } from "../limits.ts";
 import { join, resolve } from "node:path";
@@ -271,6 +271,24 @@ export async function onSettingsTlsGenerate(req, res) {
 }
 
 
+
+export async function onSettingsOpenAiKey(req: IncomingMessage, res: ServerResponse) {
+	if (req.headers["content-type"]?.split(";")[0].trim().toLowerCase() !== "application/json") {
+		req.resume();
+		return fail(res, 415, "expected application/json");
+	}
+	const raw = await readBody(req, MAX_KEY_BYTES + 128);
+	if (raw === undefined) return fail(res, 413, "body too large");
+	let body: unknown;
+	try { body = JSON.parse(raw); } catch { return fail(res, 400, "bad json"); }
+	if (!body || typeof body !== "object" || !Object.hasOwn(body, "key") || Object.keys(body).length !== 1) {
+		return fail(res, 400, "expected an OpenAI key or null");
+	}
+	const result = saveOpenAiKey((body as { key: unknown }).key);
+	if (result === "invalid") return fail(res, 400, "invalid OpenAI key format");
+	if (result === "failed") return fail(res, 500, "could not update the private OpenAI key file");
+	answer(res, 200, { configured: audioSettings().keyConfigured });
+}
 
 export async function onSettingsAudio(req: IncomingMessage, res: ServerResponse) {
 	const raw = await readBody(req, 2048);

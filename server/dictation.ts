@@ -1,4 +1,5 @@
-import { closeSync, constants, fstatSync, lstatSync, openSync, readFileSync, readSync, statSync } from "node:fs";
+import { randomUUID } from "node:crypto";
+import { closeSync, constants, fstatSync, lstatSync, mkdirSync, openSync, readFileSync, readSync, renameSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import type { Stats } from "node:fs";
 import type { IncomingMessage } from "node:http";
 import { join } from "node:path";
@@ -10,7 +11,55 @@ import type { BoundedWebSocket } from "./http.ts";
 import { STATE_DIR, STATE_FILE, readJsonFile, writeJsonFile } from "./paths.ts";
 
 const MAX_ASSIGNMENT_CHARS = 256;
-const MAX_KEY_BYTES = 4096;
+export const MAX_KEY_BYTES = 4096;
+const KEY_DIR = join(STATE_DIR, "audio");
+const KEY_PATH = join(KEY_DIR, "openai.key");
+
+function validKey(key: unknown): key is string {
+	return typeof key === "string" && key.length <= MAX_KEY_BYTES &&
+		/^[A-Za-z0-9._~+/-]+=*$/.test(key) && !/\s/.test(key);
+}
+
+function privateStateRoot(uid: number): boolean {
+	const root = statSync(STATE_DIR);
+	return root.isDirectory() && root.uid === uid && (root.mode & 0o022) === 0;
+}
+
+function privateKeyDirectory(uid: number): boolean {
+	const folder = lstatSync(KEY_DIR);
+	return folder.isDirectory() && folder.uid === uid && (folder.mode & 0o077) === 0;
+}
+
+export function saveOpenAiKey(key: unknown): "saved" | "invalid" | "failed" {
+	if (key !== null && !validKey(key)) return "invalid";
+	const uid = process.getuid?.();
+	if (uid === undefined) return "failed";
+	try {
+		if (!privateStateRoot(uid)) return "failed";
+		try {
+			if (key !== null) mkdirSync(KEY_DIR, { mode: 0o700 });
+		} catch (error) {
+			if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
+		}
+		if (!privateKeyDirectory(uid)) return "failed";
+		if (key === null) {
+			unlinkSync(KEY_PATH);
+		} else {
+			const tmp = join(KEY_DIR, `.openai.key.${randomUUID()}`);
+			const fd = openSync(tmp, "wx", 0o600);
+			try {
+				try { writeFileSync(fd, key); } finally { closeSync(fd); }
+				renameSync(tmp, KEY_PATH);
+			} catch (error) {
+				unlinkSync(tmp);
+				throw error;
+			}
+		}
+		return "saved";
+	} catch (error) {
+		return key === null && (error as NodeJS.ErrnoException).code === "ENOENT" ? "saved" : "failed";
+	}
+}
 
 function recordOf(value: unknown): Record<string, unknown> | undefined {
 	return value && typeof value === "object" && !Array.isArray(value) ? value as Record<string, unknown> : undefined;
@@ -46,20 +95,15 @@ export function saveTranscriptionModel(value: unknown): "saved" | "invalid" | "f
 function openAiKey(): string | undefined {
 	const uid = process.getuid?.();
 	if (uid === undefined) return;
-	const dir = join(STATE_DIR, "audio");
-	const path = join(dir, "openai.key");
 	const safeFile = (file: Stats) => file.isFile() && file.uid === uid && file.nlink === 1 &&
 		(file.mode & 0o7777) === 0o600 && file.size > 0 && file.size <= MAX_KEY_BYTES;
 	let fd: number | undefined;
 	try {
 		// Check that another user cannot replace the private directory's entry under the state root.
-		const root = statSync(STATE_DIR);
-		const folder = lstatSync(dir);
-		if (!root.isDirectory() || root.uid !== uid || (root.mode & 0o022) !== 0 ||
-			!folder.isDirectory() || folder.uid !== uid || (folder.mode & 0o077) !== 0) return;
-		const entry = lstatSync(path);
+		if (!privateStateRoot(uid) || !privateKeyDirectory(uid)) return;
+		const entry = lstatSync(KEY_PATH);
 		if (!safeFile(entry)) return;
-		fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+		fd = openSync(KEY_PATH, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
 		const opened = fstatSync(fd);
 		if (!safeFile(opened) || opened.dev !== entry.dev || opened.ino !== entry.ino) return;
 		const buffer = Buffer.alloc(MAX_KEY_BYTES + 1);
@@ -71,7 +115,7 @@ function openAiKey(): string | undefined {
 		}
 		if (size > MAX_KEY_BYTES) return;
 		const key = buffer.toString("utf8", 0, size).replace(/\r?\n$/, "");
-		if (/^[A-Za-z0-9._~+/-]+=*$/.test(key) && !/\s/.test(key)) return key;
+		if (validKey(key)) return key;
 	} catch {
 		// Missing and unsafe credentials both leave the feature unavailable; never log their contents.
 	} finally {
