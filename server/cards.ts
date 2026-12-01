@@ -13,6 +13,7 @@ import { INSTANCE } from "./paths.ts";
 import { stopShells } from "./command-shell.ts";
 import { stopTerminal } from "./terminal.ts";
 import { activeConfig } from "./workspaces.ts";
+import { dictationAvailable } from "./dictation.ts";
 import { scheduleSave } from "./store.ts";
 import { randomUUID } from "node:crypto";
 import { finished } from "./waiters.ts";
@@ -222,6 +223,7 @@ export function boardMeta(board) {
 		instance: INSTANCE,
 		// The board's configuration: what the next thread starts with, and which features are on.
 		config: activeConfig(board),
+		dictationAvailable: dictationAvailable(),
 		// The board's own totals, summed from every thread: what this workspace has spent, which is the
 		// number the header shows while a section shows one thread's share.
 		...(() => {

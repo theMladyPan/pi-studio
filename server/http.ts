@@ -5,6 +5,7 @@
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
+import type { Duplex } from "node:stream";
 import { PUBLIC_DIR } from "./paths.ts";
 import { MAX_BODY_BYTES } from "./limits.ts";
 
@@ -91,6 +92,113 @@ function encodeWebSocketFrame(opcode, payload = Buffer.alloc(0)) {
 	return Buffer.concat([header, body]);
 }
 
+export type BoundedWebSocket = {
+	write(payload: string, useErrorReserve?: boolean): boolean;
+	close(): void;
+	readonly destroyed: boolean;
+};
+
+type BoundedText = {
+	maxMessageBytes: number;
+	maxQueuedBytes: number;
+	onOpen(client: BoundedWebSocket): void;
+	onText(text: string): void;
+	onError(reason: "protocol" | "backpressure"): void;
+	onClose(): void;
+};
+
+function validClosePayload(payload: Buffer): boolean {
+	if (payload.length < 2) return payload.length === 0;
+	const code = payload.readUInt16BE(0);
+	const known = code >= 1000 && code <= 1014 && code !== 1004 && code !== 1005 && code !== 1006;
+	const appCode = code >= 3000 && code <= 4999;
+	if (!known && !appCode) return false;
+	try {
+		new TextDecoder("utf-8", { fatal: true }).decode(payload.subarray(2));
+		return true;
+	} catch {
+		return false;
+	}
+}
+
+/** Strict, bounded text frames for callers carrying untrusted application data. */
+function boundedTextReader(socket: Duplex, opts: BoundedText, client: BoundedWebSocket, close: (payload: Buffer) => void) {
+	const header = Buffer.alloc(14);
+	const message = Buffer.alloc(opts.maxMessageBytes);
+	const control = Buffer.alloc(125);
+	const decoder = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
+	let headerBytes = 0;
+	let headerSize = 2;
+	let payloadLength = 0;
+	let frameBytes = 0;
+	let messageBytes = 0;
+	let fragmented = false;
+
+	return (chunk: Buffer) => {
+		let at = 0;
+		while (at < chunk.length && !client.destroyed) {
+			if (headerBytes < headerSize) {
+				const size = Math.min(headerSize - headerBytes, chunk.length - at);
+				chunk.copy(header, headerBytes, at, at + size);
+				headerBytes += size;
+				at += size;
+				if (headerBytes < headerSize) return;
+				const opcode = header[0] & 15;
+				const fin = (header[0] & 128) !== 0;
+				const marker = header[1] & 127;
+				if (headerSize === 2) {
+					if ((header[0] & 0x70) || !(header[1] & 128) ||
+						(opcode >= 8 ? opcode > 10 || !fin || marker > 125 : opcode !== (fragmented ? 0 : 1))) {
+						return opts.onError("protocol");
+					}
+					headerSize += 4 + (marker === 126 ? 2 : marker === 127 ? 8 : 0);
+					continue;
+				}
+				const length = marker === 127 ? header.readBigUInt64BE(2) : BigInt(marker === 126 ? header.readUInt16BE(2) : marker);
+				if ((marker === 126 && length < 126n) || (marker === 127 && length < 65_536n) ||
+					(opcode < 8 && length > BigInt(message.length - messageBytes))) return opts.onError("protocol");
+				payloadLength = Number(length);
+			}
+			const opcode = header[0] & 15;
+			const fin = (header[0] & 128) !== 0;
+			const payload = opcode >= 8 ? control : message;
+			const base = opcode >= 8 ? 0 : messageBytes;
+			const take = Math.min(payloadLength - frameBytes, chunk.length - at);
+			for (let i = 0; i < take; i++) {
+				const pos = frameBytes + i;
+				payload[base + pos] = chunk[at + i] ^ header[headerSize - 4 + (pos % 4)];
+			}
+			frameBytes += take;
+			at += take;
+			if (frameBytes < payloadLength) return;
+			headerBytes = 0;
+			headerSize = 2;
+			frameBytes = 0;
+			if (opcode === 8) {
+				const body = control.subarray(0, payloadLength);
+				if (!validClosePayload(body)) return opts.onError("protocol");
+				return close(body);
+			}
+			if (opcode === 9) {
+				if (socket.writableLength + payloadLength + 2 > opts.maxQueuedBytes - 256) return opts.onError("backpressure");
+				socket.write(encodeWebSocketFrame(0xa, control.subarray(0, payloadLength)));
+			}
+			if (opcode >= 8) continue;
+			messageBytes += payloadLength;
+			fragmented = !fin;
+			if (fragmented) continue;
+			let text: string;
+			try {
+				text = decoder.decode(message.subarray(0, messageBytes));
+			} catch {
+				return opts.onError("protocol");
+			}
+			messageBytes = 0;
+			opts.onText(text);
+		}
+	};
+}
+
 /**
  * Upgrade one authenticated request to a WebSocket. The returned object keeps the small write shape
  * the board's broadcast helper already knows, so a board tab and a welcome tab differ only in which
@@ -98,9 +206,11 @@ function encodeWebSocketFrame(opcode, payload = Buffer.alloc(0)) {
  *
  * `onMessage`, when given, is what the browser's own frames are handed to: the terminal socket
  * needs the keys the human types. Without it a client frame ends the socket, because the live
- * streams are one-way and a stray frame is a mistake to close over.
+ * streams are one-way and a stray frame is a mistake to close over. The bounded text mode receives
+ * decoded messages and installs its lifecycle callbacks before consuming any bytes in `head`.
  */
-export function upgradeWebSocket(req, socket, head, onMessage) {
+export function upgradeWebSocket(req, socket, head, onMessage?: ((data: Buffer) => void) | BoundedText) {
+	const bounded = typeof onMessage === "object" ? onMessage : null;
 	const key = req.headers["sec-websocket-key"];
 	const upgrade = String(req.headers.upgrade || "").toLowerCase();
 	const connection = String(req.headers.connection || "")
@@ -124,18 +234,27 @@ export function upgradeWebSocket(req, socket, head, onMessage) {
 	const client = {
 		webSocket: true,
 		readyState: 1,
-		onClose: null,
-		write(payload) {
-			if (!closed && !socket.destroyed) socket.write(encodeWebSocketFrame(0x1, payload));
+		onClose: bounded?.onClose ?? null,
+		write(payload, useErrorReserve = false) {
+			if (closed || socket.destroyed) return bounded ? false : undefined;
+			// Leave room for a small application error and closing frame even under backpressure.
+			if (bounded && socket.writableLength + Buffer.byteLength(payload) + 10 > bounded.maxQueuedBytes - (useErrorReserve ? 128 : 256)) return false;
+			socket.write(encodeWebSocketFrame(0x1, payload));
+			return bounded ? true : undefined;
 		},
 		ping() {
 			if (!closed && !socket.destroyed) socket.write(encodeWebSocketFrame(0x9));
 		},
-		close() {
+		close(payload?: Buffer) {
 			if (closed) return;
 			try {
-				socket.write(encodeWebSocketFrame(0x8));
+				socket.write(encodeWebSocketFrame(0x8, payload));
 			} catch {}
+			if (bounded) {
+				// Give a stalled peer a short chance to read the terminal event, not an open-ended FIN.
+				const deadline = setTimeout(() => socket.destroy(), 1000).unref();
+				socket.once("close", () => clearTimeout(deadline));
+			}
 			socket.end();
 			markClosed();
 		},
@@ -196,24 +315,9 @@ export function upgradeWebSocket(req, socket, head, onMessage) {
 			}
 			inbound = Buffer.from(inbound.subarray(offset + maskLength + payloadLength));
 			if (opcode === 0x8) {
-				if (payload.length === 1) {
+				if (!validClosePayload(payload)) {
 					socket.destroy();
 					return;
-				}
-				if (payload.length >= 2) {
-					const code = payload.readUInt16BE(0);
-					const known = code >= 1000 && code <= 1014 && code !== 1004 && code !== 1005 && code !== 1006;
-					const appCode = code >= 3000 && code <= 4999;
-					if (!known && !appCode) {
-						socket.destroy();
-						return;
-					}
-					try {
-						new TextDecoder("utf-8", { fatal: true }).decode(payload.subarray(2));
-					} catch {
-						socket.destroy();
-						return;
-					}
 				}
 				client.close();
 				return;
@@ -238,15 +342,17 @@ export function upgradeWebSocket(req, socket, head, onMessage) {
 		}
 	};
 
+	const receive = bounded ? boundedTextReader(socket, bounded, client, client.close) : handleData;
 	socket.once("close", markClosed);
 	socket.once("error", markClosed);
-	socket.on("data", handleData);
+	socket.on("data", receive);
 	if (typeof socket.setNoDelay === "function") socket.setNoDelay(true);
 	const accept = createHash("sha1").update(`${key}${WEBSOCKET_GUID}`).digest("base64");
 	socket.write(
 		`HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: ${accept}\r\n\r\n`,
 	);
-	if (head?.length) handleData(head);
+	bounded?.onOpen(client);
+	if (head?.length) receive(head);
 	return client;
 }
 

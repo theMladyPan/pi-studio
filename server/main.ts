@@ -6,11 +6,15 @@
  * binding a socket. The one place that starts it is server.ts.
  */
 import { createServer } from "node:http";
+import type { IncomingMessage } from "node:http";
 import { createServer as createHttpsServer } from "node:https";
+import type { Duplex } from "node:stream";
 import { spawn } from "node:child_process";
 import { INSTANCE, STATE_DIR, STATE_FILE, buildHash, readJsonFile, writeJsonFile } from "./paths.ts";
 import { createSession, endSession, hasSession, passwordIsSet, reloadLoginState, sessionCookie, token, unlockLockSecondsLeft, verifyMasterPassword } from "./login.ts";
 import { MAX_PASSWORD_CHARS, UNLOCK_BODY_BYTES } from "./limits.ts";
+import { createDictationRelay } from "./dictation.ts";
+import type { DictationConnector } from "./dictation.ts";
 import { answer, fail, readBody, rejectUpgrade, send, serveStatic, upgradeWebSocket } from "./http.ts";
 import { activeConfig, activeHomeDefaults, describeWorkspace, ensureScratch, reloadWorkspaces, welcomeClients, workspaceById, workspaceList, workspaces } from "./workspaces.ts";
 import { boardFor, boardFrom, boards, flushBoard } from "./store.ts";
@@ -18,7 +22,7 @@ import { boardSettingsValues, settingsDocument } from "./settings-document.ts";
 import { boardMeta, cardsFor } from "./cards.ts";
 import { closedCards } from "./bus.ts";
 import { BUILTIN_TOOLS, CHILD_EXTENSIONS, THINKING_LEVELS, modelCatalog, readScope, resolveScope, saidScopeProblems } from "./models.ts";
-import { onDefaults, onForgetWorkspace, onOpenWorkspace, onPickFile, onPickFolder, onScratchEmpty, onSettingsDefaults, onSettingsGeneral, onSettingsTlsGenerate } from "./routes/crossroads.ts";
+import { onDefaults, onForgetWorkspace, onOpenWorkspace, onPickFile, onPickFolder, onScratchEmpty, onSettingsAudio, onSettingsDefaults, onSettingsGeneral, onSettingsTlsGenerate } from "./routes/crossroads.ts";
 import { onBrowse, onEdit, onHtml, onHtmlBridge, onNote, onPrograms, onRename, onReveal } from "./routes/board/content.ts";
 import { onFileCopy, onFileDelete, onFileMove, onFileNew, onFileRaw, onFileRead, onFileRename, onFileWrite, onFilesFind, onFilesList, onFilesReplace, onFilesSearch } from "./routes/board/files.ts";
 import { rowWithThought } from "./thought.ts";
@@ -620,6 +624,10 @@ function requestHandler(req, res) {
 			await onSettingsDefaults(res);
 			return;
 		}
+		if (req.method === "POST" && url.pathname === "/settings/audio") {
+			await onSettingsAudio(req, res);
+			return;
+		}
 		if (req.method === "POST" && url.pathname === "/settings/general") {
 			await onSettingsGeneral(req, res);
 			return;
@@ -1106,6 +1114,26 @@ function requestHandler(req, res) {
 }
 
 export const server = createServer(requestHandler);
+let dictation = createDictationRelay();
+
+function startDictationStream(req: IncomingMessage, socket: Duplex, head: Buffer, url: URL) {
+	if (req.method !== "GET") return rejectUpgrade(socket, 400, "bad request method");
+	if (stopping || !hasSession(req.headers.cookie) || url.searchParams.has("token")) {
+		return rejectUpgrade(socket, 403, "forbidden");
+	}
+	// Use the browser's explicit Origin for this paid stream. Also check the scheme, including TLS
+	// terminated by a reverse proxy, rather than accepting a matching host over another scheme.
+	const { origin, host, "x-forwarded-host": forwardedHost, "x-forwarded-proto": forwardedProto } = req.headers;
+	const carried = String(forwardedProto ?? "").split(",")[0].trim().toLowerCase();
+	const scheme = servedTlsOf(req) || carried === "https" ? "https" : "http";
+	if (!new RegExp(`^${scheme}://[^/?#@]+$`).test(origin ?? "") || !sameOriginRequest({ origin, host, "x-forwarded-host": forwardedHost })) {
+		return rejectUpgrade(socket, 403, "cross-site request");
+	}
+	const workspace = url.searchParams.get("workspace") ?? "";
+	if (url.searchParams.size !== 1 || !url.searchParams.has("workspace")) return rejectUpgrade(socket, 400, "expected one workspace");
+	if (!workspaceById(workspace)) return rejectUpgrade(socket, 409, "no such workspace");
+	dictation.attach(req, socket, head);
+}
 
 function onUpgrade(req, socket, head) {
 	// Upgrades never reach the request handler, so the plain-http refusal is answered here: a
@@ -1114,13 +1142,14 @@ function onUpgrade(req, socket, head) {
 		socket.destroy();
 		return;
 	}
-	let pathname = "";
+	let url;
 	try {
-		pathname = requestUrl(req.url).pathname;
+		url = requestUrl(req.url);
 	} catch {
 		// The live stream answers a bad target itself.
 	}
-	if (pathname === "/terminal") startTerminalStream(req, socket, head);
+	if (url?.pathname === "/terminal") startTerminalStream(req, socket, head);
+	else if (url?.pathname === "/dictation") startDictationStream(req, socket, head, url);
 	else startLiveStream(req, socket, head);
 }
 
@@ -1151,6 +1180,7 @@ export function shutdown() {
 	stopping = true;
 	// What the debounce still holds is the last thing the human did, so it goes to disk first.
 	for (const board of boards.values()) flushBoard(board);
+	dictation.stop();
 	stopAllTerminals();
 	for (const board of boards.values()) for (const child of board.children.values()) child.kill("SIGKILL");
 	// A plugin is a process this daemon started, so it is asked to stop before the daemon goes and the
@@ -1351,7 +1381,8 @@ export function onListening() {
  *
  * The entry calls this and nothing else, so importing this file never binds a socket.
  */
-export function start() {
+export function start({ connectDictation }: { connectDictation?: DictationConnector } = {}) {
+	if (connectDictation) dictation = createDictationRelay(connectDictation);
 	// Everything this daemon prints from here on is also a line in the log the drawer reads, and it
 	// still goes to the terminal or the journal it always went to. Tapped at boot and not at import,
 	// so a test that imports the daemon's modules captures nothing.
@@ -1395,6 +1426,7 @@ export function start() {
 	const stop = () => {
 		if (stopping) return;
 		stopping = true;
+		dictation.stop();
 		stopAllTerminals();
 		void stopPluginsOnExit().finally(() => process.exit(0));
 	};

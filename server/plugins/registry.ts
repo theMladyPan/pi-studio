@@ -70,7 +70,7 @@ export type PluginVisual = {
 
 /**
  * The plain letters the board's own keys already answer to, from `SHORTCUTS` in `public/client/board.js`
- * (`f` files, `a` activity, `c` cards, `d` source control, `m` map, `n` next new, `o` order, `t` new
+ * (`f` files, `a` activity, `c` cards, `d` source control, `m` dictation, `n` next new, `o` order, `t` new
  * thread, `r` reply, `p` pin, `q` close, `g` git graph, `x` terminal, `k` kontainer, `l` logs, `0` real size,
  * `1`–`4` on a question). A plugin shortcut is one lowercase letter A plugin takes, and never one of these: a key
  * that belongs to the board is never also a plugin's, whichever side asks first. Keep this list beside
