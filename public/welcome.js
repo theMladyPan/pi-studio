@@ -240,6 +240,8 @@ import { groupPath, settingsWriteBody } from "./client/settings-tree.js";
   }
   /** The daemon's own words for the last refusal, shown on the path line until the next keystroke. */
   let pathError = "";
+  /** One open at a time: the button and Enter are two doors to the same call, and a second press must not post twice. */
+  let openingPath = false;
   /** Set when the workspace list could not be read: the empty shelf says so rather than lying. */
   let listError = "";
   let view = "shelf";
@@ -616,6 +618,9 @@ import { groupPath, settingsWriteBody } from "./client/settings-tree.js";
 
   /** Open a folder as a workspace, through the daemon, and then its board. Refusals stay on the line. */
   async function openPath(folder) {
+    if (openingPath) return;
+    openingPath = true;
+    nodes.modeBadge.disabled = true;
     pathError = "";
     applyFilter();
     try {
@@ -634,6 +639,9 @@ import { groupPath, settingsWriteBody } from "./client/settings-tree.js";
     } catch (error) {
       pathError = `could not open ${folder}: ${error.message || error}`;
       applyFilter();
+    } finally {
+      openingPath = false;
+      nodes.modeBadge.disabled = false;
     }
   }
 
@@ -2030,6 +2038,11 @@ import { groupPath, settingsWriteBody } from "./client/settings-tree.js";
   nodes.door.addEventListener("click", () => showView("settings"));
   nodes.back.addEventListener("click", () => showView("shelf"));
   nodes.browse.addEventListener("click", () => browse());
+  // The badge is a button, not a hint: a mouse opens the same path the Enter hotkey does.
+  nodes.modeBadge.addEventListener("click", () => {
+    const text = nodes.omni.value.trim();
+    if (looksLikePath(text)) void openPath(text);
+  });
   nodes.folderPickerFilter.addEventListener("input", () => {
     void loadFolderListing(pickerPath, { clearFilter: false });
   });
@@ -2157,8 +2170,8 @@ import { groupPath, settingsWriteBody } from "./client/settings-tree.js";
 
     if (event.key === "Enter") {
       const active = document.activeElement;
-      // Buttons own their own Enter: browse… must not also open a board.
-      if (active === nodes.browse || active === nodes.sort) return;
+      // Buttons own their own Enter: browse… and open path must not also open a board.
+      if (active === nodes.browse || active === nodes.sort || active === nodes.modeBadge) return;
       if (active === nodes.omni || active === document.body || active?.classList.contains("ws-row")) {
         event.preventDefault();
         actOnEnter();

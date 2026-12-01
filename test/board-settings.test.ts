@@ -340,3 +340,12 @@ test("the shelf offers sorting by name and by last access, kept in the browser",
 	assert.ok(welcomeJs.includes("lastActivity?.at ?? workspace.openedAt"), "last access reads the row's own age");
 	assert.ok(welcomeJs.includes("localStorage.setItem(SORT_KEY"), "the chosen order is kept between visits");
 });
+
+test("open path is a button that opens the typed folder, with Enter kept as its hotkey", () => {
+	const welcome = readFileSync(new URL("../public/welcome.html", import.meta.url), "utf8");
+	assert.ok(welcome.includes('<button type="button" id="omniModeBadge" class="omni-mode"'), "open path is a button");
+	assert.ok(!welcome.includes('<span id="omniModeBadge"'), "open path is no longer a hint");
+	const welcomeJs = readFileSync(new URL("../public/welcome.js", import.meta.url), "utf8");
+	assert.ok(welcomeJs.includes("modeBadge.addEventListener"), "a click opens the typed path");
+	assert.ok(welcomeJs.includes("active === nodes.modeBadge"), "Enter on the button does not also fire the shelf Enter");
+});
