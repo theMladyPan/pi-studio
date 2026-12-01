@@ -5,24 +5,27 @@
 <meta name="viewport" content="width=device-width, initial-scale=1" />
 <title>pi-studio — unlock</title>
 <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+<link rel="stylesheet" href="/client/styles/tokens.css" />
+<link rel="stylesheet" href="/client/styles/primitives.css" />
 <style>
-  :root { color-scheme: light dark; }
-  body { margin: 0; min-height: 100vh; display: grid; place-items: center; font: 16px/1.5 system-ui, -apple-system, "Segoe UI", sans-serif; background: #111418; color: #e8eaed; }
-  main { width: min(92vw, 340px); padding: 28px 24px; border: 1px solid #2b3038; border-radius: 10px; background: #171b21; }
-  h1 { font-size: 20px; margin: 0 0 16px; }
-  label { display: block; font-size: 14px; margin-bottom: 10px; }
-  input { width: 100%; box-sizing: border-box; padding: 10px; font-size: 16px; color: inherit; background: #0d1013; border: 1px solid #3a4048; border-radius: 6px; }
-  button { width: 100%; margin-top: 14px; padding: 10px; font-size: 16px; border: 0; border-radius: 6px; background: #2f6f4f; color: #fff; cursor: pointer; }
-  .hint { min-height: 1.5em; margin-top: 12px; font-size: 14px; color: #ffb86b; }
+  :root { color-scheme: dark; }
+  body { margin: 0; min-height: 100vh; display: grid; place-items: center; font: var(--studio-type-title)/var(--studio-leading-ui) var(--studio-font-ui); background: var(--studio-color-page); color: var(--studio-color-text); }
+  main { width: min(92vw, 340px); padding: 28px var(--studio-space-xl); }
+  h1 { font-size: 20px; margin: 0 0 var(--studio-space-l); }
+  label { display: block; font-size: var(--studio-type-ui); margin-bottom: 10px; }
+  input { width: 100%; box-sizing: border-box; padding: 10px; font-size: 16px; }
+  input.studio-control:not(:hover) { background: var(--studio-color-inset); }
+  button { width: 100%; margin-top: 14px; padding: 10px; font: inherit; border: 0; border-radius: var(--studio-radius-control); background: var(--studio-color-accent); color: var(--studio-color-on-solid); cursor: pointer; }
+  .hint { min-height: 1.5em; margin-top: var(--studio-space-m); font-size: var(--studio-type-ui); color: var(--studio-color-danger-text); }
 </style>
 </head>
 <body>
-<main>
+<main class="studio-panel">
   <h1>pi-studio</h1>
   <form id="unlockForm">
     <label for="password">Master password</label>
-    <input id="password" name="password" type="password" autocomplete="current-password" required />
-    <button type="submit">Unlock</button>
+    <input class="studio-control" id="password" name="password" type="password" autocomplete="current-password" required />
+    <button class="studio-focus" type="submit">Unlock</button>
     <p class="hint" id="hint" role="status"></p>
   </form>
 </main>

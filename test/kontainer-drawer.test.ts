@@ -13,6 +13,7 @@ import { test } from "node:test";
  */
 
 const page = readFileSync(new URL("../public/index.html", import.meta.url), "utf8");
+const boardCss = readFileSync(new URL("../public/client/styles/board.css", import.meta.url), "utf8");
 const board = readFileSync(new URL("../public/client/board.js", import.meta.url), "utf8");
 const terminalSource = readFileSync(new URL("../public/client/terminal-drawer.js", import.meta.url), "utf8");
 const kontainerSource = readFileSync(new URL("../public/client/kontainer-drawer.js", import.meta.url), "utf8");
@@ -20,14 +21,42 @@ const kontainerCss = readFileSync(new URL("../public/client/kontainer-drawer.css
 const drawerCommonSource = readFileSync(new URL("../public/client/drawer-common.js", import.meta.url), "utf8");
 
 test("the page carries the drawer, its scrim, its stylesheet and the door in the toolbox", () => {
+	assert.match(page, /<link rel="stylesheet" href="\/client\/styles\/tokens\.css" \/>/, "the board links the shared roles first");
+	assert.match(page, /<link rel="stylesheet" href="\/client\/styles\/board\.css" \/>/, "the board's own sheet follows the shared roles");
 	assert.match(page, /<link rel="stylesheet" href="\/client\/kontainer-drawer\.css" \/>/, "the board links the drawer's own stylesheet");
+	// The order is the cascade: tokens, then board, then kontainer, then xterm at the foot of the page.
+	const tokensAt = page.indexOf("/client/styles/tokens.css");
+	const boardAt = page.indexOf("/client/styles/board.css");
+	const kontainerAt = page.indexOf("/client/kontainer-drawer.css");
+	const xtermAt = page.indexOf("/client/vendor/xterm.css");
+	assert.ok(tokensAt >= 0 && boardAt > tokensAt && kontainerAt > boardAt && xtermAt > kontainerAt, "tokens, board, kontainer and xterm link in that order");
 	assert.match(page, /<div id="kontainerScrim" hidden><\/div>/, "the scrim under the drawer");
 	assert.match(page, /<section id="kontainerDrawer" class="drawer-shell drawer-slide" aria-label="kontainer" inert>/, "the drawer itself, shut and inert until it rolls down");
 	// The door stands with the other three in the toolbox, so the menu opens and closes it like them.
 	assert.match(page, /id="toolboxMenu"[\s\S]*?id="kontainerBtn"[^>]*aria-controls="kontainerDrawer"[^>]*><span>kontainer<\/span><span class="hm-key">k<\/span>/, "the toolbox names the drawer and the key it answers");
 	// The roll is the shared furniture, so the open state is one body class in each of its two places.
-	assert.match(page, /body\.kontainer-open #kontainerDrawer,/, "the open selector list knows the drawer");
-	assert.match(page, /#gitDrawer, #gitScrim, #kontainerDrawer, #kontainerScrim,/, "and the reduced-motion list kills its roll too");
+	// Those rules live in the board sheet the page links, not in the page any more.
+	assert.match(boardCss, /body\.kontainer-open #kontainerDrawer,/, "the open selector list knows the drawer");
+	assert.match(boardCss, /#gitDrawer, #gitScrim, #kontainerDrawer, #kontainerScrim,/, "and the reduced-motion list kills its roll too");
+});
+
+test("board and Kontainer share palette and font roles while the terminal preserves its metrics", () => {
+	// Matching palette values alias onto the shared roles with the legacy literal as fallback.
+	assert.match(boardCss, /--bg: var\(--studio-color-page, #0d1117\);/, "board page aliases to the shared page role");
+	assert.match(boardCss, /--card: var\(--studio-color-panel, #161b22\);/, "board panel aliases to the shared panel role");
+	assert.match(boardCss, /--accent: var\(--studio-color-accent, #58a6ff\);/, "board accent aliases to the shared accent role");
+	assert.match(kontainerCss, /--k-bg: var\(--studio-color-page, #0d1117\);/, "kontainer page aliases to the shared page role");
+	assert.match(kontainerCss, /--k-bg-deep: var\(--studio-color-inset, #090d13\);/, "kontainer deep aliases to the shared inset role");
+	assert.match(kontainerCss, /--k-accent: var\(--studio-color-accent, #58a6ff\);/, "kontainer accent aliases to the shared accent role");
+	assert.match(boardCss, /--muted: var\(--studio-color-text-muted\);/, "board muted follows the shared role");
+	assert.match(kontainerCss, /--k-muted: var\(--studio-color-text-muted\);/, "detached Kontainer menus follow the same role");
+	assert.match(boardCss, /--mono: var\(--studio-font-mono\);/, "board mono uses the shared stack");
+	assert.match(kontainerCss, /--k-mono: var\(--studio-font-mono\);/, "Kontainer mono uses the same stack");
+	// The terminal shell keeps its own legacy face, read off the host it lives in.
+	assert.match(boardCss, /#termHost \{ --studio-font-mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; \}/, "the terminal host pins the shared mono role to its legacy stack");
+	// The icon faces are shared from tokens.css, so the board sheet carries no duplicate declarations.
+	assert.doesNotMatch(boardCss, /@font-face/, "the board sheet shares its icon faces from tokens.css");
+	assert.match(boardCss, /\.codicon \{ font-family: codicon;/, "the board sheet keeps the icon classes and glyphs");
 });
 
 test("the board imports the drawer, opens it with k and hands commands to the terminal", () => {
@@ -186,7 +215,7 @@ test("a right press on a card opens the node menu its kind answers to", () => {
 	assert.match(kontainerCss, /#kCtxMenu \.k-ctx-item:disabled \{ color:var\(--k-muted\)/, "an item that cannot act reads muted");
 	assert.match(kontainerCss, /#kCtxMenu \.k-ctx-item\.k-danger-item \{ color:var\(--k-red\); \}/, "and the one that removes reads red in the drawer's own palette");
 	// The tokens live on the drawer, so the menu carries them too and keeps its dark styling outside it.
-	assert.match(kontainerCss, /#kontainerDrawer, #kCtxMenu, \.k-ctx-sub \{\n\s*--k-bg: #0d1117;[^\n]*--k-card: #161b22;/, "the palette is declared on the drawer, the menu and its second level alike");
+	assert.match(kontainerCss, /#kontainerDrawer, #kCtxMenu, \.k-ctx-sub \{[\s\S]*?--k-bg: var\(--studio-color-page, #0d1117\);[\s\S]*?--k-card: var\(--studio-color-panel, #161b22\);/, "the palette is declared on the drawer, the menu and its second level alike");
 	assert.match(kontainerCss, /#kCtxMenu, #kCtxMenu \*, #kCtxMenu \*::before, #kCtxMenu \*::after \{ box-sizing: border-box; \}/, "and the menu keeps the drawer's box model");
 	// One listener on the shared card decorator serves all three builders; no builder adds its own.
 	assert.match(kontainerSource, /function focusClasses\(card, id, related\) \{[\s\S]*?card\.addEventListener\("contextmenu"/, "the shared card decorator listens for the right press");

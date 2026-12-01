@@ -1,21 +1,21 @@
 /* The shelf and the settings page it opens. Same palette as the board so the two read as one
    application. */
 :root {
-  --bg: #0b0d10;
-  --panel: #12151a;
-  --panel-2: #161b22;
-  --raised: #1a1f27;
-  --border: #1f242c;
-  --border-2: #2a303a;
-  --text: #e6edf3;
+  --bg: var(--studio-color-page);
+  --panel: var(--studio-color-panel);
+  --panel-2: var(--studio-color-surface-hover);
+  --raised: var(--studio-color-raised);
+  --border: var(--studio-color-divider);
+  --border-2: var(--studio-color-divider-emphasis);
+  --text: var(--studio-color-text);
   --dim: #c9d1d9;
-  --muted: #8b949e;
-  --accent: #3b82f6;
-  --ok: #3fb950;
-  --warn: #e3b341;
-  --bad: #f85149;
-  --mono: ui-monospace, SFMono-Regular, Menlo, "DejaVu Sans Mono", monospace;
-  --sans: system-ui, -apple-system, "Segoe UI", sans-serif;
+  --muted: var(--studio-color-text-muted);
+  --accent: var(--studio-color-accent);
+  --ok: var(--studio-color-success);
+  --warn: var(--studio-color-warning);
+  --bad: var(--studio-color-danger-strong);
+  --mono: var(--studio-font-mono);
+  --sans: var(--studio-font-ui);
 }
 
 * {
@@ -60,7 +60,7 @@ html, body {
 body {
   background: var(--bg);
   color: var(--text);
-  font: 13px/1.5 var(--sans);
+  font: var(--studio-type-dense)/var(--studio-leading-ui) var(--sans);
   -webkit-font-smoothing: antialiased;
   display: flex;
   flex-direction: column;
@@ -682,11 +682,11 @@ body[data-view="settings"] #settingsView {
 .cfg-select {
   width: 100%;
   min-width: 0;
-  background: var(--bg);
-  border: 1px solid var(--border-2);
-  border-radius: 5px;
+  background: var(--studio-color-inset);
+  border: var(--studio-border-width) solid var(--studio-color-control-border);
+  border-radius: var(--studio-radius-control);
   padding: 5px 8px;
-  font: 11.5px/1.2 var(--mono);
+  font: var(--studio-type-label)/1.2 var(--mono);
   color: var(--text);
 }
 
@@ -875,9 +875,8 @@ body[data-view="settings"] #settingsView {
 
 .cfg-input:focus-visible,
 .cfg-select:focus-visible {
-  outline: 2px solid var(--accent);
-  outline-offset: 0;
-  border-color: var(--accent);
+  outline: var(--studio-focus-width) solid var(--accent);
+  outline-offset: var(--studio-focus-offset);
 }
 
 .cfg-input:disabled,
