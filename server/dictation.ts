@@ -3,6 +3,8 @@ import type { Stats } from "node:fs";
 import type { IncomingMessage } from "node:http";
 import { join } from "node:path";
 import type { Duplex } from "node:stream";
+import { connectDictationUpstream, MAX_PROVIDER_MESSAGE_BYTES, MAX_UPSTREAM_QUEUE_BYTES } from "./dictation-upstream.ts";
+import type { DictationConnector, DictationUpstream } from "./dictation-upstream.ts";
 import { upgradeWebSocket } from "./http.ts";
 import type { BoundedWebSocket } from "./http.ts";
 import { STATE_DIR, STATE_FILE, readJsonFile, writeJsonFile } from "./paths.ts";
@@ -96,7 +98,6 @@ const MAX_PCM_BYTES = SAMPLE_RATE * 2 * AUDIO_SECONDS;
 const MIN_PCM_BYTES = SAMPLE_RATE * 2 / 10;
 const MAX_MESSAGE_BYTES = 8 * 1024;
 const MAX_QUEUED_BYTES = 128 * 1024;
-const MAX_PROVIDER_MESSAGE_BYTES = 128 * 1024;
 const MAX_TRANSCRIPT_BYTES = 16 * 1024;
 const MAX_EARLY_RESULTS = 8;
 const MAX_ACTIVE = 4;
@@ -111,10 +112,7 @@ type ErrorCode = "not-configured" | "missing-key" | "network" | "invalid-audio" 
 type TerminalEvent = { type: "final"; text: string } | { type: "error"; code: ErrorCode };
 type Phase = "starting" | "recording" | "finalizing" | "closed";
 
-/** A test connector can return an EventTarget with native ready states, message and close events. */
-export type DictationUpstream = Pick<WebSocket, "readyState" | "bufferedAmount" | "send" | "close" | "addEventListener" | "removeEventListener">;
-export type DictationConnector = (url: string, options: { headers: { Authorization: string } }) => DictationUpstream;
-const connectOpenAi: DictationConnector = (url, options) => new WebSocket(url, options);
+export type { DictationConnector, DictationUpstream } from "./dictation-upstream.ts";
 
 function parsedObject(text: string): Record<string, unknown> | undefined {
 	try {
@@ -130,7 +128,7 @@ function pcmBytes(value: string): number {
 }
 
 /** One admission pool for the whole daemon. `attach` is called only after the upgrade's auth gate. */
-export function createDictationRelay(connect: DictationConnector = connectOpenAi) {
+export function createDictationRelay(connect: DictationConnector = connectDictationUpstream) {
 	const active = new Set<() => void>();
 	const starts: number[] = [];
 
@@ -145,12 +143,20 @@ export function createDictationRelay(connect: DictationConnector = connectOpenAi
 		let committed = "";
 		const early = new Map<string, TerminalEvent>();
 
-		function release() { active.delete(cancel); }
+		function release() {
+			upstream = undefined;
+			active.delete(shutdown);
+		}
 		function cancel() { settle(); }
+		function shutdown() { settle(undefined, true); }
 		function fail(code: ErrorCode) { settle({ type: "error", code }); }
 
-		function settle(event?: TerminalEvent) {
-			if (phase === "closed") return;
+		function settle(event?: TerminalEvent, immediate = false) {
+			if (phase === "closed") {
+				if (immediate) upstream?.close(true);
+				return;
+			}
+			const starting = phase === "starting";
 			phase = "closed";
 			clearTimeout(wait);
 			clearTimeout(captureDeadline);
@@ -160,23 +166,14 @@ export function createDictationRelay(connect: DictationConnector = connectOpenAi
 			}
 			browser?.close();
 			browser = undefined;
-			const peer = upstream;
-			upstream = undefined;
-			if (!peer) return release();
-			peer.removeEventListener("open", onOpen);
-			peer.removeEventListener("message", onProviderMessage);
-			peer.removeEventListener("error", onNetwork);
-			peer.removeEventListener("close", onNetwork);
-			// CONNECTING closes abort the handshake. For an established socket, keep the slot until
-			// the native close handshake ends, so a nonresponsive peer cannot accumulate connections.
-			if (setupSent && peer.readyState !== WebSocket.CLOSED) peer.addEventListener("close", release, { once: true });
-			else release();
-			try {
-				peer.close();
-			} catch {
-				peer.removeEventListener("close", release);
-				release();
-			}
+			if (!upstream) return release();
+			upstream.removeEventListener("open", onOpen);
+			upstream.removeEventListener("message", onProviderMessage);
+			upstream.removeEventListener("error", onNetwork);
+			upstream.removeEventListener("close", onNetwork);
+			upstream.removeEventListener("capacity", onCapacity);
+			upstream.removeEventListener("provider", onProviderFault);
+			upstream.close(immediate || starting);
 		}
 
 		function arm(ms: number) {
@@ -187,7 +184,7 @@ export function createDictationRelay(connect: DictationConnector = connectOpenAi
 		function sendProvider(event: object) {
 			if (upstream?.readyState !== WebSocket.OPEN) return fail("network");
 			const wire = JSON.stringify(event);
-			if (upstream.bufferedAmount + Buffer.byteLength(wire) > MAX_QUEUED_BYTES) return fail("capacity");
+			if (upstream.bufferedAmount + Buffer.byteLength(wire) > MAX_UPSTREAM_QUEUE_BYTES) return fail("capacity");
 			try {
 				upstream.send(wire);
 			} catch {
@@ -208,6 +205,8 @@ export function createDictationRelay(connect: DictationConnector = connectOpenAi
 		}
 
 		function onNetwork() { fail("network"); }
+		function onCapacity() { fail("capacity"); }
+		function onProviderFault() { fail("provider"); }
 
 		function onProviderMessage(event: MessageEvent) {
 			if (phase === "closed") return;
@@ -285,20 +284,25 @@ export function createDictationRelay(connect: DictationConnector = connectOpenAi
 		if (active.size >= MAX_ACTIVE || starts.length >= STARTS_PER_MINUTE) return fail("capacity");
 		const key = openAiKey();
 		if (!key) return fail("missing-key");
-		active.add(cancel);
+		active.add(shutdown);
 		starts.push(now);
 		arm(STARTUP_MS);
 		try {
 			upstream = connect(OPENAI_URL, { headers: { Authorization: `Bearer ${key}` } });
+			// Browser teardown and native close are not proof that the upstream worker has exited.
+			void upstream.exited.then(release);
 			upstream.addEventListener("open", onOpen);
 			upstream.addEventListener("message", onProviderMessage);
 			upstream.addEventListener("error", onNetwork);
 			upstream.addEventListener("close", onNetwork);
+			upstream.addEventListener("capacity", onCapacity);
+			upstream.addEventListener("provider", onProviderFault);
 			if (upstream.readyState === WebSocket.OPEN) onOpen();
+			else if (upstream.readyState !== WebSocket.CONNECTING) onNetwork();
 		} catch {
 			fail("network");
 		}
 	}
 
-	return { attach, stop: () => { for (const cancel of active) cancel(); } };
+	return { attach, stop: () => { for (const shutdown of active) shutdown(); } };
 }
