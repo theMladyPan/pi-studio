@@ -21,6 +21,8 @@
  * helper is a textarea, so while it holds the keyboard `typingSomewhere` is true and the letter
  * belongs to the shell. */
 import { bindDragHeight, createSlidingDrawer, setTermHeight } from "./drawer-common.js";
+// How the terminal's face reads its scoped role: the stack is a token, the size is the shell's own.
+import { resolveConcrete } from "./styles/resolve-tokens.js";
 
 export function createTerminalDrawer({ workspace, typingSomewhere }) {
   const drawer = document.getElementById("termDrawer");
@@ -169,8 +171,10 @@ export function createTerminalDrawer({ workspace, typingSomewhere }) {
       said("the terminal library did not load");
       return false;
     }
+    // The face is read off the drawer the shell lives in. The size stays the shell's own: it is
+    // cell geometry, not a design choice, so no size role names it.
     term = new Terminal({
-      fontFamily: "ui-monospace, SFMono-Regular, Menlo, Consolas, monospace",
+      fontFamily: resolveConcrete(host, ["--studio-font-mono"], "ui-monospace, SFMono-Regular, Menlo, Consolas, monospace"),
       fontSize: 13,
       cursorBlink: true,
       scrollback: 1000,
