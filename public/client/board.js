@@ -21,6 +21,9 @@ import { createDiffTable } from "./diff-table.js";
 // Plain text onto the clipboard is shared with the git graph's copy menus: the modern call where
 // there is one, and the selection trick where there is not, in one place.
 import { copyText, selectCopy } from "./clipboard.js";
+// The board's ordinary JSON requests throw a refusal the same way: the daemon's words cut to one
+// short line, so the cut and the status-text fallback live in one place and every call reads alike.
+import { checkResponse } from "./request.js";
 // How a canvas, SVG or terminal default reads a scoped role: the chart, diagram, minimap and
 // text-measurement paint comes through here, so a stylesheet token reaches what CSS cannot paint.
 import { rgbaOf, tokensFor } from "./styles/resolve-tokens.js";
@@ -6018,7 +6021,7 @@ function loadWorkspaces(refresh = false) {
   if (refresh) knownWorkspaces = null;
   knownWorkspaces ??= fetch("/workspaces", { cache: "no-store" })
     .then(async (response) => {
-      if (!response.ok) throw new Error((await response.text()).slice(0, 80) || response.statusText);
+      await checkResponse(response);
       const payload = await response.json();
       if (!Array.isArray(payload?.workspaces)) throw new Error("the workspaces were not a list");
       return payload;
@@ -10081,7 +10084,7 @@ async function setTools(patch) {
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(patch),
     });
-    if (!response.ok) throw new Error((await response.text()).slice(0, 80) || response.statusText);
+    await checkResponse(response);
     applyConfig((await response.json()).config);
     drawTools(runtimeSearch.value);
     placeRuntimePick();
@@ -10206,7 +10209,7 @@ async function chooseRuntime(kind, value) {
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(body),
     });
-    if (!response.ok) throw new Error((await response.text()).slice(0, 80) || response.statusText);
+    await checkResponse(response);
     const payload = await response.json();
     if (payload.config) boardConfig = { ...boardConfig, ...payload.config };
     hintLine(kind === "model" ? `model: ${shortModel(value.model)}` : `thinking: ${value}`, false, pickInst);
@@ -10225,7 +10228,7 @@ async function setBoardPath(path) {
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ path }),
     });
-    if (!response.ok) throw new Error((await response.text()).slice(0, 80) || response.statusText);
+    await checkResponse(response);
     const payload = await response.json();
     if (payload.config) applyConfig(payload.config);
     paintConfig();
@@ -10259,7 +10262,7 @@ function loadFlows() {
   flowCatalogueRead ??= (async () => {
     try {
       const response = await fetch(`/flows?${auth}`);
-      if (!response.ok) throw new Error((await response.text()).slice(0, 80) || response.statusText);
+      await checkResponse(response);
       return await response.json();
     } catch {
       // A read that failed stays failed: the drawings are a document this page does not draw, and a hover
@@ -10361,7 +10364,7 @@ async function patchConfig(body) {
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(body),
     });
-    if (!response.ok) throw new Error((await response.text()).slice(0, 80) || response.statusText);
+    await checkResponse(response);
     const payload = await response.json();
     if (payload.config) applyConfig(payload.config);
     paintConfig();
@@ -10444,7 +10447,7 @@ async function postThreadField(route, body) {
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(body),
     });
-    if (!response.ok) throw new Error((await response.text()).slice(0, 80) || response.statusText);
+    await checkResponse(response);
     const payload = await response.json();
     if (payload.card) applyMessage(payload.card);
   } catch (error) {
@@ -10483,7 +10486,7 @@ async function loadTools() {
   if (toolCatalogue || toolsTrouble) return toolCatalogue;
   try {
     const response = await fetch(`/tools?${auth}`);
-    if (!response.ok) throw new Error((await response.text()).slice(0, 80) || response.statusText);
+    await checkResponse(response);
     toolCatalogue = await response.json();
   } catch (error) {
     toolsTrouble = error.message || String(error);
@@ -10711,7 +10714,7 @@ function foldRemember(path, open) {
 async function loadBoardSettings() {
   try {
     const response = await fetch(`/settings/board?${auth}`);
-    if (!response.ok) throw new Error((await response.text()).slice(0, 80) || response.statusText);
+    await checkResponse(response);
     boardDoc = await response.json();
     renderTree(boardDoc);
   } catch (error) {
@@ -11029,7 +11032,7 @@ async function writeLeaf(field, value) {
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(body),
     });
-    if (!response.ok) throw new Error((await response.text()).slice(0, 80) || response.statusText);
+    await checkResponse(response);
     const payload = await response.json();
     if (payload.config) applyConfig(payload.config);
     // The row says what it wrote at once; the daemon's frame then rereads the document, which is the
@@ -11105,7 +11108,7 @@ const newBtn = document.getElementById("newBtn");
 async function postBoardAction(path) {
   try {
     const response = await fetch(`/${path}?${auth}`, { method: "POST" });
-    if (!response.ok) throw new Error((await response.text()).slice(0, 80) || response.statusText);
+    await checkResponse(response);
     return await response.json();
   } catch (error) {
     hintLine(`could not ${path === "new" ? "start over" : "clean"}: ${error.message || error}`, true);
@@ -11707,7 +11710,7 @@ async function loadPrompts() {
   // Read afresh each time the editor opens: a file added to `prompts/` by hand is a prompt the human
   // should see without restarting the daemon.
   const response = await fetch(`/prompts?${auth}`);
-  if (!response.ok) throw new Error((await response.text()).slice(0, 80) || response.statusText);
+  await checkResponse(response);
   const { prompts } = await response.json();
   pePick.replaceChildren(
     ...prompts.map((one) => {
@@ -11723,7 +11726,7 @@ async function openPrompt(name) {
   const chosen = name || pePick.value;
   if (!chosen) return;
   const response = await fetch(`/prompt?${auth}&name=${encodeURIComponent(chosen)}`);
-  if (!response.ok) throw new Error((await response.text()).slice(0, 80) || response.statusText);
+  await checkResponse(response);
   const { text } = await response.json();
   pePick.value = chosen;
   peText.value = text;
@@ -11743,7 +11746,7 @@ peSave.addEventListener("click", async () => {
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ name: pePick.value, text: peText.value }),
     });
-    if (!response.ok) throw new Error((await response.text()).slice(0, 80) || response.statusText);
+    await checkResponse(response);
     peHint.textContent = `saved ${pePick.value} — the next thread reads it`;
   } catch (error) {
     peHint.textContent = `could not save it: ${error.message || error}`;
@@ -15160,7 +15163,7 @@ async function sendMessage(inst = activeComposer) {
         if (attempt === 1 || !(error instanceof TypeError)) throw error;
       }
     }
-    if (!response.ok) throw new Error((await response.text()).slice(0, 80) || response.statusText);
+    await checkResponse(response);
     // Which thread answered: a fork is a new one, drawn as a card of its own, and the answer is read there.
     const made = sentFork ? await response.json().catch(() => null) : null;
     // Only what was sent leaves the field: a keystroke or a pick made while it travelled stays.
@@ -15264,7 +15267,7 @@ async function runCommand(inst, draft, command) {
       // folder when the field is the one on a board with no thread card.
       body: JSON.stringify({ command, cardId: card?.id }),
     });
-    if (!response.ok) throw new Error((await response.text()).slice(0, 80) || response.statusText);
+    await checkResponse(response);
     const ran = await response.json();
     // What ran leaves the field the way a sent message does, and only if nothing was typed while it ran. A
     // command that failed keeps its words, because the next thing the human does with it is fix it.
@@ -15383,7 +15386,7 @@ async function startThread() {
       // picked one: otherwise the board's own default decides, which is what `/config` is for.
       body: JSON.stringify({ mode: modeNext, ...(modeNext === "boss" && pathNext ? { path: pathNext } : {}) }),
     });
-    if (!response.ok) throw new Error((await response.text()).slice(0, 80) || response.statusText);
+    await checkResponse(response);
     const created = await response.json();
     if (created.threadId) focusThread(created.threadId);
   } catch (error) {

@@ -18,6 +18,7 @@
 - fix: Guard the five-command chip cap and skill display name against drift — the composer and the daemon side now answer to one tested contract for how many commands ride a message and how a skill's prefix is shown, so the two cannot quietly disagree about either. [t-4fc1eded]
 - fix: Share one plain-text clipboard copy between the board and the git graph — the modern call answers where there is one and the selection trick stands in where there is not, focus and selection return after the trick, and a refused modern call stays refused instead of falling back; the Explorer's copies use the same trick and still show the path when it cannot copy. [t-b02b30da]
 - fix: Share the git checkout-root lookup between the Git Graph and the explorer — both now ask git for a checkout's top level in one read-only place, each keeping its own wait (10 s and 5 s) and its own handling of the answer, so the two cannot drift apart. [t-2b31a5e6]
+- fix: Share the board's refused-reply wording in one checked-response helper — the seventeen identical throws that cut a refusal to 80 characters or fall back to the status text now call one place, so the cut cannot drift apart; a good reply still answers untouched, and refusals spoken instead of thrown keep their own words. [t-4ab843ae]
 
 ## [0.11.2] - 2026-11-26
 
