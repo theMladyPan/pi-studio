@@ -567,8 +567,7 @@ function measureCharWidths() {
   };
   const prose = "the quick brown fox jumps over a lazy dog, then writes another long line of ordinary prose";
   charWidths = {
-    // The board's own stack first: the approved mono adds a fall-back the board never had, so
-    // the shared token only answers once the board's variable is gone (the convergence step).
+    // Measure the same mono role that board CSS uses to lay out cards.
     mono: probe(`13px ${tokensFor(document.body).font(["--mono", "--studio-font-mono"], 'ui-monospace, SFMono-Regular, "SF Mono", Menlo, monospace')}`, "M".repeat(100)),
     prose: probe(getComputedStyle(document.body).font || "13px system-ui, sans-serif", prose),
   };
@@ -1755,8 +1754,6 @@ function loadMermaid() {
             primaryBorderColor: page.paint(["--studio-color-divider", "--border"], "#30363d"),
             secondaryColor: page.paint(["--studio-color-panel", "--card"], "#161b22"),
             tertiaryColor: page.paint(["--studio-color-surface-hover"], "#21262d"),
-            // The board's muted is dimmer than the approved one, so its variable answers first
-            // and the approved value cannot move the diagram until the convergence step.
             lineColor: page.paint(["--muted", "--studio-color-text-muted"], "#7d8590"),
             textColor: inkText,
             edgeLabelBackground: pageInk,
@@ -1807,7 +1804,6 @@ function chartLabelFont(scope) {
   return `10px ${scope.font(["--studio-font-ui"], "system-ui, -apple-system, 'Segoe UI', sans-serif")}`;
 }
 function chartLabelColour(scope) {
-  // The board's muted first, as on the diagram: the approved value must not move the label.
   return scope.paint(["--muted", "--studio-color-text-muted"], "#7d8590");
 }
 function chartGoalColour(scope) {
@@ -6479,7 +6475,7 @@ const MAP_PAD = 8;
 /** Every card as a rectangle in its kind's colour. The code purple has no approved role, so it
  * stands as the literal it always was — recorded, not remapped. A question card is the
  * needs-answer kind, so its square is that role; a generic chart series is not (see
- * seriesColours). The board's muted answers before the approved one, as everywhere here. */
+ * seriesColours). */
 function mapColours(scope) {
   return {
     note: scope.paint(["--muted", "--studio-color-text-muted"], "#7d8590"),

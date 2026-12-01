@@ -2,21 +2,16 @@
    cascade. It is linked in the head where the inline block sat, before the kontainer drawer's
    sheet, and both sit before xterm.css at the foot of the page. */
   :root {
-    /* Compatibility aliases onto the shared roles, with the legacy literal as fallback so the board
-       paints the same with or without tokens.css. --muted is the board's dimmer prose (#7d8590), not
-       the approved muted (#9da6b1), so it stays literal and the shared role is pinned to it below for
-       the renderers that read it; --accent-dim and --green-soft have no approved role and stay literal. */
+    /* Local names keep the board's component rules readable; shared roles own the values. */
     --bg: var(--studio-color-page, #0d1117); --card: var(--studio-color-panel, #161b22); --card-head: var(--studio-color-raised, #1c2128);
     --border: var(--studio-color-divider, #30363d); --border-bright: var(--studio-color-divider-emphasis, #3d444d);
-    --text: var(--studio-color-text, #e6edf3); --muted: #7d8590;
-    --studio-color-text-muted: #7d8590;
+    --text: var(--studio-color-text, #e6edf3); --muted: var(--studio-color-text-muted);
     --accent: var(--studio-color-accent, #58a6ff); --accent-dim: #1f6feb;
     --green: var(--studio-color-success, #3fb950); --amber: var(--studio-color-warning, #d29922); --pink: var(--studio-color-needs-human, #db61a2); --red: var(--studio-color-danger-strong, #f85149);
     /* The two tints the composer's send and stop wear: the same hues, lifted so they read as words on
        a dark chip rather than as a fill of their own. */
     --green-soft: #7ee08c; --red-soft: var(--studio-color-danger-text, #ff9189);
-    /* Legacy mono, kept as written: it is not the approved stack, so it is not mapped onto it. */
-    --mono: ui-monospace, SFMono-Regular, "SF Mono", Menlo, monospace;
+    --mono: var(--studio-font-mono);
     --lh: 20px;
     /* One number the rail, the canvas and the composer all agree on. */
     --rail: 252px;
@@ -36,16 +31,16 @@
     background-clip: content-box; border-radius: 6px; }
   ::-webkit-scrollbar-thumb:hover { background: #3d444d; background-clip: content-box; }
   ::-webkit-scrollbar-corner { background: transparent; }
-  body { font: 14px/1.55 system-ui, -apple-system, "Segoe UI", sans-serif; }
+  body { font: var(--studio-type-ui)/var(--studio-leading-ui) var(--studio-font-ui); }
   /* The keyboard is a first-class way round this board, so focus is always visible, and it sits
      outside the element so a card border or a hover ring cannot hide it. */
   button:focus-visible, a:focus-visible, [tabindex]:focus-visible {
-    outline: 2px solid var(--accent); outline-offset: 2px;
+    outline: var(--studio-focus-width) solid var(--accent); outline-offset: var(--studio-focus-offset);
   }
   /* The board's zoom scales everything drawn inside it, ring included, so the ring on the board is
      divided by the zoom the script publishes. Chrome outside the board keeps its plain 2px. */
   #world button:focus-visible, #world a:focus-visible, #world [tabindex]:focus-visible {
-    outline-width: calc(2px / var(--zoom, 1)); outline-offset: calc(2px / var(--zoom, 1));
+    outline-width: calc(var(--studio-focus-width) / var(--zoom, 1)); outline-offset: calc(var(--studio-focus-offset) / var(--zoom, 1));
   }
 
   /* `hidden` is a scroll container, so a focused card can shift the board behind the pan state;
@@ -80,7 +75,7 @@
   #world > .marquee {
     position: absolute; border-radius: 4px; pointer-events: none;
     border: calc(1px / var(--zoom, 1)) solid var(--accent);
-    background: rgba(88, 166, 255, .12);
+    background: var(--studio-color-accent-subtle);
   }
 
   /* The board at a glance: every card as a rectangle, the window you are looking through over them.
@@ -95,8 +90,8 @@
 
   .card {
     position: absolute; display: flex; flex-direction: column; overflow: hidden;
-    background: var(--card); border: 1px solid var(--border); border-radius: 10px;
-    box-shadow: 0 8px 24px rgba(1, 4, 9, .5); min-width: 220px; min-height: 120px;
+    background: var(--card); border: var(--studio-border-width) solid var(--border); border-radius: var(--studio-radius-panel);
+    box-shadow: var(--studio-shadow-card); min-width: 220px; min-height: 120px;
     transition: opacity .12s ease;
   }
   /* Marking several cards to move them is its own ring: solid and brighter than the dim outline of
@@ -941,16 +936,17 @@
     /* `flex: none`, not `flex: 1`: a zero flex basis would ignore the height the script and the corner set,
        and the growth and the drag would look like they did nothing. The field is its own height between a
        floor and the cap. */
-    flex: none; resize: vertical; font: 13px/1.45 system-ui, sans-serif; color: var(--text);
+    flex: none; resize: vertical; font: var(--studio-type-dense)/1.45 var(--studio-font-ui); color: var(--text);
     min-height: 52px; max-height: min(var(--field-max, 340px), calc(10 * 1.45em + 16px));
-    background: #0d1117; border: 1px solid var(--border); border-radius: 8px; padding: 7px 9px;
+    background: var(--studio-color-inset); border: var(--studio-border-width) solid var(--studio-color-control-border); border-radius: var(--studio-radius-control); padding: 7px 9px;
   }
   /* The bottom bar is the window's, not a card's, so it takes what the window gives it: the same ten lines
      in its own 14px font, and no more than a short window can spare. */
   #composerHome .composer textarea {
     font-size: 14px; padding: 8px 10px; max-height: min(calc(10 * 1.45em + 18px), 40vh);
   }
-  .composer textarea:focus { outline: none; border-color: var(--accent-dim); }
+  .composer textarea:focus-visible { outline: var(--studio-focus-width) solid var(--accent); outline-offset: var(--studio-focus-offset); }
+  #world .composer textarea:focus-visible { outline-width: calc(var(--studio-focus-width) / var(--zoom, 1)); outline-offset: calc(var(--studio-focus-offset) / var(--zoom, 1)); }
   .composer .modes button { font: 11px var(--mono); color: var(--muted); background: #161b22;
     border: 1px solid var(--border); border-radius: 6px; padding: 3px 8px; cursor: pointer; }
   .composer .modes button.on { color: #0d1117; background: var(--accent); border-color: var(--accent); }

@@ -21,7 +21,7 @@ test("the Git Graph page loads the shared tokens before its own sheet, in the on
 	assert.ok(!gitgraphHtml.includes("https://"), "every stylesheet stays same-origin");
 });
 
-test("Git Graph token aliases keep every current computed value, and the diverging values and lane colors stay untouched", () => {
+test("Git Graph uses shared chrome styles without changing configured lane colors", () => {
 	for (const alias of [
 		"--bg: var(--studio-color-page, #0d1117)",
 		"--card: var(--studio-color-panel, #161b22)",
@@ -38,16 +38,9 @@ test("Git Graph token aliases keep every current computed value, and the divergi
 		assert.ok(gitgraphCss.includes(alias), `compatibility alias keeps its current value: ${alias}`);
 	}
 
-	// Values whose approved token differs: remapping them would change what is drawn, so each stays a literal.
-	for (const kept of [
-		"--accent-dim: #1f6feb",
-		'--mono: ui-monospace, SFMono-Regular, "SF Mono", Menlo, monospace;',
-		"--shadow: 0 8px 24px #010409bb;",
-	]) {
-		assert.ok(gitgraphCss.includes(kept), `diverging value stays literal: ${kept}`);
-	}
-	assert.ok(!gitgraphCss.includes("var(--studio-font-mono"), "the mono stack keeps its current order");
-	assert.ok(!gitgraphCss.includes("var(--studio-shadow"), "the shadow keeps its current alpha");
+	assert.match(gitgraphCss, /--mono: var\(--studio-font-mono\)/);
+	assert.match(gitgraphCss, /--shadow: var\(--studio-shadow-popover\)/);
+	assert.match(gitgraphCss, /border: var\(--studio-border-width\) solid var\(--studio-color-control-border\)/);
 	// The Codicon face now arrives from the shared tokens sheet linked above, byte-identical to the removed
 	// local declaration, so the local sheet keeps only the class and glyphs that size the icons.
 	assert.ok(!gitgraphCss.includes("@font-face"), "no local icon face duplicates the shared tokens face");
@@ -74,43 +67,14 @@ test("Git Graph token aliases keep every current computed value, and the divergi
 	assert.ok(!gitgraphCss.includes("studio-control") && !gitgraphCss.includes("studio-panel"), "no opt-in primitive classes change parity");
 });
 
-test("Unlock consumes only the roles it exactly matches, keeping its green submit and other divergences local", () => {
+test("Unlock uses the shared panel, field and blue action while retaining the 16px input", () => {
 	const tokens = unlockHtml.indexOf('href="/client/styles/tokens.css"');
-	const inline = unlockHtml.indexOf("<style>");
-	assert.ok(tokens >= 0, "the shared tokens are linked");
-	assert.ok(tokens < inline, "the inline palette still loads last, so every current value still wins");
-
-	// Exact matches: the system UI stack and the control/panel radii resolve through the shared roles,
-	// each with its current literal as the fallback, so the computed values move only if the approved
-	// contract itself moves.
-	assert.ok(unlockHtml.includes('font: 16px/1.5 var(--studio-font-ui, system-ui, -apple-system, "Segoe UI", sans-serif);'), "the body text uses the shared UI stack at its current 16px size");
-	assert.ok(unlockHtml.includes("border-radius: var(--studio-radius-panel, 10px);"), "the panel corner uses the shared panel radius");
-	assert.ok(unlockHtml.includes("border-radius: var(--studio-radius-control, 6px);"), "the control corners use the shared control radius");
-	const input = unlockHtml.match(/input \{[^}]*\}/)?.[0] ?? "";
-	const button = unlockHtml.match(/button \{[^}]*\}/)?.[0] ?? "";
-	assert.ok(input.includes("var(--studio-radius-control, 6px)"), "the password field uses the shared control radius");
-	assert.ok(button.includes("var(--studio-radius-control, 6px)"), "the submit uses the shared control radius");
-	assert.match(input, /font-size:\s*16px;/, "the password field keeps its 16px size");
-
-	// Divergences: the green submit and every other sign-in value whose approved role differs stays a local
-	// literal in this extraction phase, so the password prompt paints exactly as before.
-	assert.ok(button.includes("background: #2f6f4f"), "the submit keeps its green fill in the extraction phase");
-	assert.ok(button.includes("color: #fff"), "the submit keeps its white text in the extraction phase");
-	assert.ok(!button.includes("#58a6ff") && !button.includes("--studio-color-accent"), "the approved blue submit is not smuggled into extraction");
-	for (const kept of ["background: #111418", "color: #e8eaed", "border: 1px solid #2b3038", "background: #171b21", "background: #0d1013", "border: 1px solid #3a4048", "color: #ffb86b"]) {
-		assert.ok(unlockHtml.includes(kept), `diverging sign-in value stays local: ${kept}`);
-	}
-	assert.ok(!unlockHtml.includes("--studio-color-"), "no color role is consumed while the sign-in palette diverges");
-	assert.ok(!unlockHtml.includes("studio-control") && !unlockHtml.includes("studio-panel"), "no opt-in primitive classes change parity");
-
-	// When the foundation sheet is staged, its roles carry exactly the fallback values above.
-	const sharedPath = join(root, "public/client/styles/tokens.css");
-	if (existsSync(sharedPath)) {
-		const shared = readFileSync(sharedPath, "utf8");
-		assert.ok(shared.includes('--studio-font-ui: system-ui, -apple-system, "Segoe UI", sans-serif;'), "the shared UI stack is the fallback stack");
-		assert.ok(shared.includes("--studio-radius-control: 6px;"), "the shared control radius is the fallback radius");
-		assert.ok(shared.includes("--studio-radius-panel: 10px;"), "the shared panel radius is the fallback radius");
-	}
+	const primitives = unlockHtml.indexOf('href="/client/styles/primitives.css"');
+	assert.ok(tokens >= 0 && tokens < primitives && primitives < unlockHtml.indexOf("<style>"));
+	assert.match(unlockHtml, /<main class="studio-panel">/);
+	assert.match(unlockHtml, /<input class="studio-control"[^>]+type="password"/);
+	assert.match(unlockHtml, /input \{[^}]*font-size:\s*16px;/);
+	assert.match(unlockHtml, /button \{[^}]*background: var\(--studio-color-accent\); color: var\(--studio-color-on-solid\)/);
 });
 
 test("the shared stylesheet URL is reachable signed-out and allowed by both document policies", () => {

@@ -40,7 +40,7 @@ test("the page carries the drawer, its scrim, its stylesheet and the door in the
 	assert.match(boardCss, /#gitDrawer, #gitScrim, #kontainerDrawer, #kontainerScrim,/, "and the reduced-motion list kills its roll too");
 });
 
-test("the board and kontainer sheets alias matching locals onto the shared roles and pin what diverges", () => {
+test("board and Kontainer share palette and font roles while the terminal preserves its metrics", () => {
 	// Matching palette values alias onto the shared roles with the legacy literal as fallback.
 	assert.match(boardCss, /--bg: var\(--studio-color-page, #0d1117\);/, "board page aliases to the shared page role");
 	assert.match(boardCss, /--card: var\(--studio-color-panel, #161b22\);/, "board panel aliases to the shared panel role");
@@ -48,14 +48,10 @@ test("the board and kontainer sheets alias matching locals onto the shared roles
 	assert.match(kontainerCss, /--k-bg: var\(--studio-color-page, #0d1117\);/, "kontainer page aliases to the shared page role");
 	assert.match(kontainerCss, /--k-bg-deep: var\(--studio-color-inset, #090d13\);/, "kontainer deep aliases to the shared inset role");
 	assert.match(kontainerCss, /--k-accent: var\(--studio-color-accent, #58a6ff\);/, "kontainer accent aliases to the shared accent role");
-	// The board's dimmer muted is not the approved muted, so it stays literal and the shared role is
-	// pinned to it for the renderers that read that role first.
-	assert.match(boardCss, /--muted: #7d8590;/, "board muted keeps its dimmer prose");
-	assert.match(boardCss, /--studio-color-text-muted: #7d8590;/, "the shared muted role is pinned to the board's value");
-	assert.match(kontainerCss, /--k-muted: #7d8590;/, "kontainer muted keeps the same dimmer value");
-	// The legacy mono is not the approved stack, so neither sheet maps onto it.
-	assert.match(boardCss, /--mono: ui-monospace, SFMono-Regular, "SF Mono", Menlo, monospace;/, "board mono keeps its legacy stack");
-	assert.match(kontainerCss, /--k-mono: ui-monospace, SFMono-Regular, "SF Mono", Menlo, monospace;/, "kontainer mono keeps the same legacy stack");
+	assert.match(boardCss, /--muted: var\(--studio-color-text-muted\);/, "board muted follows the shared role");
+	assert.match(kontainerCss, /--k-muted: var\(--studio-color-text-muted\);/, "detached Kontainer menus follow the same role");
+	assert.match(boardCss, /--mono: var\(--studio-font-mono\);/, "board mono uses the shared stack");
+	assert.match(kontainerCss, /--k-mono: var\(--studio-font-mono\);/, "Kontainer mono uses the same stack");
 	// The terminal shell keeps its own legacy face, read off the host it lives in.
 	assert.match(boardCss, /#termHost \{ --studio-font-mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; \}/, "the terminal host pins the shared mono role to its legacy stack");
 	// The icon faces are shared from tokens.css, so the board sheet carries no duplicate declarations.
