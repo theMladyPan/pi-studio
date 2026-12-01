@@ -17,6 +17,7 @@ import { test } from "node:test";
 
 const BOARD = new URL("../public/client/board.js", import.meta.url);
 const HTML = new URL("../public/index.html", import.meta.url);
+const BOARD_CSS = new URL("../public/client/styles/board.css", import.meta.url);
 
 /** One card as the decisions read it: cards-array order is caller's order. */
 type Card = { id: string; type: string; title: string; data: Record<string, unknown> };
@@ -229,6 +230,7 @@ test("status: the tile carries the state word the card owns", () => {
 test("structural: the picker is scoped to the narrow presentation and the desktop path is shared", () => {
 	const source = readFileSync(BOARD, "utf8");
 	const html = readFileSync(HTML, "utf8");
+	const css = readFileSync(BOARD_CSS, "utf8");
 	assert.ok(source.includes("(max-width: 720px)"), "board.js names the <=720px breakpoint");
 	assert.ok(source.includes("function openMobileCard("), "board.js opens the existing card");
 	assert.ok(source.includes("function backMobile("), "board.js returns to all cards");
@@ -237,9 +239,9 @@ test("structural: the picker is scoped to the narrow presentation and the deskto
 	const centre = source.slice(source.indexOf("function centerOn("), source.indexOf("function centreQuestion("));
 	assert.ok(centre.includes("mobileOn()"), "explicit jumps share the mobile path through centerOn");
 	assert.ok(!centre.includes("fitAll("), "boot auto-fit does not open a card");
-	assert.ok(html.includes("@media(max-width:720px)"), "the picker CSS is scoped to the same breakpoint");
+	assert.ok(css.includes("@media(max-width:720px)"), "the picker CSS is scoped to the same breakpoint");
 	for (const name of ["mobile-tiles", "mobile-tile", "mobile-preview", "mobile-scroll", "mobile-control"]) {
-		assert.ok(html.includes(`.${name}`), `index.html styles .${name}`);
+		assert.ok(css.includes(`.${name}`), `board.css styles .${name}`);
 	}
 	assert.ok(html.includes('id="mobilePicker"'), "the picker stands beside the board, not inside a card");
 	assert.ok(html.includes('id="mobileBar"'), "the open card carries its bar");
@@ -329,8 +331,8 @@ test("structural: opening a question by tile or step rings a choice, centreQuest
 });
 
 test("structural: the narrow CSS keeps every control reachable", () => {
-	const html = readFileSync(HTML, "utf8");
-	const media = html.slice(html.indexOf("@media(max-width:720px)"));
+	const css = readFileSync(BOARD_CSS, "utf8");
+	const media = css.slice(css.indexOf("@media(max-width:720px)"));
 	// The picker stands over the thread starter's old stacking: the starter rises above it, and the
 	// grid keeps the space under it so the last tile stays tappable.
 	assert.ok(media.includes("body.threads #newThread"), "the thread starter is restacked on narrow widths");

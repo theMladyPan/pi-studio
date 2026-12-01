@@ -5,8 +5,10 @@
 <meta name="viewport" content="width=device-width, initial-scale=1" />
 <title>pi board</title>
 <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
-<!-- The board's own sheet: the rules lifted out of the inline block below, byte for byte, and linked
-     where that block sat, so they still come before the kontainer drawer's sheet and xterm's. -->
+<!-- Shared roles first, so the board and kontainer sheets can alias onto them; there is no blanket rule there. -->
+<link rel="stylesheet" href="/client/styles/tokens.css" />
+<!-- The board's own sheet: the rules lifted out of the inline block, in the same order, linked where
+     that block sat, so they still come before the kontainer drawer's sheet and xterm's. -->
 <link rel="stylesheet" href="/client/styles/board.css" />
 <!-- The kontainer drawer's own sheet: every rule in it hangs off its drawer, its scrim or the body
      class, so the board carries it without the two surfaces being able to reach each other. -->

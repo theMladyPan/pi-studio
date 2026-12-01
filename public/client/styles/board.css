@@ -2,14 +2,20 @@
    cascade. It is linked in the head where the inline block sat, before the kontainer drawer's
    sheet, and both sit before xterm.css at the foot of the page. */
   :root {
-    --bg: #0d1117; --card: #161b22; --card-head: #1c2128;
-    --border: #30363d; --border-bright: #3d444d;
-    --text: #e6edf3; --muted: #7d8590;
-    --accent: #58a6ff; --accent-dim: #1f6feb;
-    --green: #3fb950; --amber: #d29922; --pink: #db61a2; --red: #f85149;
+    /* Compatibility aliases onto the shared roles, with the legacy literal as fallback so the board
+       paints the same with or without tokens.css. --muted is the board's dimmer prose (#7d8590), not
+       the approved muted (#9da6b1), so it stays literal and the shared role is pinned to it below for
+       the renderers that read it; --accent-dim and --green-soft have no approved role and stay literal. */
+    --bg: var(--studio-color-page, #0d1117); --card: var(--studio-color-panel, #161b22); --card-head: var(--studio-color-raised, #1c2128);
+    --border: var(--studio-color-divider, #30363d); --border-bright: var(--studio-color-divider-emphasis, #3d444d);
+    --text: var(--studio-color-text, #e6edf3); --muted: #7d8590;
+    --studio-color-text-muted: #7d8590;
+    --accent: var(--studio-color-accent, #58a6ff); --accent-dim: #1f6feb;
+    --green: var(--studio-color-success, #3fb950); --amber: var(--studio-color-warning, #d29922); --pink: var(--studio-color-needs-human, #db61a2); --red: var(--studio-color-danger-strong, #f85149);
     /* The two tints the composer's send and stop wear: the same hues, lifted so they read as words on
        a dark chip rather than as a fill of their own. */
-    --green-soft: #7ee08c; --red-soft: #ff9189;
+    --green-soft: #7ee08c; --red-soft: var(--studio-color-danger-text, #ff9189);
+    /* Legacy mono, kept as written: it is not the approved stack, so it is not mapped onto it. */
     --mono: ui-monospace, SFMono-Regular, "SF Mono", Menlo, monospace;
     --lh: 20px;
     /* One number the rail, the canvas and the composer all agree on. */
@@ -1367,6 +1373,9 @@
   #termDrawer .td-status { font: 11px var(--mono); color: var(--muted); min-width: 0;
     overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   #termHost { flex: 1; min-height: 0; padding: 6px 10px; background: #0d1117; }
+  /* The shell's own face, pinned here so the terminal renderer keeps its legacy stack when it reads
+     the shared mono role off this host; the approved stack differs, and the size stays in JS. */
+  #termHost { --studio-font-mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
   #termHost .xterm { height: 100%; }
   /* Drag handle, the rail grip on its side: six invisible pixels along the top edge that turn
      into a line under the cursor. The height it sets is remembered, the way the rail's width is. */
@@ -1448,9 +1457,8 @@
 
   /* ---------- the files drawer: VS Code's Explorer ---------- */
   /* The two fonts the Explorer draws with are the ones VS Code installs beside the theme these colours
-     come from; their notices sit under /explorer/. */
-  @font-face { font-family: seti; font-display: block; src: url("/explorer/seti.woff") format("woff"); }
-  @font-face { font-family: codicon; font-display: block; src: url("/explorer/codicon.ttf") format("truetype"); }
+     come from; their notices sit under /explorer/. The faces themselves live in tokens.css, linked
+     first, so this sheet keeps only the classes and glyphs. */
   .codicon { font-family: codicon; font-style: normal; font-weight: normal; font-size: 16px; line-height: 1;
     display: inline-block; text-align: center; }
   .codicon-new-file::before { content: "\ea7f"; }
