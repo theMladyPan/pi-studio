@@ -1,3 +1,5 @@
+import { copyText as sharedCopyText } from "../clipboard.js";
+
 export const $ = (id) => document.getElementById(id);
 
 export function elt(tag, { className, ...attrs } = {}, ...children) {
@@ -34,19 +36,9 @@ export function splitRemote(ref, remotes) {
 	return separator > 0 ? [name.slice(0, separator), name.slice(separator + 1)] : ["", name];
 }
 
-export async function copyText(text) {
-	if (navigator.clipboard) return navigator.clipboard.writeText(text);
-	const field = elt("textarea", { readonly: true });
-	field.style.position = "fixed";
-	field.style.opacity = "0";
-	field.value = text;
-	document.body.append(field);
-	field.select();
-	try {
-		if (!document.execCommand("copy")) throw new Error("The browser denied clipboard access.");
-	} finally {
-		field.remove();
-	}
+/** Text onto the clipboard, with this page's refusal: shared with the board's copy presses, so the modern call and the selection trick cannot drift. */
+export function copyText(text) {
+	return sharedCopyText(text, { deniedMessage: "The browser denied clipboard access." });
 }
 
 export function showMenu(event, items) {

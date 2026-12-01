@@ -18,6 +18,9 @@ import { createLogsDrawer } from "./logs-drawer.js";
 import { createTextPreview, escapeHtml, highlight } from "./text-preview.js";
 // The diff table is the git graph viewer's, shared so both pages number and colour a diff the same way.
 import { createDiffTable } from "./diff-table.js";
+// Plain text onto the clipboard is shared with the git graph's copy menus: the modern call where
+// there is one, and the selection trick where there is not, in one place.
+import { copyText, selectCopy } from "./clipboard.js";
 // How a canvas, SVG or terminal default reads a scoped role: the chart, diagram, minimap and
 // text-measurement paint comes through here, so a stylesheet token reaches what CSS cannot paint.
 import { rgbaOf, tokensFor } from "./styles/resolve-tokens.js";
@@ -9224,27 +9227,6 @@ function footNote(text, bad = false) {
   }, 8000);
 }
 
-/**
- * Text onto the clipboard. A board opened over the network is not a secure context, where the modern
- * call does not exist, so the old selection trick stands in for it.
- */
-function copyText(text) {
-  if (navigator.clipboard?.writeText) return navigator.clipboard.writeText(text);
-  return new Promise((resolve, reject) => {
-    const box = el("textarea");
-    box.value = text;
-    box.style.cssText = "position:fixed;left:-9999px;top:0";
-    document.body.appendChild(box);
-    box.select();
-    try {
-      if (document.execCommand("copy")) resolve();
-      else reject(new Error("copy refused"));
-    } finally {
-      box.remove();
-    }
-  });
-}
-
 // Compaction is the agent's own housekeeping, so the board asks the session for it and reports
 // what came back. The server refuses while a run is in flight: compaction aborts that run first.
 statCtx.addEventListener("click", async () => {
@@ -13621,19 +13603,9 @@ async function exCopyPath(paths, absolute) {
 }
 
 /** The old copy trick, for a board that is not a secure context: the text is selected and the browser is
- *  asked to copy the selection. */
+ *  asked to copy the selection. Shared with the board's copy presses, so the trick cannot drift. */
 function exSelectCopy(text) {
-  const box = el("textarea");
-  box.value = text;
-  box.style.cssText = "position:fixed;left:-9999px;top:0";
-  document.body.appendChild(box);
-  box.select();
-  try {
-    if (document.execCommand("copy")) return true;
-    throw new Error("copy refused");
-  } finally {
-    box.remove();
-  }
+  return selectCopy(text);
 }
 
 /** A referenced file lands in a message, not in the folder: nothing is uploaded, moved or sent. */

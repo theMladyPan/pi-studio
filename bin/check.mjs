@@ -53,6 +53,7 @@ const syntaxFiles = [
 	"public/client/terminal-drawer.js",
 	"public/client/text-preview.js",
 	"public/client/diff-table.js",
+	"public/client/clipboard.js",
 	"public/client/chart-umd-min.js",
 	"public/client/gitgraph/host.js",
 	"bin/smoke.mjs",
