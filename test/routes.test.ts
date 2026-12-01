@@ -1877,6 +1877,10 @@ describe("routes", { concurrency: 8 }, () => {
 			const layout = await postAs(daemon, child.token, board.id, "/layout", { id: board.id, view: { x: 1, y: 1, k: 1 } });
 			assert.equal(layout.status, 403);
 			assert.equal(layout.body, "a thread may not use that");
+			const audio = await postAs(daemon, child.token, board.id, "/settings/audio", { transcriptionModel: "openai/example-transcriber" });
+			assert.equal(audio.status, 403);
+			assert.equal(audio.body, "a thread may not use that");
+			assert.equal(await rawUpgrade(daemon, `/dictation?workspace=${board.id}&token=${child.token}`, { Origin: daemon.base }), 403);
 
 			// The route board_ask uses, asked by the thread itself. The daemon holds this request open until
 			// the human answers it, so it is not awaited yet.

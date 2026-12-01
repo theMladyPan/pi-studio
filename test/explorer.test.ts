@@ -825,11 +825,11 @@ test("the keys panel says what the keys do, including f as the drawer and shift+
 	assert.ok(!board.includes('{ keys: "c", does: "open the cards drawer, and press it again to roll it up" }'), "c no longer claims a cards drawer");
 	assert.ok(board.includes('{ keys: "shift+f", does: "fit every card on the screen" }'));
 	assert.ok(!board.includes('{ keys: "f", does: "fit every card on the screen" }'), "f no longer claims the fit");
-	// The map row still names its own key, which the project's own rule asks for. It is a leaf of the
-	// canvas group like any other switch, so the key rides in the help the panel shows as the row's title.
+	// Holding m now dictates; the map stays in Canvas settings with no key in its help.
+	assert.match(board, /\{ keys: "hold m", does: "dictate into the active thread's draft/);
 	const map = leavesOfCanvas().find((field) => field.id === "overviewMap");
 	assert.ok(map, "the canvas holds the overview map");
-	assert.match(String(map.help), /\(m\)$/, "the map's help names the key that turns it");
+	assert.doesNotMatch(String(map.help), /\(m\)/, "the map no longer advertises bare m");
 	assert.ok(board.includes("row.title = field.help ?? \"\""), "a leaf's help is its title");
 });
 

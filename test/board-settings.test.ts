@@ -157,9 +157,8 @@ test("every setting names its picker and the route a change goes back through", 
 	// `dim others` and the overview map sit under the canvas, because the canvas is where they are drawn.
 	const canvas = document.groups.find((group) => group.id === "canvas");
 	assert.deepEqual((canvas?.fields ?? []).map((field) => field.id), ["dimOthers", "overviewMap"]);
-	// The map is the browser's own switch, drawn as the same row as the setting beside it, so its title is
-	// the one place on the page that says which key turns it.
-	assert.match(String(byId.overviewMap.help), /\(m\)$/);
+	// The map is still a canvas switch, but bare m now belongs to dictation.
+	assert.doesNotMatch(String(byId.overviewMap.help), /\(m\)/);
 });
 
 test("a one-key body carries the control's value, and the model leaf splits at the first slash", () => {
