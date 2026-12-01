@@ -1116,17 +1116,30 @@ function requestHandler(req, res) {
 export const server = createServer(requestHandler);
 let dictation = createDictationRelay();
 
+function dictationOrigin(scheme: "http" | "https", authority: string) {
+	// Require a bare authority before URL parsing can discard or reinterpret part of it.
+	if (!authority || /[\\/?#@,%\s]/.test(authority) || authority.endsWith(":")) return null;
+	try {
+		return new URL(`${scheme}://${authority}`).origin;
+	} catch {
+		return null;
+	}
+}
+
 function startDictationStream(req: IncomingMessage, socket: Duplex, head: Buffer, url: URL) {
 	if (req.method !== "GET") return rejectUpgrade(socket, 400, "bad request method");
 	if (stopping || !hasSession(req.headers.cookie) || url.searchParams.has("token")) {
 		return rejectUpgrade(socket, 403, "forbidden");
 	}
-	// Use the browser's explicit Origin for this paid stream. Also check the scheme, including TLS
-	// terminated by a reverse proxy, rather than accepting a matching host over another scheme.
+	// Require the browser's explicit Origin. A TLS-terminating proxy must overwrite the forwarded
+	// host and protocol rather than trusting values sent by the client.
 	const { origin, host, "x-forwarded-host": forwardedHost, "x-forwarded-proto": forwardedProto } = req.headers;
 	const carried = String(forwardedProto ?? "").split(",")[0].trim().toLowerCase();
 	const scheme = servedTlsOf(req) || carried === "https" ? "https" : "http";
-	if (!new RegExp(`^${scheme}://[^/?#@]+$`).test(origin ?? "") || !sameOriginRequest({ origin, host, "x-forwarded-host": forwardedHost })) {
+	const authority = (forwardedHost ?? host ?? "").split(",")[0].trim();
+	const prefix = `${scheme}://`;
+	const actual = origin?.startsWith(prefix) ? dictationOrigin(scheme, origin.slice(prefix.length)) : null;
+	if (!actual || actual !== dictationOrigin(scheme, authority)) {
 		return rejectUpgrade(socket, 403, "cross-site request");
 	}
 	const workspace = url.searchParams.get("workspace") ?? "";

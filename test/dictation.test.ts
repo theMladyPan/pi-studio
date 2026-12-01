@@ -335,6 +335,32 @@ test("an upgrade requires the human cookie, same origin and one known workspace 
 	await daemon.closed(1);
 });
 
+test("dictation compares strict browser and proxy origins using the effective scheme", async (t) => {
+	// Leave dictation unconfigured: the upgrade status tests admission without opening a session.
+	const { base, path, headers, dials } = await fixture(t).boot();
+	const proxy = { ...headers, "x-forwarded-proto": "https", "x-forwarded-host": "studio.example.invalid" };
+	const origin = "https://studio.example.invalid";
+	for (const [label, browserOrigin, overrides, status] of [
+		["implicit HTTPS port", origin, {}, 101],
+		["explicit HTTPS port at the proxy", origin, { "x-forwarded-host": "studio.example.invalid:443" }, 101],
+		["explicit HTTP port at the proxy", "http://studio.example.invalid", { "x-forwarded-proto": "http", "x-forwarded-host": "studio.example.invalid:80" }, 101],
+		["matching nondefault port", `${origin}:8443`, { "x-forwarded-host": "STUDIO.EXAMPLE.INVALID:8443" }, 101],
+		["mismatched nondefault port", origin, { "x-forwarded-host": "studio.example.invalid:8443" }, 403],
+		["HTTP origin on HTTPS proxy", "http://studio.example.invalid", {}, 403],
+		["HTTPS origin on HTTP proxy", origin, { "x-forwarded-proto": "http" }, 403],
+		["different authority", "https://other.invalid", { host: "other.invalid" }, 403],
+		["empty port in forwarded authority", origin, { "x-forwarded-host": "studio.example.invalid:" }, 403],
+		["out-of-range port in forwarded authority", origin, { "x-forwarded-host": "studio.example.invalid:99999" }, 403],
+		["empty forwarded authority", base, { "x-forwarded-proto": "http", "x-forwarded-host": "" }, 403],
+		["origin with a path", `${origin}/`, {}, 403],
+		["malformed origin authority", `${origin}:`, {}, 403],
+		["opaque origin despite fetch metadata", "null", { "sec-fetch-site": "same-origin" }, 403],
+	] as const) await t.test(label, async () => {
+		assert.equal(await upgradeStatus(base, path, { ...proxy, origin: browserOrigin, ...overrides }), status);
+	});
+	assert.deepEqual(dials(), []);
+});
+
 test("unsafe key files leave dictation unavailable without dialing", async (t) => {
 	const f = fixture(t);
 	f.installKey();
