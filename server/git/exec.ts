@@ -219,3 +219,20 @@ export async function gitText(cwd: string, args: readonly string[], options?: Pa
 		truncated: result.truncated,
 	};
 }
+
+/**
+ * The checkout root a folder belongs to, as `rev-parse --show-toplevel` spells it, or "" when git
+ * cannot say. One read-only question every surface that names a repository has to ask, so it answers
+ * in one place: the `cwd` is where the question runs, and a subfolder answers with the root above it.
+ *
+ * The contract is deliberately narrow. `timeoutMs` is the caller's own limit, required rather than
+ * defaulted, because the callers do not share one (the graph waits 10 s, the explorer 5 s) and a
+ * default would quietly change one of them. The answer is git's spelling, not a canonical one: the
+ * caller resolves it with `realpathSync` itself, and decides, as each of today's callers does, whether
+ * a path that cannot be canonicalised is no repository at all or is used as git spelled it, and
+ * whether a folder that is not there is refused before the question is asked.
+ */
+export async function gitCheckoutRoot(cwd: string, timeoutMs: number): Promise<string> {
+	const found = await gitText(cwd, ["rev-parse", "--show-toplevel"], { timeoutMs });
+	return found.ok ? found.text.trim() : "";
+}

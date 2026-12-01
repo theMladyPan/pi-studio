@@ -10,7 +10,7 @@
  */
 import { existsSync, realpathSync } from "node:fs";
 import { basename, resolve } from "node:path";
-import { runGit } from "../exec.ts";
+import { gitCheckoutRoot, runGit } from "../exec.ts";
 
 // ---------- shapes ----------
 
@@ -49,8 +49,9 @@ function realPath(path: string): string {
 /** The top level of the checkout a folder sits in, which is the folder itself for a checkout's root. */
 async function topLevel(folder: string): Promise<string> {
 	if (!folder || !existsSync(folder)) return "";
-	const found = await runGit(folder, ["rev-parse", "--show-toplevel"], { kind: "read" });
-	const text = found.ok ? found.stdout.toString("utf8").trim() : "";
+	// The graph's own limit, 10 s rather than the explorer's 5 s; the answer must canonicalise, so a
+	// root that cannot be resolved is no repository here rather than a raw spelling.
+	const text = await gitCheckoutRoot(folder, 10_000);
 	return text ? realPath(text) : "";
 }
 
