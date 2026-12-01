@@ -24,6 +24,9 @@ import { copyText, selectCopy } from "./clipboard.js";
 // The board's ordinary JSON requests throw a refusal the same way: the daemon's words cut to one
 // short line, so the cut and the status-text fallback live in one place and every call reads alike.
 import { checkResponse } from "./request.js";
+// The settings tree's dotted path and write body are shared with the crossroads shelf, so both
+// surfaces join a nested group and fill a write template the same way.
+import { groupPath, settingsWriteBody } from "./settings-tree.js";
 // How a canvas, SVG or terminal default reads a scoped role: the chart, diagram, minimap and
 // text-measurement paint comes through here, so a stylesheet token reaches what CSS cannot paint.
 import { rgbaOf, tokensFor } from "./styles/resolve-tokens.js";
@@ -10757,7 +10760,7 @@ function renderTree(doc) {
 
 /** One group: a `<details>` whose leaves come first and whose own groups follow, to any depth. */
 function renderGroup(group, parentPath) {
-  const path = parentPath ? `${parentPath}.${group.id}` : group.id;
+  const path = groupPath(parentPath, group.id);
   const fold = el("details", "cfg-group");
   fold.open = foldOpen(path, group);
   fold.title = group.help ?? "";
@@ -11017,15 +11020,7 @@ function paintTree() {
 async function writeLeaf(field, value) {
   const write = field.write;
   if (!write?.route) return null;
-  const split = field.split ?? "/";
-  const text = String(value ?? "");
-  const at = text.indexOf(split);
-  const head = at < 0 ? text : text.slice(0, at);
-  const rest = at < 0 ? "" : text.slice(at + split.length);
-  const body = {};
-  for (const [key, slot] of Object.entries(write.body ?? {})) {
-    body[key] = slot === "@value" ? value : slot === "@head" ? head : slot === "@rest" ? rest : slot;
-  }
+  const body = settingsWriteBody(field, value);
   try {
     const response = await fetch(`${write.route}?${auth}`, {
       method: "POST",
