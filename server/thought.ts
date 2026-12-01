@@ -458,9 +458,8 @@ export function handleChildLine(board, thread, line) {
 		// A thought whose message ended without its end event stops where it stands.
 		settleThoughts(board, thread);
 		const message = event.message;
-		// What this turn spent is already reported, so the meter steps here rather than at the settle.
-		// The settle read that follows still reconciles — and is the point that saves — which is what
-		// corrects for anything this fold cannot see.
+		// Update the meter without scheduling a separate save. The settle read reconciles the
+		// session totals, including usage this turn doesn't report.
 		const usageMoved = accumulateTurnUsage(thread, message);
 		const blocks = Array.isArray(message.content) ? message.content : [];
 		const text = blocks
