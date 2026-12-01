@@ -1,10 +1,11 @@
 :root {
   color-scheme: dark;
-  --bg: #0d1117; --card: #161b22; --card-head: #1c2128;
-  --border: #30363d; --border-bright: #3d444d;
-  --text: #e6edf3; --muted: #9da6b1;
-  --accent: #58a6ff; --accent-dim: #1f6feb;
-  --green: #3fb950; --amber: #d29922; --red: #ff9189;
+  /* Shared studio tokens first; each fallback is this page's current value, so a missing foundation leaves computed styles untouched. Values that differ from the approved contract stay as literals below (accent-dim, mono, shadow) and lane colors stay configured, never token-backed. */
+  --bg: var(--studio-color-page, #0d1117); --card: var(--studio-color-panel, #161b22); --card-head: var(--studio-color-raised, #1c2128);
+  --border: var(--studio-color-divider, #30363d); --border-bright: var(--studio-color-divider-emphasis, #3d444d);
+  --text: var(--studio-color-text, #e6edf3); --muted: var(--studio-color-text-muted, #9da6b1);
+  --accent: var(--studio-color-accent, #58a6ff); --accent-dim: #1f6feb;
+  --green: var(--studio-color-success, #3fb950); --amber: var(--studio-color-warning, #d29922); --red: var(--studio-color-danger-text, #ff9189);
   --mono: ui-monospace, SFMono-Regular, "SF Mono", Menlo, monospace;
   --shadow: 0 8px 24px #010409bb;
   background: var(--bg); color: var(--text);
@@ -55,7 +56,6 @@ input[type="search"] { min-width: 0; }
 .toolbarFindInput { width: min(340px, 100%); }
 .toolbarFindCount { min-width: 60px; text-align: center; color: var(--muted); }
 #repoSelect select { max-width: 240px; }
-@font-face { font-family: codicon; font-display: block; src: url("/explorer/codicon.ttf") format("truetype"); }
 .codicon { display: inline-block; font: 15px/1 codicon; }
 .codicon-search::before { content: "\ea6d"; }
 .codicon-history::before { content: "\ea82"; }
