@@ -171,7 +171,7 @@ export function createDictation({ workspace, canStart, onStatus, onFinal }) {
     try {
       // Start both browser permission/audio setup from the gesture. Don't dial during a permission prompt.
       const context = (attempt.context = new Context());
-      const capture = navigator.mediaDevices.getUserMedia({ audio: { channelCount: { ideal: 1 } } }).then((stream) => {
+      const capture = navigator.mediaDevices.getUserMedia({ audio: { channelCount: { ideal: 1 } } }).then(async (stream) => {
         if (active !== attempt) {
           for (const track of stream.getTracks()) track.stop();
           return;
@@ -182,8 +182,11 @@ export function createDictation({ workspace, canStart, onStatus, onFinal }) {
             if (attempt.stream === stream) settle(attempt, "microphone disconnected", true);
           }, { once: true });
         }
+        // The gesture-time resume can still be pending after the browser grants permission.
+        if (context.state !== "running") await context.resume();
       });
-      await Promise.all([capture, context.resume(), context.audioWorklet.addModule(WORKLET.href)]);
+      void context.resume().catch(() => {});
+      await Promise.all([capture, context.audioWorklet.addModule(WORKLET.href)]);
       if (active === attempt) connect(attempt);
     } catch (error) {
       settle(attempt, error?.name === "NotAllowedError" ? "microphone permission denied" : "could not start dictation", true);

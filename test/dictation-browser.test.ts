@@ -113,7 +113,7 @@ class CaptureNode extends EventTarget {
 }
 
 type Stream = { getTracks(): Track[]; getAudioTracks(): Track[] };
-function browser(t: TestContext) {
+function browser(t: TestContext, resume = async (context: { state: string }) => { context.state = "running"; }) {
 	const sockets: Socket[] = [];
 	const nodes: CaptureNode[] = [];
 	const tracks: Track[] = [];
@@ -124,9 +124,11 @@ function browser(t: TestContext) {
 	class Context {
 		constructor() { contexts.push(this); }
 		get audioWorklet() { return { addModule: async () => {} }; }
-		resume = async () => {};
+		state = "suspended";
+		resumes = 0;
+		resume = () => { this.resumes++; return resume(this); };
 		closes = 0;
-		close = async () => { this.closes++; };
+		close = async () => { this.closes++; this.state = "closed"; };
 		source = {
 			connected: false,
 			connect: () => { this.source.connected = true; },
@@ -167,6 +169,25 @@ function browser(t: TestContext) {
 	return { dictation, start, contexts, tracks, sockets, nodes, grants, statuses, finals };
 }
 
+test("a pending gesture-time resume is retried once permission grants a stream", async (t) => {
+	const { dictation, contexts, sockets, grants, statuses, tracks } = browser(t, async (context) => {
+		if (contexts[0].resumes === 1) return new Promise(() => {});
+		context.state = "running";
+	});
+	assert.equal(dictation.pressKey("one", "KeyM"), true);
+	assert.equal(contexts[0].resumes, 1, "resume is first requested from the gesture");
+	await setImmediate();
+	assert.equal(sockets.length, 0, "permission is still pending");
+	grants[0]();
+	await setImmediate();
+	assert.equal(contexts[0].resumes, 2, "resume is retried after permission");
+	assert.equal(sockets.length, 1, "the first promise may still be pending");
+	sockets[0].ready();
+	assert.equal(statuses.at(-1)?.phase, "recording");
+	dictation.cancel();
+	assert.equal(tracks[0].stops, 1);
+});
+
 test("release before permission or relay readiness cannot commit, even if a new owner starts", async (t) => {
 	const { dictation, tracks, sockets, contexts, grants, statuses, finals } = browser(t);
 	assert.equal(dictation.pressKey("one", "KeyM"), true);
@@ -177,11 +198,13 @@ test("release before permission or relay readiness cannot commit, even if a new 
 	grants[0]();
 	await setImmediate();
 	assert.equal(tracks[0].stops, 1);
+	assert.equal(contexts[0].resumes, 1, "late permission must not resume a cancelled context");
 	assert.equal(sockets.length, 0, "pending permission never dials");
 	assert.equal(dictation.owns("two"), true);
 	grants[1]();
 	await setImmediate();
 	assert.equal(sockets[0].url.href, "wss://studio.example/dictation?workspace=board");
+	assert.equal(contexts[1].resumes, 1, "a running context does not need a retry");
 	assert.equal(tracks[1].stops, 0);
 	assert.equal(dictation.releaseKey("KeyM"), true);
 	sockets[0].ready();

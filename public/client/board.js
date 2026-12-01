@@ -4685,6 +4685,7 @@ function applyMessage(data, quiet = false) {
 }
 
 function clearBoard() {
+  dictation.cancel();
   // The cards go with their chips, and a drawing left hanging off a detached chip would never hear the
   // pointer leave it: a removed element fires no `mouseleave`.
   hideFlowPeek();
@@ -5499,6 +5500,10 @@ function saveLayout(cardId, rect, mini, pinned) {
  * exactly as it was. Only the header stays on the canvas.
  */
 function setMini(card, mini) {
+  if (mini && !mobileOn()) {
+    const inst = byId.get(card.dataset.id)?.composer;
+    if (inst) dictation.cancel(inst);
+  }
   card.classList.toggle("mini", mini);
   card.dataset.mini = mini ? "1" : "0";
   const button = card.querySelector(".min");
@@ -9023,6 +9028,8 @@ function wireComposer(inst) {
     if (atInst === inst) closeAtPick();
   });
   inst.msg.addEventListener("keydown", (event) => {
+    // Candidate selection belongs to the IME, including browsers that report it as key code 229.
+    if (event.isComposing || event.keyCode === 229) return;
     // The `@` list owns the keys it puts on screen: Enter takes its row, Escape shuts it without
     // giving the keyboard back, and neither may reach the send and blur below.
     if (atPickKey(inst, event)) return;
