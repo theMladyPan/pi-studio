@@ -7,6 +7,7 @@ import { createGitDrawer } from "./git-drawer.js";
 // The terminal drawer is a module of its own beside it: the panel, the socket to the daemon's
 // shell and the vendored terminal screen are a single subject, served by the same one rule.
 import { createTerminalDrawer } from "./terminal-drawer.js";
+import { createDictation } from "./dictation.js";
 // The kontainer drawer is the third of its kind: the Docker/Podman topology, the stats cadence the
 // human picked and the sheets that act on a container are one subject, behind the same one rule.
 import { createKontainerDrawer } from "./kontainer-drawer.js";
@@ -48,6 +49,20 @@ const resetBtn = document.getElementById("reset");
 // board route has to carry it.
 const workspace = (location.pathname.match(/^\/w\/([0-9a-f]{6,64})\/?$/) || [])[1] || "";
 const auth = workspace ? `workspace=${encodeURIComponent(workspace)}` : "";
+const dictation = createDictation({
+  workspace,
+  canStart: (inst) => dictationTarget(inst) && !inst.mic.hidden && !inst.send.disabled,
+  onStatus: dictationStatus,
+  onFinal: insertDictation,
+});
+addEventListener("blur", () => dictation.cancel());
+addEventListener("pagehide", () => dictation.cancel());
+document.addEventListener("visibilitychange", () => {
+  if (document.hidden) dictation.cancel();
+});
+document.addEventListener("keydown", (event) => {
+  if (event.key === "Escape") dictation.cancel();
+}, true);
 // A link written as `[[board/key]]` opens that board's page with the card it names in `?jump=`, and the
 // first snapshot takes the reader there. Read once, so the address stops carrying it after that.
 let pendingJump = new URLSearchParams(location.search).get("jump") || "";
@@ -4422,6 +4437,7 @@ function paintCard(entry, data) {
     return;
   }
   entry.data = data;
+  if (entry.composer) syncDictation(entry.composer);
   // The pin is the server's word, so a reload paints the card the way the click left it.
   setPinned(entry.card, data.pinned === true);
   if (entry.editing) return;
@@ -4750,6 +4766,7 @@ function dropCard(entry) {
   // with a field takes its words with it, so they are put aside under its id for a card put back later.
   const held = record.composer;
   if (held) {
+    dictation.cancel(held);
     parkDraft(held);
     // A dropped card keeps no measure: the observer would hold the field it can no longer reach.
     held.growWatch?.disconnect();
@@ -5293,6 +5310,7 @@ function openMobileCard(id) {
   if (!mobileOn()) return false;
   const entry = byId.get(id);
   if (!entry) return false;
+  if (mobileId !== id) dictation.cancel();
   if (!mobileId) pickerScroll = mobileScrollEl.scrollTop;
   mobileId = id;
   lastMobileId = id;
@@ -5319,6 +5337,7 @@ function openMobileCard(id) {
  */
 function backMobile() {
   if (!mobileId) return;
+  dictation.cancel();
   mobileId = null;
   document.body.classList.remove("mobile-open");
   for (const cardEl of cards) cardEl.classList.remove("mobile-open");
@@ -5446,7 +5465,10 @@ function mobileBreakpoint() {
   }
   renderMobilePicker();
 }
-mobileMql.addEventListener("change", mobileBreakpoint);
+mobileMql.addEventListener("change", () => {
+  dictation.cancel();
+  mobileBreakpoint();
+});
 
 // A narrow tab starts at the picker, never inside a card.
 if (mobileOn()) mobileBreakpoint();
@@ -6645,7 +6667,7 @@ mapCanvas.addEventListener("pointerdown", (event) => {
 /**
  * The switches the page answers for rather than the daemon: a leaf that carries no route to write holds no
  * value a board could keep, so the page says what it is doing and takes the press. The overview map is the
- * only one, and `m` is the same press as its row.
+ * only one.
  *
  * `leaf` is the row drawn for it while the settings panel is open, so the two never disagree about what
  * the map is doing.
@@ -6660,9 +6682,8 @@ function paintMapBtn() {
 }
 
 /**
- * The map is a session's choice: it starts on at every load, and `m` or the header button hides it
- * until the next one. Nothing is stored, so a stray keypress cannot leave the board without a map
- * that no press on the board explains.
+ * The map is a session's choice: it starts on at every load, and the Canvas setting can hide it
+ * until the next one.
  */
 function setMap(on) {
   mapOn = on;
@@ -8793,6 +8814,46 @@ const fieldUsable = (inst) => {
   return !held || held.data?.status !== "stopped";
 };
 
+function dictationTarget(inst) {
+  return inst.key && composers.get(inst.key) === inst && inst.root.isConnected && fieldUsable(inst) &&
+    !inst.msg.disabled && !inst.msg.readOnly && (!mobileOn() || mobileId === inst.key);
+}
+
+function syncDictation(inst) {
+  const usable = inst.entry?.data.type === "sticky" && fieldUsable(inst) && !inst.msg.disabled && !inst.msg.readOnly;
+  if (!usable) dictation.cancel(inst);
+  // Configuration applies to the next socket; keep the stop control on an active recording.
+  inst.mic.hidden = !usable || !dictation.available || !(dictation.owns(inst) || boardMetaCache.dictationAvailable === true);
+}
+
+function dictationStatus(inst, phase, hint, bad) {
+  inst.mic.dataset.state = phase;
+  inst.mic.title = phase === "idle" ? "dictate into this draft" : hint;
+  inst.send.disabled = phase !== "idle";
+  inst.dictationHint = phase === "idle" ? "" : hint;
+  if (phase === "idle") syncDictation(inst);
+  if (hint && phase === "idle") hintLine(hint, bad, inst);
+  else sayHint(inst, phase === "idle" && !linkUp ? "offline" : hint, phase === "idle" && !linkUp);
+}
+
+function insertDictation(inst, text) {
+  if (!dictationTarget(inst)) return false;
+  const field = inst.msg;
+  const draft = field.value;
+  const atEnd = document.activeElement === field && field.selectionStart === draft.length && field.selectionEnd === draft.length;
+  // Dictation ends as text here. If Pi supports native audio, attach it at explicit Send instead of inserting a transcript.
+  const separator = draft && !/\s$/.test(draft) ? " " : "";
+  field.setRangeText(separator + text, draft.length, draft.length, "preserve");
+  if (/^[!/]/.test(field.value) && !field.value.includes("\n")) field.setRangeText(" ", 0, 0, "preserve");
+  if (atEnd) field.setSelectionRange(field.value.length, field.value.length);
+  // Keep the draft as prose even if a later edit removes the protective space or joins two lines.
+  inst.dictated = true;
+  if (atInst === inst) closeAtPick();
+  if (cmdInst === inst) closeCmdPick();
+  growComposer(inst);
+  return true;
+}
+
 /** The same field, only if the board can still send through it. */
 const usableField = (inst) => (inst && fieldUsable(inst) ? inst : null);
 
@@ -8841,6 +8902,7 @@ function growComposer(inst) {
   // height its CSS gives it at that moment only: a drag the human made on a box that never had words stays,
   // because no clear has happened to hand the sizing back. A clear lands even while the corner is held.
   const words = field.value !== "";
+  if (!words && inst.dictated) inst.dictated = false;
   const emptied = inst.filled && !words;
   inst.filled = words;
   if (emptied) {
@@ -8877,6 +8939,7 @@ function makeComposer(entry) {
     entry: entry ?? null,
     root,
     msg: root.querySelector(".msg"),
+    mic: root.querySelector(".dictate"),
     send: root.querySelector(".send"),
     stopBtn: root.querySelector(".stop"),
     hintEl: root.querySelector(".hintline"),
@@ -8979,10 +9042,16 @@ function wireComposer(inst) {
     }
     if (event.key === "Enter" && !event.shiftKey) {
       event.preventDefault();
-      void sendMessage(inst);
+      // A held Enter must not submit newly transcribed words when the send lock disappears.
+      if (!event.repeat || !inst.dictated) void sendMessage(inst);
     }
   });
-  inst.msg.addEventListener("input", () => {
+  inst.msg.addEventListener("input", (event) => {
+    // Undo/redo can bring old dictated words back after the draft was cleared. A freshly typed
+    // command marker that replaces the entire draft, on the other hand, carries none of those words.
+    if (inst.dictated !== undefined && /^(historyUndo|historyRedo)$/.test(event.inputType)) inst.dictated = true;
+    if (inst.dictated && event.inputType === "insertText" && !event.isComposing &&
+        (event.data === "!" || event.data === "/") && inst.msg.value === event.data) inst.dictated = false;
     typedInAtPick(inst);
     typedInCmdPick(inst);
     growComposer(inst);
@@ -9073,6 +9142,7 @@ function wireComposer(inst) {
     inst.msg.focus();
     takeDropped(inst, event.dataTransfer);
   });
+  if (inst.entry) dictation.bindButton(inst, inst.mic, mobileOn);
   inst.send.addEventListener("click", () => void sendMessage(inst));
   inst.stopBtn.addEventListener("click", () => void stopRun(inst));
   inst.modeBtn.addEventListener("click", () => {
@@ -9139,6 +9209,10 @@ window.addEventListener("drop", (event) => {
  * taken for nothing. `hidden` is what makes an empty line cost the row neither width nor gap.
  */
 function sayHint(into, text, bad = false) {
+  if (into.dictationHint) {
+    text = into.dictationHint;
+    bad = false;
+  }
   // Off the accessibility tree first, so the words go into a live region the reader can already see.
   into.hintEl.hidden = !text;
   into.hintEl.textContent = text;
@@ -9371,6 +9445,7 @@ function parkDraft(inst) {
   if (!inst) return;
   const held = {
     text: inst.msg.value, images: [...inst.images], picked: [...inst.picked], named: [...inst.named],
+    dictated: inst.dictated,
     // A height the human dragged is part of the draft: the field put back must not grow over it.
     dragged: inst.dragged, height: inst.dragged ? inst.msg.style.height : "",
   };
@@ -9384,6 +9459,7 @@ function restoreDraft(inst) {
   const held = drafts.get(inst.key);
   if (!held) return;
   inst.msg.value = held.text ?? "";
+  inst.dictated = held.dictated;
   inst.images.splice(0, inst.images.length, ...(held.images ?? []));
   inst.picked.clear();
   for (const [path, meta] of held.picked ?? []) inst.picked.set(path, meta);
@@ -10529,7 +10605,7 @@ const SHORTCUTS = [
       { keys: "d", does: "open the source control drawer, and press it again to roll it up" },
       { keys: "shift+f", does: "fit every card on the screen" },
       { keys: "0", does: "back to real size, 100%" },
-      { keys: "m", does: "hide or show the small overview map" },
+      { keys: "hold m", does: "dictate into the active thread's draft when enabled; release to stop" },
       { keys: "n", does: "jump to the next new card or waiting question" },
       { keys: "o", does: "flip the thread order, newest first or oldest first" },
       { keys: "g", does: "roll the git graph down, and press it again to roll it up" },
@@ -14743,6 +14819,7 @@ const CMD_GROUPS = [
  * the name, so the arguments typed after a pick leave the list shut.
  */
 function cmdQuery(inst) {
+  if (inst.dictated) return null;
   const value = inst.msg.value;
   if (!value.startsWith("/") || /\s/.test(value)) return null;
   return value.slice(1);
@@ -15076,7 +15153,7 @@ async function messageBody(fields, images) {
 }
 
 async function sendMessage(inst = activeComposer) {
-  if (!inst || inst.send.disabled) return;
+  if (!inst || inst.send.disabled || dictation.owns(inst)) return;
   // Enter fires again while the first send is in flight; a second body would carry a new id,
   // slip past the server's duplicate guard and deliver the message twice. A paste or a drop is read after
   // the event that made it, so the button is claimed before that wait too: a message sent one instant after
@@ -15090,11 +15167,11 @@ async function sendMessage(inst = activeComposer) {
     // A `!` at the very front of a one-line draft is the shell, the way it is in a console pi. A draft with a
     // newline in it is prose that happens to start with `!` — nobody types a two-line command — and stays a
     // message, and a space before the `!` is a message too, so "!important" in a sentence is never run.
-    if (draft.startsWith("!") && !draft.includes("\n")) return runCommand(inst, draft, draft.slice(1).trim());
+    if (!inst.dictated && draft.startsWith("!") && !draft.includes("\n")) return await runCommand(inst, draft, draft.slice(1).trim());
     // A `/` at the very front of a one-line draft is a command pi runs in this thread, the way its own
     // console reads it. A draft with a newline stays a message, and so does one written in a bar that has
     // no thread behind it: there is nothing there to run a command in, which is why the chip is hidden too.
-    if (cardOf(inst) && draft.startsWith("/") && !draft.includes("\n")) return runSlash(inst, draft);
+    if (!inst.dictated && cardOf(inst) && draft.startsWith("/") && !draft.includes("\n")) return await runSlash(inst, draft);
     const text = inst.picked.size === 0 ? typed : `${typed}${typed ? "\n\n" : ""}${pickedPathsText(inst)}`;
     // What this message carries, so a pick or a keystroke made while it travels is still there.
     const sentPaths = [...inst.picked.keys()];
@@ -15657,15 +15734,22 @@ document.addEventListener("keydown", (event) => {
   markChoice(record, Number(event.key) - 1);
 });
 
-// The board is drivable without a mouse: `f` frames it, `0` is real size, `m` the map, `n` is
-// what is next. The composer keeps its plain letters, because a field the user is typing in is
-// never read.
+// The board is drivable without a mouse: `0` is real size and `n` is what is next.
+// A field the user is typing in keeps its plain letters.
 document.addEventListener("keydown", (event) => {
   if (event.metaKey || event.ctrlKey || event.altKey) return;
   if (typingSomewhere()) return;
   // A surface of the files drawer and the `@` list are their own: a board letter would move what is
   // out of reach.
   if (panelUp() || openSheet() || !atPick.hidden || drawerSurface()) return;
+  if (event.key.toLowerCase() === "m") {
+    if (event.shiftKey || event.repeat || event.isComposing || event.keyCode === 229 || event.defaultPrevented || mobileOn()) return;
+    if (document.activeElement?.closest("select, [contenteditable], [role='textbox']") || !cmdPick.hidden || !runtimePick.hidden || !pePanel.hidden || !trPanel.hidden) return;
+    const active = world.querySelector(".card.active");
+    const inst = active ? byId.get(active.dataset.id)?.composer : null;
+    if (inst && !active.classList.contains("mini") && isVisible(active) && dictation.pressKey(inst, event.code || "m")) event.preventDefault();
+    return;
+  }
   // `f`, `a` and `d` are the drawers, and `shift+f` is the fit they took `f` from. One list decides,
   // so a letter the drawer owns never also moves the board.
   const letter = explorerCore.boardLetter(event.key, { shift: event.shiftKey });
@@ -15691,9 +15775,6 @@ document.addEventListener("keydown", (event) => {
   if (event.key === "0") {
     event.preventDefault();
     resetZoom();
-  } else if (event.key === "m") {
-    event.preventDefault();
-    setMap(!mapOn);
   } else if (event.key === "n") {
     event.preventDefault();
     jumpToFresh();
@@ -15708,6 +15789,11 @@ document.addEventListener("keydown", (event) => {
     void startThread();
   }
 });
+
+// The matching release finishes the original hold even if a field now owns the keyboard.
+addEventListener("keyup", (event) => {
+  if (dictation.releaseKey(event.code || event.key.toLowerCase())) event.preventDefault();
+}, true);
 
 // `g` rolls the git graph down over the board, and the drawer's own handler rolls it up: this one only
 // opens. It waits for the panels and the drawers' own surfaces the way the letters above do, because a
@@ -15840,6 +15926,7 @@ function applyMeta(meta) {
     : `${meta.cwd || folder} · port ${meta.port}`;
   setBaseTitle(meta.instance ? `pi - ${folder} · ${meta.instance}` : `pi - ${folder}`);
   boardMetaCache = meta;
+  for (const inst of composers.values()) syncDictation(inst);
   paintFooter();
   // The context chip carries the compact action, so it is hidden outright when there is no
   // figure to show rather than left as a button with nothing in it.

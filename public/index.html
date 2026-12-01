@@ -7,6 +7,7 @@
 <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
 <!-- Shared roles first, so the board and kontainer sheets can alias onto them; there is no blanket rule there. -->
 <link rel="stylesheet" href="/client/styles/tokens.css" />
+<link rel="stylesheet" href="/client/styles/primitives.css" />
 <!-- The board's own sheet: the rules lifted out of the inline block, in the same order, linked where
      that block sat, so they still come before the kontainer drawer's sheet and xterm's. -->
 <link rel="stylesheet" href="/client/styles/board.css" />
@@ -211,7 +212,15 @@
       <div class="refs" hidden></div>
       <div class="paths"></div>
       <div class="shots"></div>
-      <textarea class="msg" rows="1" placeholder="message the agent…  (enter sends, shift+enter for a new line, drop a file or a card on a message field to reference it)"></textarea>
+      <div class="input-row">
+        <textarea class="msg" rows="1" placeholder="message the agent…  (enter sends, shift+enter for a new line, drop a file or a card on a message field to reference it)"></textarea>
+        <button class="dictate studio-control" type="button" title="dictate into this draft" aria-label="dictate into this draft" hidden>
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true">
+            <rect x="9" y="2" width="6" height="12" rx="3" />
+            <path d="M5 10v1a7 7 0 0 0 14 0v-1M12 18v4m-3 0h6" />
+          </svg>
+        </button>
+      </div>
     </div>
     <div class="side">
       <div class="modes">
