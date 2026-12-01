@@ -22,7 +22,6 @@
  * Writes in this file are serialised per repository by a small guard: one git change at a time, and
  * a second press while one is in flight is refused with a reason rather than queued behind it.
  */
-import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import { existsSync, lstatSync, readFileSync, realpathSync, statSync } from "node:fs";
 import { chmod, rm, writeFile, rename } from "node:fs/promises";
@@ -31,6 +30,7 @@ import { join } from "node:path";
 import { randomUUID } from "node:crypto";
 import { runGit } from "./exec.ts";
 import { piCli } from "../child/argv.ts";
+import { runOneShot } from "../child/one-shot.ts";
 import { helperModel } from "../workspaces.ts";
 
 /** One file as the panel draws it: its path from the repository root and the letter on its right. */
@@ -291,33 +291,9 @@ export async function sourceControlCommit(folder: string, message: unknown): Pro
 	}
 }
 
-/** One single-answer pi run: no tools, no session, no extensions, and a hard ceiling on time. */
+/** One single-answer pi run: no tools, no session, no extensions, and a hard ceiling on time. The run itself is shared in `child/one-shot.ts` with the git error explanation; this adapter only carries the draft's own timeout and byte cap. */
 function runDraft(cli: { command: string; args: string[] }, folder: string, prompt: string, model: string): Promise<string> {
-	return new Promise((resolve, reject) => {
-		const child = spawn(
-			cli.command,
-			[...cli.args, "-p", "--no-session", "--no-tools", "--no-extensions", "--no-skills", "--no-context-files", "--model", model, "--thinking", "off", prompt],
-			{ cwd: folder, stdio: ["ignore", "pipe", "pipe"] },
-		);
-		const out: Buffer[] = [];
-		const err: Buffer[] = [];
-		let bytes = 0;
-		const timer = setTimeout(() => child.kill("SIGKILL"), DRAFT_TIMEOUT_MS);
-		child.stdout.on("data", (chunk: Buffer) => {
-			bytes += chunk.length;
-			if (bytes <= DRAFT_BYTES) out.push(chunk);
-		});
-		child.stderr.on("data", (chunk: Buffer) => err.push(chunk));
-		child.on("error", (error) => {
-			clearTimeout(timer);
-			reject(error);
-		});
-		child.on("close", (code) => {
-			clearTimeout(timer);
-			if (code !== 0) return reject(new Error(Buffer.concat(err).toString().trim() || `pi stopped with ${code}`));
-			resolve(Buffer.concat(out).toString());
-		});
-	});
+	return runOneShot(cli, folder, prompt, model, { timeoutMs: DRAFT_TIMEOUT_MS, maxBytes: DRAFT_BYTES });
 }
 
 /** The capped summary of the staged diff a draft is allowed to read. */
