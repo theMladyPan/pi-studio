@@ -11,6 +11,7 @@
 - fix: Step the composer's token meter during a run — each finished turn now folds its provider-reported usage into the thread's totals and context, so the figure between tool calls reflects what the run has spent so far; the settle-time session stats read still reconciles at the end, correcting for tool and compaction usage the per-turn fold cannot see. [t-32749a78]
 
 - fix: Centralize first-party app visual tokens and icon fonts, extract the board stylesheet, and connect renderer defaults to shared styles. Use the shared palette, type roles, focus rings, and clearer field borders across the board and app surfaces, including a blue Unlock action. [t-9bf1516a] [t-050f0084] [t-7f848f0c] [t-3717b144] [t-59e9317e] [t-8e8ead8b] [t-ab23269b] [t-bfc0a68a] [t-5be90956] [t-bf4be1ae] [t-3ff675bf] [t-923d4eee]
+- fix: Keep a malformed, oversized or literal-null body from stopping every run on POST /stop — a readJson 400/413 now ends the request with that one error, a literal `null` is answered 400 instead of stop-all, and an empty or object body still stops all runs or the named run. [t-28d87e35]
 
 ## [0.11.2] - 2026-11-26
 
