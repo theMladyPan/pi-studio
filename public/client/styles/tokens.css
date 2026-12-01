@@ -1,0 +1,72 @@
+/* pi-studio shared visual tokens — the approved contract, linked first so local sheets override.
+   No blanket element rules live here: only :root custom properties and the shared icon faces,
+   so a page that never opts into primitives paints exactly as before.
+   Values below are the converged defaults from docs/visual-unification-plan.md. Where a surface
+   still paints a legacy value, it keeps a scoped alias to that value; this sheet never
+   redefines a legacy name. Runtime geometry (zoom, drawer sizes) is not a token.
+   Fonts keep the existing names and glyphs; sizes and per-icon metrics stay with each consumer. */
+:root {
+  /* Surfaces: page, panel, raised, inset, hover. */
+  --studio-color-page: #0d1117;
+  --studio-color-panel: #161b22;
+  --studio-color-raised: #1c2128;
+  --studio-color-inset: #090d13;
+  --studio-color-surface-hover: #21262d;
+  /* Dividers vs field edges: decorative lines use divider; a control edge uses
+     control-border (#657285) so it stays visible on panel/raised/hover fills. */
+  --studio-color-divider: #30363d;
+  --studio-color-divider-emphasis: #3d444d;
+  --studio-color-control-border: #657285;
+  /* Text: main, muted, and dark text on a solid action fill (the page color). */
+  --studio-color-text: #e6edf3;
+  --studio-color-text-muted: #9da6b1;
+  --studio-color-on-solid: #0d1117;
+  /* Status: action/focus, success, warning, error text, destructive fill, needs-answer. */
+  --studio-color-accent: #58a6ff;
+  --studio-color-success: #3fb950;
+  --studio-color-warning: #d29922;
+  --studio-color-danger-text: #ff9189;
+  --studio-color-danger-strong: #f85149;
+  --studio-color-needs-human: #db61a2;
+  /* Tints: the matching hue at 12% opacity; danger uses the strong red. rgba() (not
+     color-mix) so canvas/SVG renderers receive a concrete paint value. */
+  --studio-color-accent-subtle: rgba(88, 166, 255, .12);
+  --studio-color-warning-subtle: rgba(210, 153, 34, .12);
+  --studio-color-danger-subtle: rgba(248, 81, 73, .12);
+  --studio-color-needs-human-subtle: rgba(219, 97, 162, .12);
+  /* Border and focus: control hairline, focus ring width/offset, disabled dim. */
+  --studio-border-width: 1px;
+  --studio-focus-width: 2px;
+  --studio-focus-offset: 2px;
+  --studio-disabled-opacity: .45;
+  /* Shadows: card and popover. */
+  --studio-shadow-card: 0 8px 24px rgb(1 4 9 / .5);
+  --studio-shadow-popover: 0 18px 40px rgb(0 0 0 / .55);
+  /* Corners: inline, control, panel, pill. */
+  --studio-radius-small: 4px;
+  --studio-radius-control: 6px;
+  --studio-radius-panel: 10px;
+  --studio-radius-pill: 999px;
+  /* Spacing scale. */
+  --studio-space-xs: 4px;
+  --studio-space-s: 8px;
+  --studio-space-m: 12px;
+  --studio-space-l: 16px;
+  --studio-space-xl: 24px;
+  /* Type sizes and line heights. */
+  --studio-type-label: 12px;
+  --studio-type-dense: 13px;
+  --studio-type-ui: 14px;
+  --studio-type-title: 16px;
+  --studio-leading-ui: 1.5;
+  --studio-leading-code: 1.45;
+  /* Font stacks. */
+  --studio-font-ui: system-ui, -apple-system, "Segoe UI", sans-serif;
+  --studio-font-mono: ui-monospace, SFMono-Regular, "SF Mono", Menlo, Consolas, "DejaVu Sans Mono", monospace;
+}
+
+/* Shared icon faces, without merging their glyph sets: same-origin sources the daemon already
+   serves, same family names consumers already reference. The .codicon class and its glyphs
+   stay local so per-surface sizes do not shift. */
+@font-face { font-family: codicon; font-display: block; src: url("/explorer/codicon.ttf") format("truetype"); }
+@font-face { font-family: seti; font-display: block; src: url("/explorer/seti.woff") format("woff"); }

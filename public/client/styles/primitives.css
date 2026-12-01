@@ -1,0 +1,55 @@
+/* pi-studio opt-in primitives — linked between tokens.css and local CSS.
+   Nothing here paints until a surface adds the class, so linking this sheet
+   alone changes no computed style. Each recipe uses tokens only; consumers keep
+   their own geometry (font-size, padding, layout) in local CSS, which loads after
+   this file and may override any value below. The board's zoom-divided focus ring
+   is a local exception and never uses these recipes. */
+
+/* Control: native button/input/select/text area that carries the class. */
+.studio-control {
+  font-family: var(--studio-font-ui);
+  color: var(--studio-color-text);
+  background: var(--studio-color-panel);
+  border: var(--studio-border-width) solid var(--studio-color-control-border);
+  border-radius: var(--studio-radius-control);
+}
+.studio-control:hover:not(:disabled):not([aria-disabled="true"]) {
+  background: var(--studio-color-surface-hover);
+  border-color: var(--studio-color-divider-emphasis);
+}
+.studio-control:disabled,
+.studio-control[aria-disabled="true"] {
+  opacity: var(--studio-disabled-opacity);
+}
+
+/* Panel: card, popover body or drawer body that carries the class.
+   Shadow is the card elevation; a floating popover adds shadow-popover locally. */
+.studio-panel {
+  background: var(--studio-color-panel);
+  color: var(--studio-color-text);
+  border: var(--studio-border-width) solid var(--studio-color-divider);
+  border-radius: var(--studio-radius-panel);
+  box-shadow: var(--studio-shadow-card);
+}
+
+/* Badge: small pill label that carries the class. Tone (accent/warning/danger)
+   stays local via the tint tokens; the base is neutral. */
+.studio-badge {
+  display: inline-flex;
+  align-items: center;
+  font-family: var(--studio-font-mono);
+  font-size: var(--studio-type-label);
+  color: var(--studio-color-text-muted);
+  background: var(--studio-color-panel);
+  border: var(--studio-border-width) solid var(--studio-color-divider);
+  border-radius: var(--studio-radius-pill);
+  white-space: nowrap;
+}
+
+/* Focus: add .studio-focus to any interactive element, or put .studio-control on
+   a native control, to get the shared ring. Offset is outside the element. */
+.studio-focus:focus-visible,
+.studio-control:focus-visible {
+  outline: var(--studio-focus-width) solid var(--studio-color-accent);
+  outline-offset: var(--studio-focus-offset);
+}
