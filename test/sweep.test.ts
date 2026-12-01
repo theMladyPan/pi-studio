@@ -1,72 +1,14 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { existsSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
-import { Readable } from "node:stream";
 import { test } from "node:test";
 import { cleanBoard, clearBoard, sweepTrees } from "../server/cards.ts";
 import { autoCloseChild, closeThread, onClose, onUndo } from "../server/routes/board/lifecycle.ts";
 import { CHILD_CLOSE_DELAY_MS, MAX_PUT_AWAY_CHILDREN } from "../server/limits.ts";
 import { ensureWorktree } from "../server/worktrees/make.ts";
-
-const git = (folder: string, ...args: string[]) =>
-	execFileSync("git", ["-C", folder, ...args], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim();
-
-/** A throwaway repository with one commit on `dev`. Never the human's. */
-function scratchRepo() {
-	const folder = mkdtempSync(join(tmpdir(), "pi-studio-sweep-"));
-	git(folder, "init", "-b", "dev");
-	git(folder, "config", "user.email", "test@example.invalid");
-	git(folder, "config", "user.name", "test");
-	writeFileSync(join(folder, "readme.md"), "hello\n");
-	git(folder, "add", ".");
-	git(folder, "commit", "-m", "first");
-	return folder;
-}
-
-/** A board no file backs, so nothing a sweep writes has a place to land. */
-function scratchBoard(repo: string) {
-	return {
-		id: "scratch",
-		folder: repo,
-		name: "scratch",
-		children: new Map(),
-		threads: new Map(),
-		cards: new Map(),
-		activity: [],
-		askers: new Map(),
-		trees: [] as any[],
-		trash: [],
-		saveTimer: null as any,
-		// No tab is listening: a route's broadcast goes to nobody rather than to undefined.
-		clients: new Set(),
-	};
-}
-
-/** A response a route can answer on, holding what it said so a test can read the status back. */
-function scratchRes() {
-	const res: { status: number; body: string; writeHead: (status: number) => void; end: (body: string) => void } = {
-		status: 0,
-		body: "",
-		writeHead(status) {
-			res.status = status;
-		},
-		end(body) {
-			res.body = body;
-		},
-	};
-	return res;
-}
-
-/** A request carrying the JSON body a route reads, as the wire would hand it over. */
-const jsonRequest = (body: unknown) => Readable.from([Buffer.from(JSON.stringify(body))]);
-
-/** The save a sweep schedules is dropped: this board is a literal, not a folder of JSON. */
-function unschedule(board: { saveTimer: any }) {
-	if (board.saveTimer) clearTimeout(board.saveTimer);
-	board.saveTimer = null;
-}
+import { git, scratchRepo } from "../test-support/git.ts";
+import { jsonRequest, scratchBoard, scratchRes, unschedule } from "../test-support/board.ts";
 
 /** A thread working in its own tree, with a commit of its own on a branch of its own. */
 function treeWithBranch(board: any, id: string, branch: string) {

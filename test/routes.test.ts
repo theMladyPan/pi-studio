@@ -9,6 +9,7 @@ import { describe, test } from "node:test";
 import { fileURLToPath } from "node:url";
 
 import { bootDaemon } from "../test-support/daemon.ts";
+import { writeManagedPi } from "../test-support/pi-stub.ts";
 import { MAX_WORKSPACE_PROMPT_CHARS } from "../server/limits.ts";
 import { removeTree } from "../test-support/temp.ts";
 import { MAX_TEMPLATE_CHARS } from "../server/routes/board/chips.ts";
@@ -1696,20 +1697,8 @@ describe("routes", { concurrency: 8 }, () => {
 
 	/** Write that stub into a temp folder shaped like the managed install the daemon drives. */
 	function stubPi(root: string) {
-		const version = "0.0.0-test";
-		const packageDir = join(root, "releases", version, "node_modules", "@earendil-works", "pi-coding-agent");
-		const bundle = join(packageDir, "dist", "bundle");
-		const cli = join(bundle, "cli.js");
-		mkdirSync(bundle, { recursive: true });
-		writeFileSync(join(root, "current-version"), `${version}\n`);
-		// The install carries its own manifest, so the stub is read as CommonJS whatever folder the temp
-		// root happened to be made in.
-		writeFileSync(join(packageDir, "package.json"), `${JSON.stringify({ name: "@earendil-works/pi-coding-agent", type: "commonjs" })}\n`);
-		writeFileSync(cli, STUB_PI);
-		// A stub that was not written would leave the daemon falling back to a real `pi` on PATH, which is
-		// the one thing a test may not start.
-		assert.ok(existsSync(cli), `the stub pi was not written to ${cli}`);
-		return { root, envFile: join(bundle, "child-env.json") };
+		const pi = writeManagedPi(root, STUB_PI);
+		return { root, envFile: join(pi.bundle, "child-env.json") };
 	}
 
 	/**

@@ -1,10 +1,11 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
+import { mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { removeTree } from "../test-support/temp.ts";
+import { writeManagedPi } from "../test-support/pi-stub.ts";
 
 /**
  * What the picker is told this machine can run.
@@ -32,13 +33,8 @@ process.exit(say.code ?? 0);
 /** Write that stub where the daemon's `piCli()` finds it, and hand back the file the next read obeys. */
 function stubPi() {
 	const root = mkdtempSync(join(tmpdir(), "pi-studio-model-stub-"));
-	const version = "0.0.0-test";
-	const bundle = join(root, "releases", version, "node_modules", "@earendil-works", "pi-coding-agent", "dist", "bundle");
-	mkdirSync(bundle, { recursive: true });
-	writeFileSync(join(root, "current-version"), `${version}\n`);
-	writeFileSync(join(bundle, "package.json"), `${JSON.stringify({ name: "@earendil-works/pi-coding-agent", type: "commonjs" })}\n`);
-	writeFileSync(join(bundle, "cli.js"), STUB_PI);
-	return { root, sayFile: join(bundle, "say.json") };
+	const pi = writeManagedPi(root, STUB_PI);
+	return { root, sayFile: join(pi.bundle, "say.json") };
 }
 
 /** What the next read of pi's table answers. A row is `[provider, model]` at its simplest. */

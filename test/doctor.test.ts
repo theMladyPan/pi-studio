@@ -13,6 +13,7 @@ import { dirname, join } from "node:path";
 import { after, test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { collectReport, formatReport, runDoctor } from "../server/doctor.ts";
+import { writeManagedPi } from "../test-support/pi-stub.ts";
 
 const root = dirname(dirname(fileURLToPath(import.meta.url)));
 const launcher = join(root, "bin", "pi-studio");
@@ -38,13 +39,7 @@ function program(dir: string, name: string, line: string): void {
 
 /** A managed pi install shaped the way the app looks for it, with a cli the finder accepts. */
 function managedPi(base: string): string {
-	const installRoot = join(base, "pi", "agent", "install");
-	const version = "9.9.9";
-	const cli = join(installRoot, "releases", version, "node_modules", "@earendil-works", "pi-coding-agent", "dist", "bundle", "cli.js");
-	mkdirSync(dirname(cli), { recursive: true });
-	writeFileSync(cli, "// the cli a thread is started with\n");
-	writeFileSync(join(installRoot, "current-version"), `${version}\n`);
-	return installRoot;
+	return writeManagedPi(join(base, "pi", "agent", "install"), "// the cli a thread is started with\n", "9.9.9").root;
 }
 
 type Machine = { binDir: string; env: NodeJS.ProcessEnv; restore: () => void };
