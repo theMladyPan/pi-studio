@@ -46,6 +46,8 @@ const forcedFull = shouldForceFull({ fullFlag });
 const syntaxFiles = [
 	"server.ts",
 	"public/client/board.js",
+	"public/client/dictation.js",
+	"public/client/dictation-worklet.js",
 	"public/client/drawer-common.js",
 	"public/client/git-drawer.js",
 	"public/client/logs-drawer.js",

@@ -932,11 +932,14 @@
      before it writes the height. A card that cannot hold ten lines has the last word
      (`--field-max`, set from the card's own height): the card clips whatever grows past it, so a field
      taller than its card would push its own drag corner out of the card, where nothing can grab it. */
+  .composer .input-row { display: flex; align-items: flex-start; }
+  .composer .input-row:has(.dictate:not([hidden])) {
+    background: var(--studio-color-inset); border-radius: var(--studio-radius-control);
+    box-shadow: inset 0 0 0 var(--studio-border-width) var(--studio-color-control-border);
+  }
+  .composer .input-row:has(.dictate:not([hidden])) textarea { background: transparent; border-color: transparent; }
   .composer textarea {
-    /* `flex: none`, not `flex: 1`: a zero flex basis would ignore the height the script and the corner set,
-       and the growth and the drag would look like they did nothing. The field is its own height between a
-       floor and the cap. */
-    flex: none; resize: vertical; font: var(--studio-type-dense)/1.45 var(--studio-font-ui); color: var(--text);
+    flex: 1 1 0; min-width: 0; resize: vertical; font: var(--studio-type-dense)/1.45 var(--studio-font-ui); color: var(--text);
     min-height: 52px; max-height: min(var(--field-max, 340px), calc(10 * 1.45em + 16px));
     background: var(--studio-color-inset); border: var(--studio-border-width) solid var(--studio-color-control-border); border-radius: var(--studio-radius-control); padding: 7px 9px;
   }
@@ -946,7 +949,19 @@
     font-size: 14px; padding: 8px 10px; max-height: min(calc(10 * 1.45em + 18px), 40vh);
   }
   .composer textarea:focus-visible { outline: var(--studio-focus-width) solid var(--accent); outline-offset: var(--studio-focus-offset); }
-  #world .composer textarea:focus-visible { outline-width: calc(var(--studio-focus-width) / var(--zoom, 1)); outline-offset: calc(var(--studio-focus-offset) / var(--zoom, 1)); }
+  #world .composer :is(textarea, .dictate):focus-visible { outline-width: calc(var(--studio-focus-width) / var(--zoom, 1)); outline-offset: calc(var(--studio-focus-offset) / var(--zoom, 1)); }
+  .composer .dictate {
+    display: grid; place-items: center; flex: none; width: 32px; height: 32px; padding: 0; margin: var(--studio-space-xs);
+    cursor: pointer; touch-action: none; user-select: none; -webkit-touch-callout: none;
+  }
+  .composer .dictate[hidden] { display: none; }
+  .composer .dictate svg { width: 18px; height: 18px; pointer-events: none; }
+  .composer .dictate:is([data-state="starting"], [data-state="finalizing"]) {
+    color: var(--studio-color-warning); border-color: currentColor;
+  }
+  .composer .dictate[data-state="recording"] {
+    color: var(--studio-color-danger-text); border-color: currentColor; background: var(--studio-color-danger-subtle);
+  }
   .composer .modes button { font: 11px var(--mono); color: var(--muted); background: #161b22;
     border: 1px solid var(--border); border-radius: 6px; padding: 3px 8px; cursor: pointer; }
   .composer .modes button.on { color: #0d1117; background: var(--accent); border-color: var(--accent); }
@@ -1748,6 +1763,7 @@
     #world > .card.mobile-open.mini .composer { display: flex; }
     #world > .card.mobile-open.mini .head { border-bottom: 1px solid var(--border); }
     #world > .card.mobile-open .min, #world > .card.mobile-open .resize { display: none; }
+    .composer .dictate { width: 44px; height: 44px; border-radius: var(--studio-radius-pill); }
     /* The tiles, two across, grouped by thread. Words the card already painted, written as text. */
     .mobile-tiles{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:9px}
     .mobile-tile{display:flex;flex-direction:column;gap:7px;min-width:0;min-height:112px;text-align:left;padding:10px;border:1px solid var(--border);border-radius:10px;overflow-wrap:anywhere}
