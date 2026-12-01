@@ -201,7 +201,9 @@ Not sending the draft does not undo the audio already relayed.
 1. In **Crossroads → Settings → API keys**, add a dedicated OpenAI key. Use Studio's own HTTPS
    listener or a signed-in tab on local loopback; a TLS-terminating reverse proxy is not accepted for
    key changes. You can replace or remove the key there without restarting. **Configured** means Studio
-   can read the key locally; it does not verify your OpenAI key or model.
+   can read the key locally; it does not verify your OpenAI key or model. On the same secure
+   connection, the API keys section shows a recognized prefix and the last four characters for
+   keys long enough to mask safely; the rest of the key is never shown.
 
    For shell provisioning instead, run on the Studio host as the daemon's user. The
    daemon reads `audio/openai.key` in its global state directory, not Pi's credentials or the service

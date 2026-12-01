@@ -123,6 +123,15 @@ function openAiKey(): string | undefined {
 	}
 }
 
+/** Display only known prefixes; leave at least four characters hidden between prefix and suffix. */
+export function openAiKeyStatus(): { configured: boolean; hint?: string } {
+	const key = openAiKey();
+	if (!key) return { configured: false };
+	const prefix = ["sk-proj-", "sk-svcacct-", "sk-"].find((candidate) => key.startsWith(candidate));
+	if (!prefix || key.length < prefix.length + 8) return { configured: true };
+	return { configured: true, hint: `${prefix}••••${key.slice(-4)}` };
+}
+
 export type AudioSettings = { transcriptionModel: string; keyConfigured: boolean; dictationAvailable: boolean };
 
 export function audioSettings(): AudioSettings {

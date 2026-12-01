@@ -368,6 +368,68 @@ test("key management requires a same-origin cookie on a safe transport and never
 	assert.deepEqual(daemon.dials(), []);
 });
 
+test("the key hint shows only a recognized prefix and four trailing characters on the key settings surface", async (t) => {
+	const daemon = await fixture(t).boot();
+	const route = "/settings/api-keys/openai";
+	const first = "sk-proj-middle-private-A1b2";
+	const second = "sk-svcacct-another-private-Z9y0";
+	const save = async (value: string | null, status: { configured: boolean; hint?: string }) => {
+		const res = await fetch(daemon.base + route, {
+			method: "POST",
+			headers: { ...daemon.headers, "content-type": "application/json" },
+			body: JSON.stringify({ key: value }),
+		});
+		assert.equal(res.status, 200);
+		assert.deepEqual(await res.json(), status);
+	};
+	const defaults = async (headers: Record<string, string>, suffix = "") => {
+		const res = await fetch(daemon.base + "/settings/defaults" + suffix, { headers });
+		assert.equal(res.status, 200);
+		assert.match(res.headers.get("cache-control") ?? "", /no-store/);
+		const text = await res.text();
+		assert.ok(!text.includes(first) && !text.includes(second));
+		const doc = JSON.parse(text) as SettingsDocument;
+		return doc.groups.find((group) => group.id === "apiKeys")?.fields?.[0];
+	};
+	await save(first, { configured: true, hint: "sk-proj-••••A1b2" });
+	const { cookie, origin } = daemon.headers;
+	assert.equal((await defaults({ cookie, "sec-fetch-site": "same-origin" }))?.credentialHint, "sk-proj-••••A1b2");
+	assert.equal((await defaults({ cookie, origin }))?.credentialHint, "sk-proj-••••A1b2");
+	const privateFrom: Record<string, string>[] = [
+		{ cookie },
+		{ cookie, origin: "http://other.invalid", "sec-fetch-site": "same-origin" },
+		{ cookie, "sec-fetch-site": "cross-site" },
+		{ cookie, origin, "x-forwarded-proto": "https" },
+	];
+	for (const headers of privateFrom) {
+		const field = await defaults(headers);
+		assert.equal(field?.value, true);
+		assert.equal(field?.credentialHint, undefined);
+	}
+	assert.equal((await defaults(daemon.headers, `?token=${daemon.token}`))?.credentialHint, undefined);
+	for (const outside of [
+		await daemon.get(`/settings/board?${daemon.workspace}`),
+		await daemon.get(`/state?${daemon.workspace}`),
+		await daemon.get("/logs"),
+		await daemon.post({ transcriptionModel: model }),
+	]) {
+		assert.equal(outside.status, 200);
+		const text = await outside.text();
+		assert.ok(!text.includes("A1b2") && !text.includes(first));
+	}
+	await save(second, { configured: true, hint: "sk-svcacct-••••Z9y0" });
+	assert.equal((await defaults(daemon.headers))?.credentialHint, "sk-svcacct-••••Z9y0");
+	await save("sk-1234A1b2", { configured: true, hint: "sk-••••A1b2" });
+	await save("sk-proj-short12", { configured: true });
+	assert.equal((await defaults(daemon.headers))?.credentialHint, undefined);
+	await save("unrecognized-key-value", { configured: true });
+	assert.equal((await defaults(daemon.headers))?.credentialHint, undefined);
+	await save(null, { configured: false });
+	const removed = await defaults(daemon.headers);
+	assert.equal(removed?.value, false);
+	assert.equal(removed?.credentialHint, undefined);
+});
+
 test("an upgrade requires the human cookie, same origin and one known workspace before dialing", async (t) => {
 	const daemon = await configured(t);
 	const { base, path, headers } = daemon;

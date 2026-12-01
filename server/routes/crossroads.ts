@@ -4,7 +4,7 @@
  * pickers.
  */
 import { answer, fail, readBody, readJson } from "../http.ts";
-import { audioSettings, MAX_KEY_BYTES, saveOpenAiKey, saveTranscriptionModel } from "../dictation.ts";
+import { audioSettings, MAX_KEY_BYTES, openAiKeyStatus, saveOpenAiKey, saveTranscriptionModel } from "../dictation.ts";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { CONTROL_CHARS, MAX_EDITOR_CHARS, SCRATCH_SETTLE_MS } from "../limits.ts";
 import { join, resolve } from "node:path";
@@ -287,7 +287,7 @@ export async function onSettingsOpenAiKey(req: IncomingMessage, res: ServerRespo
 	const result = saveOpenAiKey((body as { key: unknown }).key);
 	if (result === "invalid") return fail(res, 400, "invalid OpenAI key format");
 	if (result === "failed") return fail(res, 500, "could not update the private OpenAI key file");
-	answer(res, 200, { configured: audioSettings().keyConfigured });
+	answer(res, 200, openAiKeyStatus());
 }
 
 export async function onSettingsAudio(req: IncomingMessage, res: ServerResponse) {
@@ -306,7 +306,7 @@ export async function onSettingsAudio(req: IncomingMessage, res: ServerResponse)
 	answer(res, 200, { audio: audioSettings() });
 }
 
-export async function onSettingsDefaults(res) {
+export async function onSettingsDefaults(res, includeKeyHint: boolean) {
 	const publish = publishConfig();
 	// The control shows the address the daemon is actually on, flag and environment included, so a
 	// choice made outside the page never reads as a blank. A hand-edited stored address that the bind
@@ -322,7 +322,12 @@ export async function onSettingsDefaults(res) {
 		200,
 		settingsDocument({
 			scope: "defaults",
-			values: { ...activeHomeDefaults(), publish: { hosts: effective, allowPlainHttp: publish.allowPlainHttp }, audio: audioSettings() },
+			values: {
+				...activeHomeDefaults(),
+				publish: { hosts: effective, allowPlainHttp: publish.allowPlainHttp },
+				audio: audioSettings(),
+				openAiKeyHint: includeKeyHint ? openAiKeyStatus().hint : undefined,
+			},
 			title: "every new board",
 			subtitle: "what every board is born with",
 			foot: "a board keeps its own copy from the moment it is opened",

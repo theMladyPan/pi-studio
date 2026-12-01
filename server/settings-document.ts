@@ -78,6 +78,8 @@ export type SettingsField = {
 	browse?: string;
 	help?: string;
 	placeholder?: string;
+	/** Masked suffix preview for a credential; never a value to prefill the input. */
+	credentialHint?: string;
 	write?: { route: string; method?: "POST"; body: Record<string, string> };
 };
 
@@ -132,6 +134,7 @@ type SettingsValues = Partial<{
 	showReferences: string;
 	publish?: { hosts: string[]; allowPlainHttp: boolean };
 	audio?: AudioSettings;
+	openAiKeyHint?: string;
 }>;
 
 /**
@@ -350,7 +353,7 @@ function audioGroup(audio?: AudioSettings): SettingsGroup {
 	};
 }
 
-function apiKeysGroup(audio?: AudioSettings): SettingsGroup {
+function apiKeysGroup({ audio, openAiKeyHint }: SettingsValues): SettingsGroup {
 	return {
 		id: "apiKeys",
 		label: "API keys",
@@ -359,6 +362,7 @@ function apiKeysGroup(audio?: AudioSettings): SettingsGroup {
 			label: "OpenAI dictation key",
 			type: "credential",
 			value: audio?.keyConfigured ?? false,
+			credentialHint: audio?.keyConfigured ? openAiKeyHint : undefined,
 			help: "Used by Studio for dictation only. The saved key is never displayed.",
 			write: { route: "/settings/api-keys/openai", body: { key: "@value" } },
 		}],
@@ -375,7 +379,7 @@ export function settingsDocument({ scope, values, title, subtitle, foot }: Setti
 		subtitle,
 		foot,
 		groups: [
-			...(scope === "defaults" ? [generalGroup(values), apiKeysGroup(values.audio), audioGroup(values.audio)] : []),
+			...(scope === "defaults" ? [generalGroup(values), apiKeysGroup(values), audioGroup(values.audio)] : []),
 			{
 				id: "thread",
 				label: "thread",

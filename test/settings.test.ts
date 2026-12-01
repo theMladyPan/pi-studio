@@ -344,13 +344,14 @@ test("the defaults-only transcription field starts Off and takes a typed assignm
 	assert.deepEqual(field.write, { route: "/settings/audio", body: { transcriptionModel: "@value" } });
 	const transcriptionModel = "openai/example-family/example-transcriber";
 	const audio = { transcriptionModel, keyConfigured: true, dictationAvailable: true };
-	const configured = settingsDocument({ scope: "defaults", values: { audio }, ...LINES });
+	const configured = settingsDocument({ scope: "defaults", values: { audio, openAiKeyHint: "sk-proj-••••abcd" }, ...LINES });
 	const group = configured.groups.find((one) => one.id === "audio");
 	assert.match(group?.help ?? "", /API keys/);
 	assert.equal(byId.openAiKey.value, false);
 	const credential = configured.groups.find((one) => one.id === "apiKeys")?.fields?.[0];
 	assert.equal(credential?.type, "credential");
 	assert.equal(credential?.value, true);
+	assert.equal(credential?.credentialHint, "sk-proj-••••abcd");
 	assert.equal(group?.fields?.[0].value, transcriptionModel);
 	const board = settingsDocument({ scope: "board", values: { audio }, ...LINES });
 	assert.equal(board.groups.some((one) => one.id === "audio" || one.id === "apiKeys"), false);

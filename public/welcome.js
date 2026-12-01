@@ -1170,6 +1170,7 @@ import { groupPath, settingsWriteBody } from "./client/settings-tree.js";
     const remove = el("button", "cfg-prompt-save", "Remove key");
     save.type = remove.type = "button";
     const status = el("span", "cfg-field-help");
+    const hint = el("code", "cfg-field-help");
     const available = Boolean(field.write?.route) && (location.protocol === "https:" ||
       (location.protocol === "http:" && ["localhost", "127.0.0.1", "[::1]"].includes(location.hostname)));
     let busy = false;
@@ -1179,6 +1180,8 @@ import { groupPath, settingsWriteBody } from "./client/settings-tree.js";
       remove.disabled = input.disabled || !field.value;
       save.textContent = field.value ? "Replace key" : "Add key";
       status.textContent = busy ? "Saving…" : field.value ? "Configured" : "Not configured";
+      hint.textContent = !busy && field.value ? field.credentialHint ?? "" : "";
+      hint.hidden = !hint.textContent;
     }
     async function saveKey(removing) {
       if (removing ? remove.disabled : save.disabled) return;
@@ -1199,8 +1202,9 @@ import { groupPath, settingsWriteBody } from "./client/settings-tree.js";
             : response.status === 400 || response.status === 413 ? "Invalid key format or length." : "Could not update the key.");
           return;
         }
-        const { configured } = await response.json();
+        const { configured, hint: masked } = await response.json();
         field.value = configured === true;
+        field.credentialHint = typeof masked === "string" ? masked : undefined;
         refreshPreviews();
       } catch {
         showFieldError(entry, "Could not confirm the update. Reopen Settings to check the key status.");
@@ -1221,7 +1225,7 @@ import { groupPath, settingsWriteBody } from "./client/settings-tree.js";
     entry.set = () => { input.value = ""; paint(); };
     paint();
     actions.append(save, remove, status);
-    line.append(input, actions);
+    line.append(input, actions, hint);
     if (!available) line.append(el("span", "cfg-field-help", "Use Studio HTTPS or local loopback to change keys."));
     return line;
   }

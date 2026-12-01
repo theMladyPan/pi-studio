@@ -621,11 +621,16 @@ function requestHandler(req, res) {
 		// The same values as a document the settings page draws: the tree, this machine's catalogue, and
 		// pi's levels, so the page needs nothing else to render a control per setting.
 		if (req.method === "GET" && url.pathname === "/settings/defaults") {
-			await onSettingsDefaults(res);
+			const origin = credentialOrigin(req);
+			const includeKeyHint = caller.via === "cookie" && !url.searchParams.has("token") && origin !== null &&
+				(req.headers.origin === undefined || req.headers.origin === origin) &&
+				(req.headers["sec-fetch-site"] === "same-origin" ||
+					(req.headers["sec-fetch-site"] === undefined && req.headers.origin === origin));
+			await onSettingsDefaults(res, includeKeyHint);
 			return;
 		}
 		if (req.method === "POST" && url.pathname === "/settings/api-keys/openai") {
-			if (caller.via !== "cookie" || url.searchParams.has("token") || !credentialWriteOrigin(req)) {
+			if (caller.via !== "cookie" || url.searchParams.has("token") || !req.headers.origin || req.headers.origin !== credentialOrigin(req)) {
 				req.resume();
 				fail(res, 403, "API key changes require a same-origin browser session on Studio HTTPS or local loopback");
 				return;
@@ -1136,15 +1141,15 @@ function dictationOrigin(scheme: "http" | "https", authority: string) {
 }
 
 /** Do not trust proxy forwarding headers to upgrade cleartext into a credential channel. */
-function credentialWriteOrigin(req) {
-	const { host, origin } = req.headers;
+function credentialOrigin(req): string | null {
+	const { host } = req.headers;
 	const scheme = servedTlsOf(req) ? "https" : "http";
-	const expected = typeof host === "string" ? dictationOrigin(scheme, host) : null;
-	if (!expected || origin !== expected) return false;
-	if (scheme === "https") return true;
-	return !req.headers.forwarded && !req.headers["x-forwarded-host"] && !req.headers["x-forwarded-proto"] &&
+	const origin = typeof host === "string" ? dictationOrigin(scheme, host) : null;
+	if (!origin || scheme === "https") return origin;
+	const loopback = !req.headers.forwarded && !req.headers["x-forwarded-host"] && !req.headers["x-forwarded-proto"] &&
 		isLoopbackAddress(req.socket?.remoteAddress) &&
-		["localhost", "127.0.0.1", "[::1]"].includes(new URL(expected).hostname);
+		["localhost", "127.0.0.1", "[::1]"].includes(new URL(origin).hostname);
+	return loopback ? origin : null;
 }
 
 
