@@ -18,6 +18,7 @@ import { CHILD_INTEGRATION, INTEGRATION_DEFAULT } from "./integration.ts";
 import { THINKING_LEVELS } from "./models.ts";
 import { programOnPath } from "./paths.ts";
 import { LOOPBACK, localAddresses } from "./listen.ts";
+import type { AudioSettings } from "./dictation.ts";
 
 /**
  * The picker a leaf opens. A `select` says a value is one of a list, not what the list means, so the panel
@@ -130,6 +131,7 @@ type SettingsValues = Partial<{
 	showCharts: string;
 	showReferences: string;
 	publish?: { hosts: string[]; allowPlainHttp: boolean };
+	audio?: AudioSettings;
 }>;
 
 /**
@@ -331,6 +333,23 @@ function generalGroup(values: SettingsValues): SettingsGroup {
 	};
 }
 
+function audioGroup(audio?: AudioSettings): SettingsGroup {
+	return {
+		id: "audio",
+		label: "audio",
+		help: `OpenAI only · credential ${audio?.keyConfigured ? "present" : "not configured"}`,
+		fields: [{
+			id: "transcriptionModel",
+			label: "transcription model",
+			type: "combo",
+			value: audio?.transcriptionModel ?? "",
+			placeholder: "Off",
+			help: "Enter an OpenAI live transcription assignment as openai/model. Clear the field to turn dictation off.",
+			write: { route: "/settings/audio", body: { transcriptionModel: "@value" } },
+		}],
+	};
+}
+
 export function settingsDocument({ scope, values, title, subtitle, foot }: SettingsInput): SettingsDocument {
 	const write = (id: string) => writeFor(scope, id);
 	const modelValue = (provider?: string, model?: string) => provider && model ? `${provider}/${model}` : "";
@@ -341,7 +360,7 @@ export function settingsDocument({ scope, values, title, subtitle, foot }: Setti
 		subtitle,
 		foot,
 		groups: [
-			...(scope === "defaults" ? [generalGroup(values)] : []),
+			...(scope === "defaults" ? [generalGroup(values), audioGroup(values.audio)] : []),
 			{
 				id: "thread",
 				label: "thread",
@@ -506,7 +525,7 @@ export function settingsDocument({ scope, values, title, subtitle, foot }: Setti
 						// carries no route to write and the page answers what it is doing. It still arrives as a
 						// leaf, so the row is the same switch as `dim others` beside it.
 						value: true,
-						help: "the small map of the whole board, with the window you are looking through on it (m)",
+						help: "the small map of the whole board, with the window you are looking through on it",
 					},
 				],
 			},
