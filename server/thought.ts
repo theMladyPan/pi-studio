@@ -221,6 +221,50 @@ export function rowWithThought(row) {
 }
 
 
+/**
+ * Fold one finished turn's provider-reported usage into the thread's totals, so the composer's meter
+ * steps between turns instead of waiting for the settle to ask pi for the session. The totals are what
+ * this thread has spent since it started, the same shape the settle read writes; `messages` and `tools`
+ * stay with that read, since pi's `totalMessages` counts every session message and a per-turn count
+ * would not match it. The settle read still reconciles at the end, which is what corrects for tool and
+ * compaction usage this path never sees. Context is what this request carried — pi's own sum of the
+ * usage — against the window a previous settle reported; an aborted or failed turn spent its tokens but
+ * says nothing about the context, so it moves the totals only. Returns whether anything moved, so the
+ * caller knows a repaint is owed even when the turn had no words to say.
+ */
+export function accumulateTurnUsage(thread, message) {
+	const usage = message?.usage;
+	if (!usage || typeof usage !== "object") return false;
+	const input = Number(usage.input) || 0;
+	const output = Number(usage.output) || 0;
+	const cacheRead = Number(usage.cacheRead) || 0;
+	const cacheWrite = Number(usage.cacheWrite) || 0;
+	const costTotal =
+		typeof usage.cost?.total === "number"
+			? usage.cost.total
+			: usage.cost && typeof usage.cost === "object"
+				? (Number(usage.cost.input) || 0) + (Number(usage.cost.output) || 0) + (Number(usage.cost.cacheRead) || 0) + (Number(usage.cost.cacheWrite) || 0)
+				: 0;
+	const total = Number(usage.totalTokens) || input + output + cacheRead + cacheWrite;
+	// A provider that reports nothing yet has no numbers to fold in, and a zero context would hide the
+	// meter the settle already drew, so an all-zero usage leaves the totals exactly as they stand.
+	if (!(total > 0 || input > 0 || output > 0 || costTotal > 0)) return false;
+	thread.stats ??= { input: 0, output: 0, cacheRead: 0, total: 0, cost: 0, messages: 0, tools: 0 };
+	const stats = thread.stats;
+	stats.input = (Number(stats.input) || 0) + input;
+	stats.output = (Number(stats.output) || 0) + output;
+	stats.cacheRead = (Number(stats.cacheRead) || 0) + cacheRead;
+	stats.total = (Number(stats.total) || 0) + total;
+	stats.cost = (Number(stats.cost) || 0) + costTotal;
+	if (message.stopReason !== "aborted" && message.stopReason !== "error" && total > 0) {
+		stats.context = total;
+		const window = Number(stats.contextMax) || 0;
+		if (window > 0) stats.contextPercent = Math.round((total / window) * 100);
+	}
+	return true;
+}
+
+
 
 export function handleChildLine(board, thread, line) {
 	let event;
@@ -413,6 +457,11 @@ export function handleChildLine(board, thread, line) {
 		// A thought whose message ended without its end event stops where it stands.
 		settleThoughts(board, thread);
 		const message = event.message;
+		// What this turn spent is already reported, so the meter steps here rather than at the settle.
+		// The settle read that follows still reconciles, which is what corrects for anything this fold
+		// cannot see.
+		const usageMoved = accumulateTurnUsage(thread, message);
+		if (usageMoved) scheduleSave(board);
 		const blocks = Array.isArray(message.content) ? message.content : [];
 		const text = blocks
 			.filter((block) => block?.type === "text")
@@ -454,10 +503,15 @@ export function handleChildLine(board, thread, line) {
 				turn.interim = [...(thread.streamInterim ?? [])];
 				turn.error = reason;
 				if (reason) turn.status = "stopped";
-				if (reason || turn.streaming) {
+				if (reason || turn.streaming || usageMoved) {
 					if (asked) updateCard(board, asked);
 					else update(board, thread);
 				}
+			} else if (usageMoved) {
+				// No turn to carry the narration, but the meter moved: the card still has to hear it,
+				// or a tool-only turn would step the numbers in silence.
+				if (asked) updateCard(board, asked);
+				else update(board, thread);
 			}
 			return;
 		}

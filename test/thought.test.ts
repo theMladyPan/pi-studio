@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { addRow, patchRow } from "../server/bus.ts";
-import { handleChildLine, settleRows } from "../server/thought.ts";
+import { accumulateTurnUsage, handleChildLine, settleRows } from "../server/thought.ts";
 import { MAX_ACTIVITY } from "../server/store.ts";
 
 /**
@@ -119,6 +119,99 @@ test("a context pi cannot measure yet keeps the estimate the compaction gave", (
 	handleChildLine(board, thread, STATS({ tokens: null, contextWindow: 200000, percent: null }));
 	assert.equal(thread.stats.context, 32000);
 	assert.equal(thread.stats.contextPercent, 16);
+});
+
+/** A finished assistant message as pi reports it, with the usage its own turn folds in. */
+const TURN_END = (message: unknown) => JSON.stringify({ type: "turn_end", message });
+
+const USAGE = { input: 1000, output: 250, cacheRead: 500, cacheWrite: 50, totalTokens: 1800, cost: { input: 0.01, output: 0.02, cacheRead: 0.001, cacheWrite: 0.001, total: 0.032 } };
+
+test("a finished turn folds its usage into the totals and the context, before the settle asks", () => {
+	const thread = fakeThread();
+	thread.stats = { input: 10, output: 5, cacheRead: 0, total: 15, cost: 0.001, messages: 3, tools: 1, contextMax: 200000 };
+	assert.equal(accumulateTurnUsage(thread, { role: "assistant", stopReason: "stop", usage: USAGE }), true);
+	assert.equal(thread.stats.input, 1010);
+	assert.equal(thread.stats.output, 255);
+	assert.equal(thread.stats.cacheRead, 500);
+	assert.equal(thread.stats.total, 1815);
+	assert.ok(Math.abs(thread.stats.cost - 0.033) < 1e-9);
+	assert.equal(thread.stats.context, 1800);
+	assert.equal(thread.stats.contextPercent, 1);
+	// The counts pi's session totals own are not a per-turn count, so a turn never moves them.
+	assert.equal(thread.stats.messages, 3);
+	assert.equal(thread.stats.tools, 1);
+});
+
+test("a turn with no window yet sets the context size and invents no percentage", () => {
+	const thread = fakeThread();
+	// totalTokens absent: the sum of the parts is the context pi would report.
+	assert.equal(accumulateTurnUsage(thread, { role: "assistant", stopReason: "toolUse", usage: { input: 100, output: 20, cacheRead: 30, cacheWrite: 10, cost: { total: 0.005 } } }), true);
+	assert.equal(thread.stats.context, 160);
+	assert.equal(thread.stats.contextMax, undefined);
+	assert.equal(thread.stats.contextPercent, undefined);
+});
+
+test("a turn pi reports nothing for leaves the totals exactly as they stand", () => {
+	const thread = fakeThread();
+	assert.equal(accumulateTurnUsage(thread, { role: "assistant", stopReason: "stop" }), false);
+	assert.equal(accumulateTurnUsage(thread, { role: "assistant", stopReason: "stop", usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0, cost: { total: 0 } } }), false);
+	assert.equal(thread.stats, undefined, "a zero usage must not create a zeroed figure");
+});
+
+test("an aborted turn spent its tokens but says nothing about the context", () => {
+	const thread = fakeThread();
+	thread.stats = { input: 0, output: 0, cacheRead: 0, total: 0, cost: 0, messages: 0, tools: 0, context: 500, contextMax: 200000, contextPercent: 0 };
+	assert.equal(accumulateTurnUsage(thread, { role: "assistant", stopReason: "aborted", usage: USAGE }), true);
+	assert.equal(thread.stats.input, 1000);
+	assert.equal(thread.stats.total, 1800);
+	assert.equal(thread.stats.context, 500);
+});
+
+test("a tool-only turn steps the meter: the words are absent but the usage is not", () => {
+	const board = fakeBoard();
+	const thread = fakeThread();
+	thread.status = "running";
+	thread.turns = [{ text: "do it", status: "sent", mode: "queue", at: Date.now(), streaming: true }];
+	handleChildLine(board, thread, TURN_END({ role: "assistant", stopReason: "toolUse", content: [{ type: "toolCall", id: "c1", name: "read", arguments: {} }], usage: USAGE }));
+	assert.equal(thread.stats.input, 1000);
+	assert.equal(thread.stats.output, 250);
+	assert.equal(thread.stats.context, 1800);
+});
+
+test("a text turn steps the meter on its way to the reply", () => {
+	const board = fakeBoard();
+	const thread = fakeThread();
+	thread.status = "running";
+	thread.turns = [{ text: "hi", status: "sent", mode: "queue", at: Date.now(), streaming: true }];
+	handleChildLine(board, thread, TURN_END({ role: "assistant", stopReason: "stop", content: [{ type: "text", text: "hello" }], usage: USAGE }));
+	assert.equal(thread.stats.input, 1000);
+	assert.equal(thread.stats.context, 1800);
+	assert.equal(thread.turns[0]?.status, "answered");
+});
+
+test("a tool-only turn with no live turn still steps the meter", () => {
+	const board = fakeBoard();
+	const thread = fakeThread();
+	thread.status = "running";
+	thread.turns = [];
+	// Nobody named this turn and nobody is streaming into it: the meter is the only thing being said.
+	handleChildLine(board, thread, TURN_END({ role: "assistant", stopReason: "toolUse", content: [{ type: "toolCall", id: "c1", name: "read", arguments: {} }], usage: USAGE }));
+	assert.equal(thread.stats.input, 1000);
+	assert.equal(thread.stats.context, 1800);
+});
+
+test("the settle read replaces the per-turn totals instead of adding to them", () => {
+	const board = fakeBoard();
+	const thread = fakeThread();
+	thread.status = "idle";
+	board.children.set(thread.id, fakeChild([]));
+	thread.stats = { input: 1000, output: 250, cacheRead: 500, total: 1800, cost: 0.032, messages: 0, tools: 0, context: 1800 };
+	// pi's session totals already include the turn folded in above, so adding would count it twice.
+	handleChildLine(board, thread, STATS({ tokens: 1800, contextWindow: 200000, percent: 1 }));
+	assert.equal(thread.stats.input, 1);
+	assert.equal(thread.stats.output, 1);
+	assert.equal(thread.stats.total, 2);
+	assert.equal(thread.stats.context, 1800);
 });
 
 /**
