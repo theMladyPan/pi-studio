@@ -22,9 +22,13 @@ test("the two selected action lists stay separate while discard deduplicates by 
 	assert.deepEqual(picked, { staged: ["a/run.parquet", "only-staged"], changes: ["a/run.parquet", "b/run.parquet"], paths: ["a/run.parquet", "only-staged", "b/run.parquet"], count: 4 });
 });
 
-test("the board serves separate view, selection, all, and logs controls", () => {
+test("the drawer groups section and selection actions without permanent discard buttons", () => {
 	const html = readFileSync(new URL("../public/index.html", import.meta.url), "utf8");
-	for (const id of ["scFlat", "scTree", "scSelectAll", "scClear", "scStageSelected", "scUnstageSelected", "scDiscardSelected", "scStageAll", "scUnstageAll", "scDiscardAll", "scLogs"]) {
-		assert.ok(html.includes(`id="${id}"`), id);
+	assert.match(html, /id="scTree" aria-pressed="true"/);
+	assert.match(html, /id="scSelectedActions" hidden>[\s\S]*?id="scStageSelected" hidden>[\s\S]*?id="scUnstageSelected" hidden>[\s\S]*?id="scSelectionMenu"[^>]+aria-controls="scMenu"/);
+	assert.match(html, /id="scCheckoutActions"[^>]+aria-controls="scMenu"/);
+	for (const [scope, action] of [["Staged", "Unstage"], ["Changes", "Stage"]]) {
+		assert.match(html, new RegExp(`id="scToggle${scope}"[^>]+aria-controls="sc${scope}"[^\\n]*\\n\\s*<button[^>]+id="sc${action}All"`));
 	}
+	assert.doesNotMatch(html, /id="scDiscard(?:All|Selected)"/);
 });

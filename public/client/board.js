@@ -6947,6 +6947,9 @@ for (const shut of document.querySelectorAll("#drawers .rail-close")) {
 const scMessage = document.getElementById("scMessage");
 const scDraftBtn = document.getElementById("scDraft");
 const scCommitBtn = document.getElementById("scCommit");
+const scCommitLabel = document.getElementById("scCommitLabel");
+const scBranch = document.getElementById("scBranch");
+const scBranchLine = document.getElementById("scBranchLine");
 const scNote = document.getElementById("scNote");
 const scStagedHead = document.getElementById("scStagedHead");
 const scStagedCount = document.getElementById("scStagedCount");
@@ -6958,7 +6961,8 @@ const scMergeCount = document.getElementById("scMergeCount");
 const scMerge = document.getElementById("scMerge");
 const scStageAll = document.getElementById("scStageAll");
 const scUnstageAll = document.getElementById("scUnstageAll");
-const scDiscardAll = document.getElementById("scDiscardAll");
+const scCheckoutActions = document.getElementById("scCheckoutActions");
+const scSelectionMenu = document.getElementById("scSelectionMenu");
 const scFlatBtn = document.getElementById("scFlat");
 const scTreeBtn = document.getElementById("scTree");
 const scSelectAll = document.getElementById("scSelectAll");
@@ -6967,14 +6971,15 @@ const scPicked = document.getElementById("scPicked");
 const scSelectedActions = document.getElementById("scSelectedActions");
 const scStageSelected = document.getElementById("scStageSelected");
 const scUnstageSelected = document.getElementById("scUnstageSelected");
-const scDiscardSelected = document.getElementById("scDiscardSelected");
 const scSections = { staged: scStaged, changes: scChanges, merge: scMerge };
+const scSectionDoors = { staged: document.getElementById("scToggleStaged"), changes: document.getElementById("scToggleChanges") };
+const scClosedSections = new Set();
 const scSelection = { staged: explorerCore.selection(), changes: explorerCore.selection() };
 const scCollapsed = { staged: new Set(), changes: new Set(), merge: new Set() };
 const scVisible = { staged: [], changes: [] };
 const SC_MODE_KEY = "board.sourceControlView";
-let scMode = "flat";
-try { if (localStorage.getItem(SC_MODE_KEY) === "tree") scMode = "tree"; } catch {}
+let scMode = "tree";
+try { if (localStorage.getItem(SC_MODE_KEY) === "flat") scMode = "flat"; } catch {}
 let scState = { staged: [], changes: [], conflicts: [], merge: null, prefix: "" };
 let scBusy = false;
 let scReady = false;
@@ -7000,6 +7005,12 @@ function scBlocked() {
   return !scReady || Boolean(scState.operation) || Boolean(scState.conflicts.length);
 }
 
+function scIcon(name) {
+  const icon = el("span", `codicon ${name}`);
+  icon.setAttribute("aria-hidden", "true");
+  return icon;
+}
+
 /** Both views share the file row. Its checkbox selects; its name still opens the diff. */
 function scRow(file, scope, depth) {
   const stage = scope === "changes";
@@ -7021,11 +7032,14 @@ function scRow(file, scope, depth) {
     row.append(check);
   }
   const slash = file.path.lastIndexOf("/");
-  const name = el("span", "sc-name");
+  const name = el(conflict ? "span" : "button", conflict ? "sc-name" : "sc-name sc-quiet studio-focus");
   name.textContent = file.path.slice(slash + 1);
   name.title = `${file.oldPath ? `${file.oldPath} → ` : ""}${file.path}${conflict ? "" : " — view diff"}`;
-  if (!conflict) name.addEventListener("click", () => void scOpenDiff(file, scope));
-  row.append(name);
+  if (!conflict) {
+    name.type = "button";
+    name.addEventListener("click", () => void scOpenDiff(file, scope));
+  }
+  row.append(scIcon("codicon-file sc-file-icon"), name);
   if (scMode === "flat" && slash >= 0) {
     const dir = el("span", "sc-dir");
     dir.textContent = file.path.slice(0, slash + 1);
@@ -7034,11 +7048,13 @@ function scRow(file, scope, depth) {
   }
   const badge = el("span", "sc-badge");
   badge.textContent = conflict ? "!" : file.kind || "M";
+  badge.dataset.kind = badge.textContent;
   row.append(badge);
-  const move = el("button", conflict ? "" : "sc-move");
+  const move = el("button", `sc-quiet sc-row-action studio-focus${conflict ? "" : " sc-move"}`);
   move.type = "button";
-  move.textContent = conflict ? "open" : stage ? "+" : "−";
-  move.title = conflict ? `resolve ${file.path} in the merge editor` : `${stage ? "stage" : "unstage"} ${file.path}`;
+  move.textContent = conflict ? "Open" : stage ? "+" : "−";
+  move.title = conflict ? `Resolve ${file.path} in the merge editor` : `${stage ? "Stage" : "Unstage"} ${file.path}`;
+  move.setAttribute("aria-label", move.title);
   move.addEventListener("click", () => void (conflict ? scOpenConflict(file.path) : scMove({ paths: [file.path] }, stage)));
   row.append(move);
   row.addEventListener("contextmenu", (event) => {
@@ -7058,12 +7074,14 @@ function scPaintSection(scope) {
     if (file) {
       fragment.append(scRow(file, scope, depth));
     } else {
-      const button = el("button", "sc-folder");
+      const button = el("button", "sc-folder sc-quiet studio-focus");
       button.type = "button";
       button.dataset.folder = folder.path;
       button.style.setProperty("--sc-depth", String(Math.min(depth, 8)));
       button.setAttribute("aria-expanded", String(folder.open));
-      button.textContent = `${folder.open ? "▾" : "▸"} ${folder.name}`;
+      const name = el("span", "sc-folder-name");
+      name.textContent = folder.name;
+      button.append(scIcon("codicon-chevron-right sc-chevron"), scIcon("codicon-folder sc-file-icon"), name);
       button.title = folder.path;
       button.addEventListener("click", () => {
         if (folder.open) scCollapsed[scope].add(folder.path);
@@ -7076,6 +7094,14 @@ function scPaintSection(scope) {
     }
   }
   host.replaceChildren(fragment);
+}
+
+function scPaintSectionDoors() {
+  for (const [scope, button] of Object.entries(scSectionDoors)) {
+    const closed = scClosedSections.has(scope);
+    button.setAttribute("aria-expanded", String(!closed));
+    scSections[scope].hidden = closed;
+  }
 }
 
 function scPaintPicks() {
@@ -7092,32 +7118,44 @@ function scPaintPicks() {
       row.querySelector(".sc-move").disabled = locked;
     }
   }
-  scPicked.textContent = `${picked.count} selected`;
+  scPicked.textContent = picked.count ? `${picked.count} selected` : "";
   scSelectedActions.hidden = !picked.count;
-  scSelectAll.disabled = scBusy || !scReady || !scState.staged.length && !scState.changes.length;
-  scClear.disabled = scBusy || !picked.count;
-  scStageSelected.disabled = locked || !picked.changes.length;
-  scUnstageSelected.disabled = locked || !picked.staged.length;
-  scDiscardSelected.disabled = locked || !picked.paths.length;
+  const total = scState.staged.length + scState.changes.length;
+  scSelectAll.disabled = scBusy || !scReady || !total;
+  scSelectAll.setAttribute("aria-pressed", String(total > 0 && picked.count === total));
+  scClear.disabled = scBusy;
+  for (const [button, verb, count] of [[scStageSelected, "Stage", picked.changes.length], [scUnstageSelected, "Unstage", picked.staged.length]]) {
+    button.hidden = !count;
+    button.disabled = locked;
+    button.textContent = `${verb} ${count}`;
+    button.title = `${verb} ${count} selected ${count === 1 ? "file" : "files"}`;
+  }
+  scSelectionMenu.disabled = locked || !picked.count;
+  scCheckoutActions.disabled = locked || !total;
   scStageAll.disabled = locked || !scState.changes.length;
   scUnstageAll.disabled = locked || !scState.staged.length;
-  scDiscardAll.disabled = locked || !scState.staged.length && !scState.changes.length;
 }
 
 function scPaintCommit() {
   scDraftBtn.disabled = !scReady || !scState.staged.length || scBusy || Boolean(scState.merge);
-  scCommitBtn.textContent = scState.merge ? "✓ Continue" : "✓ Commit";
+  scCommitLabel.textContent = scState.merge ? "Continue" : "Commit";
+  scCommitBtn.title = `${scCommitLabel.textContent} with Ctrl+Enter or ⌘Enter`;
   scCommitBtn.disabled = !scReady || scBusy || !scMessage.value.trim() || (scState.merge ? scState.conflicts.length > 0 : !scState.staged.length);
   scMessage.disabled = scBusy;
 }
 
 function scPaint() {
   for (const scope of Object.keys(scSections)) scPaintSection(scope);
-  scStagedCount.textContent = scState.staged.length ? String(scState.staged.length) : "";
-  scChangesCount.textContent = scState.changes.length ? String(scState.changes.length) : "";
-  scMergeCount.textContent = scState.conflicts.length ? String(scState.conflicts.length) : "";
+  scStagedCount.textContent = String(scState.staged.length);
+  scChangesCount.textContent = String(scState.changes.length);
+  scMergeCount.textContent = String(scState.conflicts.length);
   scMergeHead.hidden = !scState.conflicts.length;
   scStagedHead.hidden = !scState.staged.length;
+  const branch = scState.detached ? `Detached HEAD${scState.head ? ` · ${scState.head.slice(0, 7)}` : ""}` : scState.branch;
+  scBranch.textContent = branch ?? "";
+  scBranch.title = branch ?? "";
+  scBranchLine.hidden = !branch;
+  scPaintSectionDoors();
   scFlatBtn.setAttribute("aria-pressed", String(scMode === "flat"));
   scTreeBtn.setAttribute("aria-pressed", String(scMode === "tree"));
   scPaintPicks();
@@ -7143,7 +7181,10 @@ function scApply(data) {
     if (switched) explorerCore.select(scSelection[scope], "");
     else explorerCore.selectKeep(scSelection[scope], new Set(scState[scope].map((file) => file.path)));
   }
-  if (switched) for (const folders of Object.values(scCollapsed)) folders.clear();
+  if (switched) {
+    for (const folders of Object.values(scCollapsed)) folders.clear();
+    scClosedSections.clear();
+  }
   // A new merge brings its own message; a merge already seen keeps whatever the field holds.
   if (scState.merge && scState.merge.id !== scMergeSeen) {
     scMergeSeen = scState.merge.id;
@@ -7171,7 +7212,10 @@ async function scLoad() {
     scSay("");
     return true;
   } catch (error) {
-    if (check === scRead) scSay(error.message);
+    if (check === scRead) {
+      scBranchLine.hidden = true;
+      scSay(error.message);
+    }
     return false;
   }
 }
@@ -7239,27 +7283,42 @@ async function scCommit() {
   } finally { scLock(false); }
 }
 
-// ---------- the file menu -------------------------------------------------
-// Right-click a file: open its diff, open the file, stage or unstage it, discard it, ignore it
-// when it is untracked, or find it in the files drawer. Everything here is one of those, and
-// everything destructive still asks first; the graph's own entries (its diff view, history,
-// format, meld) stay in the graph drawer where they belong.
+// The checkout, selection, and file menus share the same popup and dismissal behavior.
 const scMenuEl = document.getElementById("scMenu");
-
 let scMenuPrior = null;
+let scMenuAnchor = null;
 
-function scCloseMenu() {
+function scCloseMenu(restoreFocus = true) {
   if (scMenuEl.hidden) return;
   scMenuEl.hidden = true;
   scMenuEl.replaceChildren();
+  scMenuAnchor?.setAttribute("aria-expanded", "false");
   const prior = scMenuPrior;
-  scMenuPrior = null;
-  if (prior instanceof HTMLElement && document.contains(prior)) prior.focus();
+  scMenuAnchor = scMenuPrior = null;
+  if (restoreFocus && prior instanceof HTMLElement && document.contains(prior)) prior.focus({ preventScroll: true });
+}
+
+function scShowMenu(items, label, x, y, anchor = null) {
+  scCloseMenu(false);
+  scMenuAnchor = anchor;
+  scMenuPrior = anchor || document.activeElement;
+  anchor?.setAttribute("aria-expanded", "true");
+  scMenuEl.setAttribute("aria-label", label);
+  scMenuEl.replaceChildren(...items);
+  scMenuEl.hidden = false;
+  const { width, height } = scMenuEl.getBoundingClientRect();
+  const bounds = anchor?.getBoundingClientRect();
+  const left = bounds ? bounds.right - width : x;
+  const top = bounds ? (bounds.bottom + height + 8 <= innerHeight ? bounds.bottom + 4 : bounds.top - height - 4) : y;
+  scMenuEl.style.left = `${Math.max(4, Math.min(left, innerWidth - width - 4))}px`;
+  scMenuEl.style.top = `${Math.max(4, Math.min(top, innerHeight - height - 4))}px`;
+  items[0].focus({ preventScroll: true });
 }
 
 function scMenuItem(label, run, danger = false) {
   const button = el("button");
   button.type = "button";
+  button.setAttribute("role", "menuitem");
   button.textContent = label;
   if (danger) button.className = "danger";
   button.addEventListener("click", () => {
@@ -7288,16 +7347,24 @@ function scOpenMenu(event, file, scope) {
     items.push(scMenuItem("Open in Merge Editor", () => scOpenConflict(file.path)));
     if (rel) items.push(scMenuItem("Reveal in Explorer", () => scReveal(file)));
   }
-  scMenuEl.replaceChildren(...items);
-  scMenuEl.hidden = false;
-  const x = Math.min(event.clientX, innerWidth - 220);
-  const y = Math.min(event.clientY, innerHeight - items.length * 32 - 16);
-  scMenuEl.style.left = `${Math.max(4, x)}px`;
-  scMenuEl.style.top = `${Math.max(4, y)}px`;
-  scMenuPrior = document.activeElement instanceof HTMLElement ? document.activeElement : null;
-  items[0].focus();
+  scShowMenu(items, "File actions", event.clientX, event.clientY);
 }
+
+function scDiscardMenu(anchor, all) {
+  if (scMenuAnchor === anchor) return scCloseMenu();
+  const item = scMenuItem(all ? "Discard all…" : "Discard selected…", () => {
+    const selector = all ? { all: true } : { paths: sourcePicks(scSelection).paths };
+    return scDiscard(selector);
+  }, true);
+  item.id = all ? "scDiscardAll" : "scDiscardSelected";
+  scShowMenu([item], anchor.title, 0, 0, anchor);
+}
+
 scMenuEl.addEventListener("keydown", (event) => {
+  if (event.key === "Tab") {
+    scCloseMenu();
+    return;
+  }
   if (event.key !== "ArrowDown" && event.key !== "ArrowUp") return;
   event.preventDefault();
   const buttons = [...scMenuEl.querySelectorAll("button")];
@@ -7307,7 +7374,7 @@ scMenuEl.addEventListener("keydown", (event) => {
 });
 
 document.addEventListener("click", (event) => {
-  if (!scMenuEl.hidden && !event.target.closest("#scMenu")) scCloseMenu();
+  if (!scMenuEl.hidden && !scMenuEl.contains(event.target) && !scMenuAnchor?.contains(event.target)) scCloseMenu(false);
 });
 document.addEventListener(
   "keydown",
@@ -7558,25 +7625,34 @@ document.getElementById("scLogs").addEventListener("click", () => {
   closeDocks("right");
   logsDrawer.open();
 });
+for (const [scope, button] of Object.entries(scSectionDoors)) {
+  button.addEventListener("click", () => {
+    if (!scClosedSections.delete(scope)) scClosedSections.add(scope);
+    scPaintSectionDoors();
+  });
+}
+function scClearPicks() {
+  for (const selected of Object.values(scSelection)) explorerCore.select(selected, "");
+  scPaintPicks();
+}
 scSelectAll.addEventListener("click", () => {
+  if (scSelectAll.getAttribute("aria-pressed") === "true") return scClearPicks();
   for (const scope of ["staged", "changes"]) explorerCore.selectAll(scSelection[scope], scState[scope].map((file) => file.path));
   scPaintPicks();
 });
 scClear.addEventListener("click", () => {
-  for (const selected of Object.values(scSelection)) explorerCore.select(selected, "");
-  scPaintPicks();
+  scClearPicks();
+  scSelectAll.focus();
 });
 scStageSelected.addEventListener("click", () => void scMove({ paths: sourcePicks(scSelection).changes }, true));
 scUnstageSelected.addEventListener("click", () => void scMove({ paths: sourcePicks(scSelection).staged }, false));
-scDiscardSelected.addEventListener("click", () => void scDiscard({ paths: sourcePicks(scSelection).paths }));
 scStageAll.addEventListener("click", () => void scMove({ all: true }, true));
 scUnstageAll.addEventListener("click", () => void scMove({ all: true }, false));
-scDiscardAll.addEventListener("click", () => void scDiscard({ all: true }));
+scSelectionMenu.addEventListener("click", () => scDiscardMenu(scSelectionMenu, false));
+scCheckoutActions.addEventListener("click", () => scDiscardMenu(scCheckoutActions, true));
 scCommitBtn.addEventListener("click", () => void scCommit());
 scDraftBtn.addEventListener("click", () => void scDraft());
-// The message field is a field: while it holds the keyboard a `d` is a letter in it, not the
-// drawer's key, because `typingSomewhere` already reads it that way. Ctrl+Enter commits, the way
-// the placeholder promises and the way VS Code's panel does.
+// The message field keeps typing keys; Ctrl+Enter or ⌘Enter submits it.
 scMessage.addEventListener("keydown", (event) => {
   if (event.key === "Enter" && (event.ctrlKey || event.metaKey)) {
     event.preventDefault();

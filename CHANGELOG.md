@@ -2,7 +2,7 @@
 
 ## [Unreleased]
 
-- feat: Switch Source Control between a flat list and a folder tree, select files across staged and unstaged changes, and act on the selection or the whole checkout. Discard previews exactly what will be restored or deleted before making changes; the Logs drawer records each command and its result. [t-808925a5]
+- feat: Switch Source Control between a folder tree and a flat list, and select files across collapsible Staged and Changes sections. Bulk actions live beside their section or appear when files are selected. Discard previews exactly what will be restored or deleted before making changes; the Logs drawer records each command and its result. [t-808925a5]
 
 ## [0.12.0] - 2026-12-02
 

@@ -142,41 +142,51 @@
       <div id="railClosed"></div>
     </div>
   </section>
-  <section class="drawer" id="drawerSource" aria-label="source control">
-    <div class="sc-msg">
-      <textarea id="scMessage" rows="3" spellcheck="false" autocomplete="off" placeholder="Message (Ctrl+Enter to commit on …)" aria-label="commit message"></textarea>
-      <div class="sc-actions">
-        <button type="button" id="scDraft" title="draft a message from the staged changes">✦ draft</button>
-        <button type="button" id="scCommit" class="sc-commit">✓ Commit</button>
+  <section class="drawer" id="drawerSource" aria-label="Source Control">
+    <div class="sc-header">
+      <div class="sc-identity">
+        <h2>Source Control</h2>
+        <div class="sc-branch" id="scBranchLine" hidden><span class="codicon sc-icon-branch" aria-hidden="true"></span><span id="scBranch"></span></div>
       </div>
+      <div class="sc-header-actions">
+        <button type="button" class="sc-quiet sc-icon-button studio-focus" id="scLogs" title="Open Logs" aria-label="Open Logs"><svg class="sc-icon" viewBox="0 0 16 16" aria-hidden="true"><path d="M4 2h9v12H4zM7 5h3M7 8h3m-3 3h3"/></svg></button>
+        <button type="button" class="sc-quiet sc-icon-button studio-focus" id="scCheckoutActions" title="Checkout actions" aria-label="Checkout actions" aria-haspopup="menu" aria-expanded="false" aria-controls="scMenu" disabled><span class="codicon sc-icon-more" aria-hidden="true"></span></button>
+      </div>
+    </div>
+    <div class="sc-msg">
+      <div class="sc-field">
+        <textarea id="scMessage" class="studio-control" rows="1" spellcheck="false" autocomplete="off" placeholder="Commit message" aria-label="Commit message"></textarea>
+        <button type="button" class="sc-quiet sc-icon-button studio-focus" id="scDraft" title="Draft a message from staged changes" aria-label="Draft a message from staged changes"><span aria-hidden="true">✧</span></button>
+      </div>
+      <button type="button" id="scCommit" class="sc-commit studio-control" title="Commit with Ctrl+Enter or ⌘Enter"><span class="codicon sc-icon-check" aria-hidden="true"></span><span id="scCommitLabel">Commit</span></button>
       <p class="sc-note" id="scNote" role="status"></p>
     </div>
     <div class="sc-tools">
-      <span class="sc-views" role="group" aria-label="Source control view">
-        <button type="button" class="studio-control" id="scFlat" aria-pressed="true">Flat</button>
-        <button type="button" class="studio-control" id="scTree" aria-pressed="false">Tree</button>
+      <span class="sc-views" role="group" aria-label="Source Control view">
+        <button type="button" class="sc-quiet studio-focus" id="scTree" aria-pressed="true"><svg class="sc-icon" viewBox="0 0 16 16" aria-hidden="true"><path d="M3 3v10h4M3 8h4m2-5h4M9 8h4m-4 5h4"/></svg>Tree</button>
+        <button type="button" class="sc-quiet studio-focus" id="scFlat" aria-pressed="false"><svg class="sc-icon" viewBox="0 0 16 16" aria-hidden="true"><path d="M5 4h8M5 8h8m-8 4h8M2 4h.1M2 8h.1m-.1 4h.1"/></svg>Flat</button>
       </span>
-      <button type="button" class="studio-control" id="scLogs" title="Open the Logs drawer for source control results">Logs</button>
+      <button type="button" class="sc-quiet sc-select-all studio-focus" id="scSelectAll" title="Select staged and unstaged files, including collapsed files" aria-label="Select all files"><svg class="sc-icon" viewBox="0 0 16 16" aria-hidden="true"><rect x="3" y="3" width="10" height="10" rx="2"/><path d="m5 8 2 2 4-4"/></svg>Select all</button>
     </div>
-    <div class="sc-tools">
-      <button type="button" class="studio-control" id="scSelectAll" title="Select staged and unstaged files, including collapsed folders">Select all</button>
-      <button type="button" class="studio-control" id="scClear" disabled>Clear</button>
-      <span id="scPicked" role="status">0 selected</span>
-    </div>
-    <div class="sc-tools sc-selection" id="scSelectedActions" hidden>
-      <button type="button" class="studio-control" id="scStageSelected">Stage selected</button>
-      <button type="button" class="studio-control" id="scUnstageSelected">Unstage selected</button>
-      <button type="button" class="studio-control sc-danger" id="scDiscardSelected">Discard selected…</button>
-    </div>
-    <div class="sc-tools sc-destructive">
-      <button type="button" class="studio-control sc-danger" id="scDiscardAll" title="Preview discarding all staged and unstaged changes in the checkout">Discard all…</button>
+    <div class="sc-selection" id="scSelectedActions" hidden>
+      <strong id="scPicked" role="status"></strong>
+      <button type="button" class="sc-quiet studio-focus" id="scStageSelected" hidden></button>
+      <button type="button" class="sc-quiet studio-focus" id="scUnstageSelected" hidden></button>
+      <button type="button" class="sc-quiet sc-icon-button studio-focus" id="scSelectionMenu" title="Selection actions" aria-label="Selection actions" aria-haspopup="menu" aria-expanded="false" aria-controls="scMenu" disabled><span class="codicon sc-icon-more" aria-hidden="true"></span></button>
+      <button type="button" class="sc-quiet sc-icon-button studio-focus" id="scClear" title="Clear selection" aria-label="Clear selection"><span class="codicon sc-icon-clear" aria-hidden="true"></span></button>
     </div>
     <div class="sc-files">
-      <div class="sc-group" id="scMergeHead" hidden><span>Merge Changes</span><b id="scMergeCount"></b></div>
+      <div class="sc-group" id="scMergeHead" hidden><span>Merge Changes</span><b class="studio-badge" id="scMergeCount"></b></div>
       <div class="sc-list" id="scMerge"></div>
-      <div class="sc-group" id="scStagedHead"><span>Staged Changes</span><b id="scStagedCount"></b><button type="button" id="scUnstageAll" title="Unstage every staged file in the checkout">Unstage all</button></div>
+      <div class="sc-group" id="scStagedHead" hidden>
+        <button type="button" class="sc-quiet sc-section-title studio-focus" id="scToggleStaged" aria-expanded="true" aria-controls="scStaged"><span class="codicon codicon-chevron-right sc-chevron" aria-hidden="true"></span>Staged <b class="studio-badge" id="scStagedCount"></b></button>
+        <button type="button" class="sc-quiet sc-group-action studio-focus" id="scUnstageAll" title="Unstage every staged file in the checkout">Unstage all</button>
+      </div>
       <div class="sc-list" id="scStaged"></div>
-      <div class="sc-group"><span>Changes</span><b id="scChangesCount"></b><button type="button" id="scStageAll" title="Stage every unstaged file in the checkout">Stage all</button></div>
+      <div class="sc-group">
+        <button type="button" class="sc-quiet sc-section-title studio-focus" id="scToggleChanges" aria-expanded="true" aria-controls="scChanges"><span class="codicon codicon-chevron-right sc-chevron" aria-hidden="true"></span>Changes <b class="studio-badge" id="scChangesCount"></b></button>
+        <button type="button" class="sc-quiet sc-group-action studio-focus" id="scStageAll" title="Stage every unstaged file in the checkout">Stage all</button>
+      </div>
       <div class="sc-list" id="scChanges"></div>
     </div>
   </section>
