@@ -254,9 +254,10 @@ transcripts, credentials, or raw provider errors.
    If you use a reverse proxy, it must forward WebSocket upgrades.
 
 On desktop, click the mic in the thread composer to start and click again to stop. Or activate a
-thread card and hold bare `m` while no editor has focus; release it to stop. On mobile, hold the
-44 × 44 CSS-pixel mic button and release to stop, even if your finger has moved off it. Allow
-microphone access when prompted and wait for the **recording** status before speaking.
+thread card and hold bare `m` while no editor has focus; release it to stop. On mobile, tap the
+mic once to start and again to stop, or press and hold to record until you lift your finger, even
+if it has moved off the button. Allow microphone access when prompted and wait for the
+**recording** status before speaking.
 
 The final transcript is appended to the current editable draft, including any text you typed while
 recording. Review it and press **Send** yourself; stopping never sends a message to the thread.

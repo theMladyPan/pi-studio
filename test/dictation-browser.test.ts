@@ -169,6 +169,80 @@ function browser(t: TestContext, resume = async (context: { state: string }) => 
 	return { dictation, start, contexts, tracks, sockets, nodes, grants, statuses, finals };
 }
 
+class MicButton extends EventTarget {
+	captured: number | null = null;
+	setPointerCapture(id: number) { this.captured = id; }
+	hasPointerCapture(id: number) { return this.captured === id; }
+	releasePointerCapture(id: number) {
+		this.captured = null;
+		this.pointer("lostpointercapture", 0, { pointerId: id });
+	}
+	getBoundingClientRect() { return { left: 0, top: 0, right: 44, bottom: 44 }; }
+	pointer(type: string, timeStamp: number, patch: object = {}) {
+		const event = new Event(type, { cancelable: true });
+		for (const [key, value] of Object.entries({
+			timeStamp, pointerId: 1, pointerType: "touch", isPrimary: true, button: 0,
+			clientX: 22, clientY: 22, ...patch,
+		})) Object.defineProperty(event, key, { value });
+		this.dispatchEvent(event);
+	}
+}
+
+for (const [event, time, patch] of [
+	["pointerup", 400, {}],
+	["pointerup", 100, { clientX: 60 }],
+	["pointercancel", 100, {}],
+	["lostpointercapture", 100, {}],
+] as const) {
+	test(`mobile ${event} at ${time} ms (${JSON.stringify(patch)}) does not latch a pending hold`, async (t) => {
+		const { dictation, tracks, sockets, grants, statuses } = browser(t);
+		const mic = new MicButton();
+		dictation.bindButton("one", mic, () => true);
+		mic.pointer("pointerdown", 0);
+		assert.equal(statuses.at(-1)?.phase, "starting");
+		mic.pointer(event, time, patch);
+		assert.equal(statuses.at(-1)?.phase, "idle");
+		mic.pointer("click", time);
+		grants[0]();
+		await setImmediate();
+		assert.equal(tracks[0].stops, 1);
+		assert.equal(tracks.length, 1);
+		assert.equal(sockets.length, 0);
+	});
+}
+
+test("a mobile tap retries suspended audio on release, before permission resolves", (t) => {
+	const { dictation, contexts } = browser(t, async () => {});
+	const mic = new MicButton();
+	dictation.bindButton("one", mic, () => true);
+	mic.pointer("pointerdown", 0);
+	assert.equal(contexts[0].resumes, 1);
+	mic.pointer("pointerup", 100);
+	assert.equal(contexts[0].resumes, 2);
+	dictation.cancel();
+});
+
+test("a quick mobile release changes the stop hint when the mic is already recording", async (t) => {
+	const { dictation, sockets, grants, statuses } = browser(t);
+	const mic = new MicButton();
+	dictation.bindButton("one", mic, () => true);
+	mic.pointer("pointerdown", 0);
+	grants[0]();
+	await setImmediate();
+	sockets[0].ready();
+	assert.match(statuses.at(-1)!.hint, /release the mic/);
+	mic.pointer("pointerup", 100);
+	assert.equal(mic.captured, null);
+	assert.match(statuses.at(-1)!.hint, /tap the mic/);
+	mic.pointer("pointerdown", 500);
+	mic.pointer("pointerup", 900);
+	assert.equal(statuses.at(-1)?.phase, "recording", "a long press does not toggle off");
+	mic.pointer("pointerdown", 1000);
+	mic.pointer("pointerup", 1100);
+	assert.equal(statuses.at(-1)?.phase, "finalizing");
+	dictation.cancel();
+});
+
 test("a pending gesture-time resume is retried once permission grants a stream", async (t) => {
 	const { dictation, contexts, sockets, grants, statuses, tracks } = browser(t, async (context) => {
 		if (contexts[0].resumes === 1) return new Promise(() => {});

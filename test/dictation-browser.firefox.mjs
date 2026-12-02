@@ -414,7 +414,7 @@ test("Firefox composer gestures, ownership, worklet and layout", {
 				await check(mobileLayout);
 				await measureActions("recording");
 				await heard();
-				await pointer("touch", move(3, 205), up);
+				await pointer("touch", { type: "pause", duration: 350 }, up);
 				await finish();
 				await check(mobileLayout);
 				await measureActions("finalizing");
@@ -430,6 +430,8 @@ test("Firefox composer gestures, ownership, worklet and layout", {
 			const before = await ev(mobileDraft);
 			const capturesBeforeTap = await ev('fx.captures.length');
 			await ev('fx.permission = "pending"');
+			await pointer("touch", await center(mobileMic), down, up);
+			await check(`${activeMic}.dataset.state === "starting"`);
 			await pointer("touch", await center(mobileMic), down, up);
 			await check(`${activeMic}.dataset.state === "idle"`);
 			await ev('fx.grant(); fx.permission = "ok"');
@@ -462,8 +464,25 @@ test("Firefox composer gestures, ownership, worklet and layout", {
 			await openMobile();
 			assert.equal(await ev(mobileDraft), `${before}${before && !/\s$/.test(before) ? " " : ""}mobile first mobile second`);
 		}
-		assert.equal(await ev("fx.posted.length"), postedBeforeMobile, "mobile holds never send a prompt");
-		t.diagnostic("320/390 px: 44 px touch target without textarea overlap; tap does not latch, drag-release works, repeated holds append, Back rejects late final");
+		await t.test("mobile taps toggle an attempt across microphone permission and append without sending", async () => {
+			const before = await ev(mobileDraft);
+			const next = (await ev('fx.sockets.length')) + 1;
+			await ev('fx.permission = "pending"');
+			await pointer("touch", await center(mobileMic), down, up);
+			await check(`${activeMic}.dataset.state === "starting"`);
+			await ev('fx.grant(); fx.permission = "ok"');
+			await ready(next, 24_000, activeMic);
+			await check(`${activeMic}.title.includes("tap the mic to stop")`);
+			await measureActions("tap recording");
+			await heard();
+			await pointer("touch", await center(mobileMic), down, up);
+			await finish();
+			await final("tap transcript");
+			assert.equal(await ev(mobileDraft), `${before}${before && !/\s$/.test(before) ? " " : ""}tap transcript`);
+			await check(`${activeMic}.dataset.state === "idle" && fx.sockets.length === ${next}`);
+		});
+		assert.equal(await ev("fx.posted.length"), postedBeforeMobile, "mobile dictation never sends a prompt");
+		t.diagnostic("320/390 px: 44 px touch target without textarea overlap; tap toggles, drag-release works, repeated holds append, Back rejects late final");
 		await t.test("mobile Send and full status hints stay within the viewport", () => {
 			assert.deepEqual(clipped, []);
 		});
@@ -472,7 +491,7 @@ test("Firefox composer gestures, ownership, worklet and layout", {
 		await t.test("IME candidate Enter does not send a dictated draft", async () => {
 			await ev('fx.meta({}, true); fx.field().focus()');
 			const draft = await ev('fx.field().value');
-			assert.match(draft, /at 390 px$/);
+			assert.match(draft, /tap transcript$/);
 			for (const opts of [{ isComposing: true }, { keyCode: 229 }]) {
 				await check(`fx.key("keydown", "Enter", ${JSON.stringify(opts)})`);
 				assert.equal(await ev('fx.posted.length'), postedBeforeMobile);

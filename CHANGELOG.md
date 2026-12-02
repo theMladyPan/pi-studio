@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+- feat: Tap the mic on mobile to start dictation hands-free, then tap again to stop. Press and hold to record until release as before; both modes add text to the draft without sending. [t-c93e3473]
+
 ## [0.12.0] - 2026-12-02
 
 - feat: Make the file editor panel resizable — a corner grip drags the source/preview modal to any size, double-click returns it to the size it opened with, and the text surface and previews follow the panel because they already flex to fill it.
