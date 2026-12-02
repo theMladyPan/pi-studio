@@ -821,6 +821,7 @@ body[data-view="settings"] #settingsView {
 
 .cfg-prompt-actions {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 6px;
 }
@@ -890,6 +891,9 @@ body[data-view="settings"] #settingsView {
   color: var(--muted);
   white-space: nowrap;
   flex: none;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .cfg-field-help {
@@ -1368,9 +1372,6 @@ body[data-view="settings"] #settingsView {
   .foot-selected-path {
     display: none;
   }
-  .cfg-field {
-    grid-template-columns: 1fr;
-  }
 }
 
 /* A refused value stays on its own field: the daemon's reason and the way back to the last saved
@@ -1479,6 +1480,24 @@ body[data-view="settings"] .cfg-select {
 body[data-view="settings"] .seg-row button {
   padding: 4px 10px;
   font-size: 12px;
+}
+
+@media (max-width: 720px) {
+  .settings-head,
+  .settings-head-right {
+    flex-wrap: wrap;
+  }
+  .settings-head-right {
+    max-width: 100%;
+  }
+  .save-status {
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
+  body[data-view="settings"] .cfg-field {
+    grid-template-columns: minmax(0, 1fr);
+    align-items: start;
+  }
 }
 
 /* ==========================================================================
