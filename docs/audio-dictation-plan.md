@@ -70,7 +70,8 @@ On completion or failure the relay closes the browser leg and clears its timers.
 | OpenAI live STT (implemented; paid probe pending) | Authenticate server-side to `wss://api.openai.com/v1/realtime?intent=transcription` with a bearer key. Send `session.update` with `type: "transcription"`, the saved model, PCM at 24 kHz, and `turn_detection: null`. Wait for `session.updated` and stream `input_audio_buffer.append`. | Send `input_audio_buffer.commit` once. Match `conversation.item.input_audio_transcription.completed` or `.failed` to the `item_id` in `input_audio_buffer.committed`; handle a final arriving before the acknowledgment. Ignore transcript deltas. Do not issue `response.create`. |
 | Gemini live STT (proposal only; unavailable) | Proposed: use the Gemini Live `v1beta` `BidiGenerateContent` WebSocket with the saved model, `TEXT`, input transcription in verbatim mode, and automatic activity detection disabled. Wait for `setupComplete`, send `activityStart`, then stream PCM as `audio/pcm;rate=16000`. | Proposed: send `activityEnd`, not `audioStreamEnd`. Use authoritative `inputTranscription.text`, not `interimInputTranscription` or generated output. Verify the completion condition with the intended service: Google documents independently ordered input transcription. A bare `turnComplete` or a guessed grace period is not proof the final segment arrived. Keep Gemini unavailable until there is a reliable final signal. |
 
-Never log the provider URL if it contains a credential. Never log audio, unsent transcripts, or raw provider errors. If diagnostics are necessary, record only a fixed failure category or timing without payloads.
+Never log the provider URL if it contains a credential. Never log audio, unsent transcripts, or raw provider errors.
+Logs show session start and outcome, fixed failure categories, and timings without provider payloads.
 
 ## 3. Capture and insert in the existing composer
 

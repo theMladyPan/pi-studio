@@ -8,6 +8,7 @@ import { connectDictationUpstream, MAX_PROVIDER_MESSAGE_BYTES, MAX_UPSTREAM_QUEU
 import type { DictationConnector, DictationUpstream } from "./dictation-upstream.ts";
 import { upgradeWebSocket } from "./http.ts";
 import type { BoundedWebSocket } from "./http.ts";
+import { log } from "./logs.ts";
 import { STATE_DIR, STATE_FILE, readJsonFile, writeJsonFile } from "./paths.ts";
 
 const MAX_ASSIGNMENT_CHARS = 256;
@@ -181,6 +182,7 @@ const MAX_TRANSCRIPT_BYTES = 16 * 1024;
 const MAX_EARLY_RESULTS = 8;
 const MAX_ACTIVE = 4;
 const STARTS_PER_MINUTE = 20;
+const REJECT_LOG_INTERVAL_MS = 10_000;
 const STARTUP_MS = 8_000;
 const GAP_MS = 5_000;
 const FINISH_MS = 10_000;
@@ -210,6 +212,8 @@ function pcmBytes(value: string): number {
 export function createDictationRelay(connect: DictationConnector = connectDictationUpstream) {
 	const active = new Set<() => void>();
 	const starts: number[] = [];
+	const lastRejectedLog = new Map<ErrorCode, number>();
+	let nextSession = 1;
 
 	function attach(req: IncomingMessage, socket: Duplex, head: Buffer) {
 		let phase: Phase = "starting";
@@ -219,6 +223,10 @@ export function createDictationRelay(connect: DictationConnector = connectDictat
 		let wait: NodeJS.Timeout | undefined;
 		let captureDeadline: NodeJS.Timeout | undefined;
 		let audioBytes = 0;
+		let session: number | undefined;
+		let startedAt = 0;
+		let readyAt: number | undefined;
+		let finishAt: number | undefined;
 		let committed = "";
 		const early = new Map<string, TerminalEvent>();
 
@@ -235,13 +243,31 @@ export function createDictationRelay(connect: DictationConnector = connectDictat
 				if (immediate) upstream?.close(true);
 				return;
 			}
-			const starting = phase === "starting";
+			const settledPhase = phase;
 			phase = "closed";
 			clearTimeout(wait);
 			clearTimeout(captureDeadline);
 			early.clear();
 			if (event && browser && !browser.write(JSON.stringify(event), event.type === "error") && event.type === "final") {
-				browser.write(JSON.stringify({ type: "error", code: "capacity" }), true);
+				event = { type: "error", code: "capacity" };
+				browser.write(JSON.stringify(event), true);
+			}
+			// Use only fixed outcome categories and measured timings, never event payloads.
+			const now = performance.now();
+			const reason = event?.type === "error" ? event.code : undefined;
+			if (session !== undefined) {
+				const outcome = reason ? `failed: ${reason}` : event ? "completed" : immediate ? "stopped at shutdown" : "canceled";
+				log(reason ? "warning" : "info", "dictation", `Session ${session} ${outcome}`, {
+					session, phase: settledPhase, reason,
+					durationMs: Math.round(now - startedAt),
+					setupMs: readyAt === undefined ? undefined : Math.round(readyAt - startedAt),
+					audioMs: Math.round(audioBytes * 1000 / (SAMPLE_RATE * 2)),
+					finalizeMs: finishAt === undefined ? undefined : Math.round(now - finishAt),
+				});
+			} else if (reason && browser && now - (lastRejectedLog.get(reason) ?? -Infinity) >= REJECT_LOG_INTERVAL_MS) {
+				// Rejected attempts are not covered by the provider start budget; avoid flooding the log ring.
+				lastRejectedLog.set(reason, now);
+				log("warning", "dictation", `Session rejected: ${reason}`, { phase: settledPhase, reason });
 			}
 			browser?.close();
 			browser = undefined;
@@ -252,7 +278,7 @@ export function createDictationRelay(connect: DictationConnector = connectDictat
 			upstream.removeEventListener("close", onNetwork);
 			upstream.removeEventListener("capacity", onCapacity);
 			upstream.removeEventListener("provider", onProviderFault);
-			upstream.close(immediate || starting);
+			upstream.close(immediate || settledPhase === "starting");
 		}
 
 		function arm(ms: number) {
@@ -297,6 +323,7 @@ export function createDictationRelay(connect: DictationConnector = connectDictat
 			}
 			if (phase === "starting" && setupSent && data.type === "session.updated") {
 				phase = "recording";
+				readyAt = performance.now();
 				if (!browser?.write(JSON.stringify({ type: "ready", sampleRate: SAMPLE_RATE }))) return fail("capacity");
 				arm(GAP_MS);
 				captureDeadline = setTimeout(() => fail("timeout"), CAPTURE_MS).unref();
@@ -333,6 +360,7 @@ export function createDictationRelay(connect: DictationConnector = connectDictat
 			if (data?.type === "finish" && Object.keys(data).length === 1) {
 				if (audioBytes < MIN_PCM_BYTES) return fail("too-short");
 				phase = "finalizing";
+				finishAt = performance.now();
 				clearTimeout(captureDeadline);
 				arm(FINISH_MS);
 				sendProvider({ type: "input_audio_buffer.commit" });
@@ -365,6 +393,9 @@ export function createDictationRelay(connect: DictationConnector = connectDictat
 		if (!key) return fail("missing-key");
 		active.add(shutdown);
 		starts.push(now);
+		startedAt = now;
+		session = nextSession++;
+		log("info", "dictation", `Session ${session} started`, { session, provider: "openai" });
 		arm(STARTUP_MS);
 		try {
 			upstream = connect(OPENAI_URL, { headers: { Authorization: `Bearer ${key}` } });

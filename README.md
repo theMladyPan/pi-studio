@@ -197,6 +197,8 @@ thread's model.
 press **Send**. OpenAI may bill your API project separately from any chat subscription and may
 retain audio under its [API data controls](https://developers.openai.com/api/docs/guides/your-data).
 Not sending the draft does not undo the audio already relayed.
+The Logs panel shows dictation session outcomes, timings, and failure categories, not audio, draft
+transcripts, credentials, or raw provider errors.
 
 1. In **Crossroads → Settings → API keys**, add a dedicated OpenAI key. Use Studio's own HTTPS
    listener or a signed-in tab on local loopback; a TLS-terminating reverse proxy is not accepted for

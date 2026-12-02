@@ -14,6 +14,7 @@ import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 
 import { connectDictationUpstream, MAX_PROVIDER_MESSAGE_BYTES, MAX_UPSTREAM_QUEUE_BYTES } from "../server/dictation-upstream.ts";
+import type { LogEntry } from "../server/logs.ts";
 import type { SettingsDocument } from "../server/settings-document.ts";
 import { waitForListeningLine } from "../test-support/daemon.ts";
 import type { ProviderCommand, ProviderEvent } from "../test-support/dictation-daemon.ts";
@@ -255,6 +256,13 @@ async function audioGroup(daemon: DictationDaemon) {
 	return group;
 }
 
+async function dictationLogs(daemon: DictationDaemon): Promise<LogEntry[]> {
+	const res = await daemon.get("/logs");
+	assert.equal(res.status, 200);
+	const { entries } = await res.json() as { entries: LogEntry[] };
+	return entries.filter((entry) => entry.source === "dictation");
+}
+
 async function available(daemon: DictationDaemon) {
 	const res = await daemon.get(`/state?${daemon.workspace}`);
 	assert.equal(res.status, 200);
@@ -269,6 +277,9 @@ test("audio settings are opt-in, authenticated, validated and preserved across d
 	assert.equal((await audioGroup(daemon)).fields?.[0].value, "");
 	assert.equal(await available(daemon), false);
 	await daemon.connect().expectClosed(error("not-configured"));
+	await daemon.connect().expectClosed(error("not-configured"));
+	const rejected = await dictationLogs(daemon);
+	assert.deepEqual(rejected.map(({ message }) => message), ["Session rejected: not-configured"], "spam is throttled");
 	assert.equal((await daemon.post({ transcriptionModel: model }, {})).status, 403);
 	assert.equal((await daemon.post({ transcriptionModel: model }, { ...daemon.headers, origin: "http://other.invalid" })).status, 403);
 
@@ -596,13 +607,26 @@ test("finish forwards the tail before one commit and matches exactly one final t
 	await daemon.emit(2, ack(), completed("wrong item", "other"), completed("second draft"));
 	await second.expectClosed(ready, { type: "final", text: "second draft" });
 	await daemon.closed(2);
+
+	const logs = await dictationLogs(daemon);
+	assert.deepEqual(logs.map(({ message }) => message), [
+		"Session 1 started", "Session 1 completed", "Session 2 started", "Session 2 completed",
+	]);
+	assert.deepEqual(logs[0].meta, { session: 1, provider: "openai" });
+	assert.equal(logs[1].meta?.phase, "finalizing");
+	assert.equal(logs[1].meta?.audioMs, 100);
+	for (const timing of ["durationMs", "setupMs", "finalizeMs"]) {
+		assert.ok(Number.isInteger(logs[1].meta?.[timing]) && Number(logs[1].meta?.[timing]) >= 0, timing);
+	}
+	const serialized = JSON.stringify(logs);
+	for (const secret of ["draft text", "second draft", "not a final", pcm, key]) assert.ok(!serialized.includes(secret));
 });
 
 test("provider errors and blank results produce only a fixed terminal code", async (t) => {
 	const daemon = await configured(t);
 	const vendorDetail = "private vendor diagnostic";
 	for (const [at, result, code] of [
-		["before ack", { type: "conversation.item.input_audio_transcription.failed", item_id: "turn", error: { message: vendorDetail } }, "provider"],
+		["before ack", { type: "conversation.item.input_audio_transcription.failed", item_id: "turn", error: { message: vendorDetail, code: "private-vendor-code", key } }, "provider"],
 		["after ack", completed("  \n "), "no-speech"],
 	] as const) {
 		const id = daemon.dials().length + 1;
@@ -621,6 +645,43 @@ test("provider errors and blank results produce only a fixed terminal code", asy
 	await disconnected.expectClosed(error("network"));
 	await daemon.closed(3);
 	assert.ok(!daemon.noise.join("").includes(vendorDetail));
+	const logs = await dictationLogs(daemon);
+	assert.deepEqual(logs.filter(({ level }) => level === "warning").map(({ meta }) => [meta?.phase, meta?.reason]), [
+		["finalizing", "provider"], ["finalizing", "no-speech"], ["starting", "network"],
+	]);
+	const serialized = JSON.stringify(logs);
+	for (const secret of [vendorDetail, "private-vendor-code", key]) assert.ok(!serialized.includes(secret));
+});
+
+test("the Logs panel stream receives dictation session diagnostics as they happen", async (t) => {
+	const daemon = await configured(t);
+	const stream = await fetch(`${daemon.base}/logs/stream`, {
+		headers: daemon.headers,
+		signal: AbortSignal.timeout(8_000),
+	});
+	assert.equal(stream.status, 200);
+	const reader = stream.body!.getReader();
+	const decoder = new TextDecoder();
+	let contents = "";
+	const see = async (text: string) => {
+		while (!contents.includes(text)) {
+			const chunk = await reader.read();
+			assert.equal(chunk.done, false);
+			contents += decoder.decode(chunk.value, { stream: true });
+		}
+	};
+	try {
+		await see("event: snapshot");
+		const client = daemon.connect();
+		await daemon.open(1);
+		await client.expectReady();
+		await see('"message":"Session 1 started"');
+		client.ws.close();
+		await see('"message":"Session 1 canceled"');
+		assert.match(contents, /event: entry\n/);
+	} finally {
+		await reader.cancel();
+	}
 });
 
 test("invalid audio, a short finish, or any message after finish closes without a second commit", async (t) => {
