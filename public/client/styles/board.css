@@ -1010,7 +1010,7 @@
     background: var(--studio-color-inset); border-radius: var(--studio-radius-control);
     box-shadow: inset 0 0 0 var(--studio-border-width) var(--studio-color-control-border);
   }
-  .composer .input-row:has(.dictate:not([hidden])) textarea { background: transparent; border-color: transparent; }
+  .composer .input-row:has(.dictate:not([hidden])) textarea { background: transparent; border-color: transparent; outline: none; }
   .composer textarea {
     flex: 1 1 0; min-width: 0; resize: vertical; font: var(--studio-type-dense)/1.45 var(--studio-font-ui); color: var(--text);
     min-height: 52px; max-height: min(var(--field-max, 340px), calc(10 * 1.45em + 16px));
@@ -1021,8 +1021,13 @@
   #composerHome .composer textarea {
     font-size: 14px; padding: 8px 10px; max-height: min(calc(10 * 1.45em + 18px), 40vh);
   }
-  .composer textarea:focus-visible { outline: var(--studio-focus-width) solid var(--accent); outline-offset: var(--studio-focus-offset); }
-  #world .composer :is(textarea, .dictate):focus-visible { outline-width: calc(var(--studio-focus-width) / var(--zoom, 1)); outline-offset: calc(var(--studio-focus-offset) / var(--zoom, 1)); }
+  /* With a mic the row is one field, but the mic keeps its own keyboard focus indicator. */
+  .composer :is(.input-row:has(.dictate:not([hidden])):focus-within,
+    .input-row:not(:has(.dictate:not([hidden]))) textarea:focus-visible, .dictate:focus-visible) {
+    outline: calc(var(--studio-focus-width) / var(--composer-focus-scale, 1)) solid var(--accent);
+    outline-offset: calc(var(--studio-focus-offset) / var(--composer-focus-scale, 1));
+  }
+  #world .composer { --composer-focus-scale: var(--zoom, 1); }
   .composer .dictate {
     display: grid; place-items: center; flex: none; width: 32px; height: 32px; padding: 0; margin: var(--studio-space-xs);
     cursor: pointer; touch-action: none; user-select: none; -webkit-touch-callout: none;
