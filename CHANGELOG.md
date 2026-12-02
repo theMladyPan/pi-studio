@@ -5,6 +5,7 @@
 - feat: Switch Source Control between a folder tree and a flat list, and select files across collapsible Staged and Changes sections. Bulk actions live beside their section or appear when files are selected. Discard previews exactly what will be restored or deleted before making changes; the Logs drawer records each command and its result. [t-808925a5]
 - feat: Tap the mic on mobile to start dictation hands-free, then tap again to stop. Press and hold to record until release as before; both modes add text to the draft without sending. [t-c93e3473]
 - fix: Ring the composer text field and mic together when focused, while keeping a separate keyboard focus indicator on the mic. [t-d79e4a03]
+- feat: `pi-studio doctor` reports optional Docker and Podman sockets, the browser for Markdown PDF figures, and the terminal drawer's PTY helper. Optional gaps explain what will not work without failing the check. [t-5eb057e3]
 
 ## [0.12.0] - 2026-12-02
 

@@ -25,6 +25,11 @@ export const SCALE = 2;
 /** How long a fence may take before the description is kept instead: a card cannot wait on a browser for long. */
 export const DEADLINE = 12_000;
 
+/** Resolve against PATH as it stands now, without changing the PDF renderer's cache. */
+export function findChromeOnPath(find: (name: string) => string = programOnPath): string {
+	return BROWSERS.map((name) => find(name)).find(Boolean) ?? "";
+}
+
 let found: string | undefined;
 
 /**
@@ -32,7 +37,7 @@ let found: string | undefined;
  * decision a page makes about pictures and it does not change while the daemon runs.
  */
 export function chromeOnPath(find: (name: string) => string = programOnPath): string {
-	if (found === undefined) found = BROWSERS.map((name) => find(name)).find(Boolean) ?? "";
+	if (found === undefined) found = findChromeOnPath(find);
 	return found;
 }
 

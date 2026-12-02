@@ -40,21 +40,28 @@ published sha256 before it installs anything, and a failed check leaves the copy
 It installs only the release it names: the archive has to be the official build of that exact version
 and tag, and an older release never replaces a newer installed copy.
 
-Node 22.18 or newer has to be on that machine already, and the installer stops without it. `git` and
-the `pi` CLI are what threads need, so the run ends with a report of what the board still cannot do:
-the three parts it leans on, what was found, and the command that installs what was not. It ships none
-of them and installs no npm packages. A release is compiled JavaScript, so the Node you have does not
-have to read TypeScript.
+Node 22.18 or newer has to be on that machine already, and the installer stops without it. The
+installer ends with the same report as `pi-studio doctor`, covering the required and optional
+runtime dependencies it found and what to do about any gaps. It installs none of these dependencies
+and installs no npm packages. A release is compiled JavaScript, so the Node you have does not have
+to read TypeScript.
 
 ```bash
 pi-studio doctor
 ```
 
-That report stays a command of its own, so it can be asked again after anything changes on the
-machine, and its exit code is 1 while something is missing: a setup script can ask the same question
-without reading the English. `--json` prints the same report as data. The three parts are the Node a
-shell would start the command with, git for the repository features, and the pi install a thread is
-started from. The graph needs none of them to be found: its page and its client are part of the app.
+Run it again after changing the setup. The exit code is 1 if a required check fails, otherwise 0:
+only the Node on `PATH`, git for repository features, and the Pi install used to start threads count.
+`pi-studio doctor --json` marks optional rows with `optional: true`; they do not affect the overall
+`ok` value or exit code.
+
+- **Kontainer:** Lists Docker and Podman Unix sockets in selection order, default first, using the
+  invoking environment (including a Unix `DOCKER_HOST`). Finding a socket does not verify the engine
+  is reachable: doctor does not connect to it. A Docker or Podman CLI alone is not enough.
+- **Markdown PDF figures:** Looks for Chromium or another supported browser on `PATH` without
+  launching it. Text PDFs still work without it; charts and diagrams fall back to descriptions.
+- **Terminal drawer:** Looks for `script` (from util-linux) or `socat` on `PATH` without running
+  either. Without a helper the drawer cannot start a shell.
 
 In the home screen’s **Settings**, choose a **model** for threads on new boards. On an existing board,
 use the board’s Settings for new threads or the model chip to change a specific thread. Studio does

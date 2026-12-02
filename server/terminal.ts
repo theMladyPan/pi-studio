@@ -79,7 +79,7 @@ const NO_HELPER =
 
 /** The pty maker this machine has, or null. Asked of PATH once per shell, so a helper installed while
  * the daemon runs is found by the next board that starts one. */
-function helperHere(): { helper: PtyHelper; path: string } | null {
+export function helperHere(): { helper: PtyHelper; path: string } | null {
 	for (const helper of HELPERS) {
 		const path = programOnPath(helper.command);
 		if (path) return { helper, path };
