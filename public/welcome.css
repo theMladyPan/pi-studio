@@ -694,6 +694,16 @@ body[data-view="settings"] #settingsView {
   max-width: 140px;
 }
 
+.cfg-button {
+  padding: var(--studio-space-xs) var(--studio-space-s);
+  font: var(--studio-type-label)/var(--studio-leading-ui) var(--mono);
+  cursor: pointer;
+}
+
+.cfg-button:disabled {
+  cursor: not-allowed;
+}
+
 /* A control that runs the full width with its own actions under it: a whole prompt file and the buttons
    that write it. */
 .cfg-control-stack {
