@@ -362,6 +362,9 @@ test("buildExecCommand makes safe terminal commands", () => {
 	assert.deepEqual(buildExecCommand({ mode: "exec", id: "111111aaaaaabbbb" }), { ok: true, command: "docker exec -it 111111aaaaaa sh" });
 	assert.deepEqual(buildExecCommand({ mode: "logs", id: "111111aaaaaabbbb" }), { ok: true, command: "docker logs -f --tail 100 111111aaaaaa" });
 	assert.deepEqual(buildExecCommand({ mode: "compose-logs" }), { ok: true, command: "docker compose logs -f" });
+	assert.deepEqual(buildExecCommand({ mode: "compose-up", build: true }), { ok: true, command: "docker compose up --build" });
+	assert.deepEqual(buildExecCommand({ mode: "compose-up", composeFile: "compose.yaml", detach: true }, { folder: "/ws/myproj" }), { ok: true, command: "docker compose -f '/ws/myproj/compose.yaml' up -d" });
+	assert.equal(buildExecCommand({ mode: "compose-up", composeFile: "../escape.yaml" }, { folder: "/ws/myproj" }).ok, false, "a compose file outside the workspace never becomes a command");
 	assert.deepEqual(buildExecCommand({ mode: "run", image: "ghcr.io/astral-sh/uv:0.12.24" }), { ok: true, command: "docker run --rm -it 'ghcr.io/astral-sh/uv:0.12.24' sh" });
 	assert.deepEqual(buildExecCommand({ mode: "run", image: "sha256:111111aaaaaabbbb" }), { ok: true, command: "docker run --rm -it 'sha256:111111aaaaaabbbb' sh" });
 	assert.equal(buildExecCommand({ mode: "run", image: "<none>:<none>" }).ok, false);
@@ -420,6 +423,32 @@ test("compose actions name the project when the request carries one", async () =
 	const unnamed = await handleAction({ folder: "/ws/myproj" }, { action: "compose.down", runtime: runtime.id }, { runtimes: [runtime], run });
 	assert.equal(unnamed.ok, true);
 	assert.deepEqual(calls[1], ["compose", "down"]);
+});
+
+test("compose up builds only when asked, stays detached, and down cleans only what is asked", async () => {
+	const runtime = mockRuntime();
+	const calls: string[][] = [];
+	const run = async (_cli: string, args: string[]) => {
+		calls.push(args);
+		return { code: 0, output: "" };
+	};
+	const built = await handleAction({ folder: "/ws/myproj" }, { action: "compose.up", build: true, runtime: runtime.id }, { runtimes: [runtime], run });
+	assert.equal(built.ok, true);
+	assert.deepEqual(calls[0], ["compose", "up", "-d", "--build"]);
+
+	const attached = await handleAction({ folder: "/ws/myproj" }, { action: "compose.up", detach: false, runtime: runtime.id }, { runtimes: [runtime], run });
+	assert.equal(attached.ok, false, "attached up blocks, so the server refuses it");
+	assert.match(attached.error ?? "", /terminal/);
+	assert.equal(calls.length, 1, "a refused attached up never reaches the CLI");
+
+	const cleaned = await handleAction({ folder: "/ws/myproj" }, { action: "compose.down", volumes: true, rmi: "local", runtime: runtime.id }, { runtimes: [runtime], run });
+	assert.equal(cleaned.ok, true);
+	assert.deepEqual(calls[1], ["compose", "down", "-v", "--rmi", "local"]);
+
+	const badRmi = await handleAction({ folder: "/ws/myproj" }, { action: "compose.down", rmi: "everything", runtime: runtime.id }, { runtimes: [runtime], run });
+	assert.equal(badRmi.ok, false);
+	assert.match(badRmi.error ?? "", /rmi must be/);
+	assert.equal(calls.length, 2, "a bogus rmi value never reaches the CLI");
 });
 
 // ---------- workspace sources ----------

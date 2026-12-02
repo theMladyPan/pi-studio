@@ -19,6 +19,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { after, test } from "node:test";
 import { fileURLToPath } from "node:url";
+import { bootDaemon } from "../test-support/daemon.ts";
 import { removeTree } from "../test-support/temp.ts";
 import type { ChildProcess } from "node:child_process";
 
@@ -364,27 +365,7 @@ test("a lazy plugin registers dormant, keeps its door, and starts on its first p
 /** One daemon on its own state folder, started the way a human starts it, with these plugins registered. */
 async function boot(rows: unknown[]) {
 	writeFileSync(join(state, "plugins.json"), JSON.stringify({ plugins: rows }));
-	const child = spawn(process.execPath, [join(repo, "server.ts"), "--no-open"], {
-		cwd: repo,
-		env: { ...process.env, PI_STUDIO_STATE: state, PI_STUDIO_PORT: "" },
-		stdio: ["ignore", "pipe", "pipe"],
-	});
-	const noise: string[] = [];
-	child.stderr.on("data", (chunk) => noise.push(String(chunk)));
-	const url = await new Promise<string>((resolve, reject) => {
-		let seen = "";
-		const timer = setTimeout(() => reject(new Error(`no listening line in 20s: ${noise.join("")}`)), 20_000);
-		child.stdout.on("data", (chunk) => {
-			seen += String(chunk);
-			const match = seen.match(/listening on (http:\/\/127\.0\.0\.1:\d+\/\?token=[0-9a-f]+)/);
-			if (!match) return;
-			clearTimeout(timer);
-			resolve(match[1]);
-		});
-		child.on("exit", (code) => reject(new Error(`the daemon exited with ${code}: ${noise.join("").slice(-400)}`)));
-	});
-	const parsed = new URL(url);
-	return { child, noise, base: parsed.origin, token: parsed.searchParams.get("token") ?? "" };
+	return bootDaemon({ repo, state });
 }
 
 type Daemon = { child: ChildProcess; noise: string[]; base: string; token: string };

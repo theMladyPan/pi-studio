@@ -7,7 +7,7 @@
  * and never replaces them. A failed call answers nothing, because the details stay
  * readable on their own and a second error dialog would hide them.
  */
-import { spawn } from "node:child_process";
+import { runOneShot } from "../../child/one-shot.ts";
 import { piCli } from "../../child/argv.ts";
 import { helperModel } from "../../workspaces.ts";
 
@@ -68,34 +68,12 @@ export function plausibleHelp(answer) {
 
 /**
  * One single-answer pi run: no tools, no session, thinking off, one call, hard ceiling.
- * Mirrors the commit draft in `source-control.ts`, narrowed to one sentence.
+ * The run itself is shared in `child/one-shot.ts` with the commit draft in `source-control.ts`;
+ * this adapter only carries the explanation's own byte cap, and its timeout stays a parameter
+ * because the caller may shorten it.
  */
 export function runExplain(cli, folder, prompt, model, timeoutMs = EXPLAIN_TIMEOUT_MS) {
-	return new Promise((resolve, reject) => {
-		const child = spawn(
-			cli.command,
-			[...cli.args, "-p", "--no-session", "--no-tools", "--no-extensions", "--no-skills", "--no-context-files", "--model", model, "--thinking", "off", prompt],
-			{ cwd: folder, stdio: ["ignore", "pipe", "pipe"] },
-		);
-		const out: Buffer[] = [];
-		const err: Buffer[] = [];
-		let bytes = 0;
-		const timer = setTimeout(() => child.kill("SIGKILL"), timeoutMs);
-		child.stdout.on("data", (chunk: Buffer) => {
-			bytes += chunk.length;
-			if (bytes <= EXPLAIN_BYTES) out.push(chunk);
-		});
-		child.stderr.on("data", (chunk: Buffer) => err.push(chunk));
-		child.on("error", (error) => {
-			clearTimeout(timer);
-			reject(error);
-		});
-		child.on("close", (code) => {
-			clearTimeout(timer);
-			if (code !== 0) return reject(new Error(Buffer.concat(err).toString().trim() || `pi stopped with ${code}`));
-			resolve(Buffer.concat(out).toString());
-		});
-	});
+	return runOneShot(cli, folder, prompt, model, { timeoutMs, maxBytes: EXPLAIN_BYTES });
 }
 
 /** One sentence for a git failure, or null when no model answers. Never throws. */

@@ -22,7 +22,7 @@ import { fileURLToPath } from "node:url";
 const repo = dirname(dirname(fileURLToPath(import.meta.url)));
 const publicDir = join(repo, "public");
 /** The files a page loads itself. Everything a page needs has to be reachable from one of them. */
-const clientEntries = [join(publicDir, "client", "board.js"), join(publicDir, "client", "gitgraph", "host.js")];
+const clientEntries = [join(publicDir, "client", "board.js"), join(publicDir, "client", "gitgraph", "host.js"), join(publicDir, "welcome.js")];
 /** Directories in the order they are walked. A name that does not exist is skipped, not an error. */
 const roots = ["server.mjs", "server.ts", "server", "public", "bin"];
 const skip = new Set([".git", ".agents", ".history", "node_modules"]);
@@ -142,18 +142,24 @@ function main() {
 
 	// One rule serves every client module: the daemon accepts `/client/**/*.js` and nothing else. The same
 	// shape is asked of each module the page reaches, so a module outside it is a blank board waiting.
+	// The one entry outside that rule is the crossroads itself, `/welcome.js`, which the daemon serves by
+	// its own static row: it is allowed only as a registered entry and only where that row names the file.
 	const CLIENT_URL = /^\/client\/[a-z0-9/_-]+\.js$/;
 	const ruled = files.some((file) => readFileSync(file, "utf8").includes("/^\\/client\\/[a-z0-9/_-]+\\.js$/"));
 	said(ruled, "the daemon serves the client by one rule", ruled ? "found in the server sources" : "no /client/ rule in any server module");
 
+	const entryUrls = new Set(clientEntries.map((entry) => `/${relative(publicDir, entry).split("\\").join("/")}`));
 	const unserved = [];
 	for (const file of reached) {
-		const url = `/${relative(publicDir, file).split("\\").join("/")}`;
-		if (!CLIENT_URL.test(url)) unserved.push(`${url} does not match the /client/ rule`);
+		const rel = relative(publicDir, file).split("\\").join("/");
+		const url = `/${rel}`;
+		if (CLIENT_URL.test(url)) continue;
+		if (entryUrls.has(url) && served.table.get(url) === rel) continue;
+		unserved.push(`${url} does not match the /client/ rule or a static entry`);
 	}
 	said(
 		unserved.length === 0,
-		"every module the client reaches is served under /client/",
+		"every module the client reaches is served under /client/ or its static entry",
 		unserved.length ? unserved.join(" | ") : `${reached.size} modules`,
 	);
 }

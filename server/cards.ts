@@ -12,8 +12,8 @@ import { stopStream, liveTurn } from "./child/run.ts";
 import { INSTANCE } from "./paths.ts";
 import { stopShells } from "./command-shell.ts";
 import { stopTerminal } from "./terminal.ts";
-import { MODEL } from "./models.ts";
 import { activeConfig } from "./workspaces.ts";
+import { dictationAvailable } from "./dictation.ts";
 import { scheduleSave } from "./store.ts";
 import { randomUUID } from "node:crypto";
 import { finished } from "./waiters.ts";
@@ -132,7 +132,7 @@ export function cardFor(thread, board = null): ThreadCard {
 
 
 
-/** A plain card as the browser draws it: markdown under a title, or a file, with no run behind it. */
+/** A plain card as the browser draws it: markdown under a title, or a page, with no run behind it. */
 export function plainCardFor(card, board = null) {
 	const shown = {
 		id: card.id,
@@ -149,8 +149,8 @@ export function plainCardFor(card, board = null) {
 		...(card.turns?.length ? { turns: card.turns } : {}),
 		...(card.type === "note"
 			? { markdown: card.markdown }
-			: card.type === "source"
-				? { path: card.path, content: card.content, ...(Number.isFinite(card.line) ? { line: card.line } : {}) }
+			: card.type === "html"
+				? { html: card.html }
 				: {
 						question: card.question,
 						options: card.options,
@@ -221,9 +221,9 @@ export function boardMeta(board) {
 		// Empty for the one daemon most machines run; the name of its state folder for a second one,
 		// which the tab title carries so two boards are told apart at a glance.
 		instance: INSTANCE,
-		model: MODEL,
 		// The board's configuration: what the next thread starts with, and which features are on.
 		config: activeConfig(board),
+		dictationAvailable: dictationAvailable(),
 		// The board's own totals, summed from every thread: what this workspace has spent, which is the
 		// number the header shows while a section shows one thread's share.
 		...(() => {

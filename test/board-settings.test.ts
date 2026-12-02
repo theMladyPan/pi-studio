@@ -6,7 +6,7 @@ import { boardSettingsValues, settingsDocument } from "../server/settings-docume
 import { PATH_NAMES, PROMPT_FOLDERS } from "../server/child/modes.ts";
 import { CARD_AUDIENCE, CARD_LEVELS, CARD_VERBOSITY } from "../server/card-settings.ts";
 import { CHILD_INTEGRATION } from "../server/integration.ts";
-import { NAME_MODEL, THINKING_LEVELS } from "../server/models.ts";
+import { THINKING_LEVELS } from "../server/models.ts";
 
 /**
  * The board's settings document is a view of what `activeConfig(board)` answers, so it is read here from
@@ -16,7 +16,7 @@ import { NAME_MODEL, THINKING_LEVELS } from "../server/models.ts";
  */
 
 /** The model this board answers with: the id holds a slash of its own, which is what `split` is about. */
-const CHOSEN = { provider: "klotilda", model: "deepseek-ai/DeepSeek-V4.1-Flash-1017" };
+const CHOSEN = { provider: "provider-c", model: "family/model-c" };
 
 /** What `activeConfig` says about a board somebody has set up already, with the rest at their defaults. */
 const config = {
@@ -157,18 +157,17 @@ test("every setting names its picker and the route a change goes back through", 
 	// `dim others` and the overview map sit under the canvas, because the canvas is where they are drawn.
 	const canvas = document.groups.find((group) => group.id === "canvas");
 	assert.deepEqual((canvas?.fields ?? []).map((field) => field.id), ["dimOthers", "overviewMap"]);
-	// The map is the browser's own switch, drawn as the same row as the setting beside it, so its title is
-	// the one place on the page that says which key turns it.
-	assert.match(String(byId.overviewMap.help), /\(m\)$/);
+	// The map is still a canvas switch, but bare m now belongs to dictation.
+	assert.doesNotMatch(String(byId.overviewMap.help), /\(m\)/);
 });
 
 test("a one-key body carries the control's value, and the model leaf splits at the first slash", () => {
 	assert.equal(byId.model.split, "/");
-	assert.equal(byId.model.value, "klotilda/deepseek-ai/DeepSeek-V4.1-Flash-1017");
+	assert.equal(byId.model.value, "provider-c/family/model-c");
 	// A model id holds slashes of its own, so a split over every one of them would leave `@rest` a tail.
 	const [head, ...rest] = String(byId.model.value).split(byId.model.split);
-	assert.equal(head, "klotilda");
-	assert.equal(rest.join("/"), "deepseek-ai/DeepSeek-V4.1-Flash-1017");
+	assert.equal(head, "provider-c");
+	assert.equal(rest.join("/"), "family/model-c");
 	assert.deepEqual(byId.model.write.body, { provider: "@head", model: "@rest" });
 	// A board's `/thinking` reads `level`, which is the key its own route takes.
 	assert.deepEqual(byId.thinking.write.body, { level: "@value" });
@@ -287,9 +286,8 @@ test("the text editor leaf reads the studio's value, because a board keeps no co
 	assert.equal(editorOf({ editor: "/usr/bin/code" }), "/usr/bin/code");
 	// Nobody has chosen one yet: an empty control with a placeholder is how that reads, on both pages.
 	assert.equal(editorOf({}), "");
-	const [nameProvider, ...nameRest] = NAME_MODEL.split("/");
-	assert.equal(helperOf({ helperProvider: "github-copilot", helperModel: "gemini-4-argon" }), "github-copilot/gemini-4-argon");
-	assert.equal(helperOf({}), `${nameProvider}/${nameRest.join("/")}`);
+	assert.equal(helperOf({ helperProvider: "provider-b", helperModel: "model-b" }), "provider-b/model-b");
+	assert.equal(helperOf({}), "");
 });
 
 /**
@@ -339,4 +337,13 @@ test("the shelf offers sorting by name and by last access, kept in the browser",
 	assert.ok(welcomeJs.includes("sortedWorkspaces().map(rowFor)"), "the list renders in the chosen order");
 	assert.ok(welcomeJs.includes("lastActivity?.at ?? workspace.openedAt"), "last access reads the row's own age");
 	assert.ok(welcomeJs.includes("localStorage.setItem(SORT_KEY"), "the chosen order is kept between visits");
+});
+
+test("open path is a button that opens the typed folder, with Enter kept as its hotkey", () => {
+	const welcome = readFileSync(new URL("../public/welcome.html", import.meta.url), "utf8");
+	assert.ok(welcome.includes('<button type="button" id="omniModeBadge" class="omni-mode"'), "open path is a button");
+	assert.ok(!welcome.includes('<span id="omniModeBadge"'), "open path is no longer a hint");
+	const welcomeJs = readFileSync(new URL("../public/welcome.js", import.meta.url), "utf8");
+	assert.ok(welcomeJs.includes("modeBadge.addEventListener"), "a click opens the typed path");
+	assert.ok(welcomeJs.includes("active === nodes.modeBadge"), "Enter on the button does not also fire the shelf Enter");
 });

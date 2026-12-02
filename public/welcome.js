@@ -1,9 +1,10 @@
 "use strict";
+import { groupPath, settingsWriteBody } from "./client/settings-tree.js";
 /**
  * The shelf: one column of workspaces, one dual-purpose omnibar, and a settings page rendered from the
  * JSON document the daemon serves at /settings/defaults. It never becomes a board — a workspace is a
- * page, not a state. One file on purpose: `bin/check-imports.mjs` does not know this page, so a second
- * client module here would 404 at runtime with every check green.
+ * page, not a state. The settings tree's dotted path and write body are this page's and the board's
+ * one helper, so the two surfaces cannot drift on either.
  */
 (() => {
   // No token rides on a request: the browser's session cookie is the credential, and the daemon
@@ -30,6 +31,19 @@
     omni: document.getElementById("omniInput"),
     modeBadge: document.getElementById("omniModeBadge"),
     browse: document.getElementById("browseBtn"),
+    folderPicker: document.getElementById("folderPicker"),
+    folderPickerBackdrop: document.getElementById("folderPickerBackdrop"),
+    folderPickerClose: document.getElementById("folderPickerClose"),
+    folderPickerUp: document.getElementById("folderPickerUp"),
+    folderPickerHome: document.getElementById("folderPickerHome"),
+    folderPickerPath: document.getElementById("folderPickerPath"),
+    folderPickerFilter: document.getElementById("folderPickerFilter"),
+    folderPickerDots: document.getElementById("folderPickerDots"),
+    folderPickerStatus: document.getElementById("folderPickerStatus"),
+    folderPickerList: document.getElementById("folderPickerList"),
+    folderPickerEmpty: document.getElementById("folderPickerEmpty"),
+    folderPickerCancel: document.getElementById("folderPickerCancel"),
+    folderPickerSelect: document.getElementById("folderPickerSelect"),
     sort: document.getElementById("sortSelect"),
     pathRow: document.getElementById("pathActionRow"),
     pathLabel: document.getElementById("pathActionLabel"),
@@ -226,6 +240,8 @@
   }
   /** The daemon's own words for the last refusal, shown on the path line until the next keystroke. */
   let pathError = "";
+  /** One open at a time: the button and Enter are two doors to the same call, and a second press must not post twice. */
+  let openingPath = false;
   /** Set when the workspace list could not be read: the empty shelf says so rather than lying. */
   let listError = "";
   let view = "shelf";
@@ -394,7 +410,8 @@
     if (workspace.missing) row.classList.add("is-missing");
     if (workspace.scratch) row.classList.add("is-scratch");
 
-    const dot = el("span", `status-dot ${workspace.missing ? "missing" : workspace.running ? "running" : "idle"}`);
+    const dot = el("span", "studio-status-dot");
+    dot.dataset.state = workspace.missing ? "missing" : workspace.running ? "running" : "idle";
     dot.title = workspace.missing
       ? "folder missing from disk"
       : workspace.running
@@ -602,6 +619,9 @@
 
   /** Open a folder as a workspace, through the daemon, and then its board. Refusals stay on the line. */
   async function openPath(folder) {
+    if (openingPath) return;
+    openingPath = true;
+    nodes.modeBadge.disabled = true;
     pathError = "";
     applyFilter();
     try {
@@ -620,25 +640,165 @@
     } catch (error) {
       pathError = `could not open ${folder}: ${error.message || error}`;
       applyFilter();
+    } finally {
+      openingPath = false;
+      nodes.modeBadge.disabled = false;
     }
   }
 
-  async function browse() {
+  // ---------- the in-tab folder picker -------------------------------------
+  //
+  // The host dialog (POST /pick-folder) spawns zenity on the daemon's machine: headless hosts have
+  // no dialog, and a remote browser would see it open on the wrong display. The picker below reads
+  // folders from the daemon's own listing instead, so it works from any browser over any link.
+
+  /** Bumped on every listing request, so a slow answer cannot paint over a newer folder. */
+  let pickerSeq = 0;
+  /** The last listing the server answered with, or null before the first answer lands. */
+  let pickerData = null;
+  /** The folder the picker is showing (or last asked for), so filter and dots refetch in place. */
+  let pickerPath = "~";
+  /** Index of the highlighted folder row, or -1 when nothing is highlighted. */
+  let pickerHighlight = -1;
+
+  function folderPickerOpen() {
+    return Boolean(nodes.folderPicker) && !nodes.folderPicker.hidden;
+  }
+
+  /** Open the picker where the omnibar already points: a typed path, otherwise home. */
+  function browse() {
+    if (!nodes.folderPicker) return;
     pathError = "";
     applyFilter();
+    pickerData = null;
+    pickerHighlight = -1;
+    pickerPath = looksLikePath(nodes.omni.value.trim()) ? nodes.omni.value.trim() : "~";
+    nodes.folderPickerFilter.value = "";
+    nodes.folderPickerDots.checked = false;
+    nodes.folderPickerStatus.hidden = true;
+    nodes.folderPickerStatus.textContent = "";
+    nodes.folderPicker.hidden = false;
+    nodes.folderPickerFilter.focus();
+    nodes.folderPickerUp.disabled = true;
+    nodes.folderPickerSelect.disabled = true;
+    void loadFolderListing(pickerPath);
+  }
+
+  /** Close the picker and hand the keyboard back to the shelf. */
+  function closeFolderPicker() {
+    if (!folderPickerOpen()) return;
+    nodes.folderPicker.hidden = true;
+    pickerSeq++;
+    nodes.browse.focus();
+  }
+
+  /** Read one folder from the daemon. An answer older than the newest request is dropped. */
+  async function loadFolderListing(path, opts = {}) {
+    if (!folderPickerOpen()) return;
+    const { clearFilter = false } = opts;
+    if (clearFilter) nodes.folderPickerFilter.value = "";
+    const mine = ++pickerSeq;
+    const params = new URLSearchParams();
+    params.set("path", path);
+    const query = nodes.folderPickerFilter.value.trim();
+    if (query) params.set("q", query);
+    if (nodes.folderPickerDots.checked) params.set("dots", "1");
+    nodes.folderPickerPath.textContent = path;
     try {
-      // A browser cannot hand us an absolute path, so the daemon asks the machine's own dialog.
-      const response = await fetch("/pick-folder", { method: "POST" });
+      const response = await fetch("/browse?" + params.toString());
+      if (mine !== pickerSeq) return;
       if (!response.ok) throw new Error((await response.text()).slice(0, 140) || response.statusText);
       const data = await response.json();
-      if (data.cancelled) return;
-      nodes.omni.value = data.folder;
-      applyFilter();
-      nodes.omni.focus();
+      if (mine !== pickerSeq) return;
+      pickerData = data;
+      pickerPath = data.path;
+      renderFolderListing();
     } catch (error) {
-      pathError = `no folder dialog: ${error.message || error} — type the path instead`;
-      applyFilter();
+      if (mine !== pickerSeq) return;
+      nodes.folderPickerStatus.hidden = false;
+      nodes.folderPickerStatus.textContent = `could not list ${path}: ${error.message || error}`;
+      if (pickerData) nodes.folderPickerPath.textContent = pickerData?.path || pickerPath;
+      if (!pickerData) {
+        nodes.folderPickerList.replaceChildren();
+        nodes.folderPickerList.hidden = true;
+        nodes.folderPickerEmpty.hidden = false;
+      }
     }
+  }
+
+  /** One folder row: a click steps into it, like a workspace row opens its board. */
+  function folderRowFor(entry, at) {
+    const row = el("li", "folder-picker-row");
+    row.setAttribute("role", "option");
+    row.dataset.path = entry.path;
+    row.append(
+      el("span", "folder-picker-glyph", "📁"),
+      el("span", "folder-picker-name", entry.name),
+      el("span", "folder-picker-row-path", entry.path),
+    );
+    row.addEventListener("click", () => {
+      void loadFolderListing(entry.path, { clearFilter: true });
+    });
+    row.addEventListener("mouseenter", () => {
+      pickerHighlight = at;
+      markFolderHighlight();
+    });
+    return row;
+  }
+
+  /** Paint a listing: directories only, the newest answer wins, the highlight starts cleared. */
+  function renderFolderListing() {
+    const data = pickerData;
+    if (!data) return;
+    nodes.folderPickerPath.textContent = data.path;
+    nodes.folderPickerPath.title = data.path;
+    const dirs = (data.entries || []).filter((entry) => entry.dir);
+    nodes.folderPickerList.replaceChildren(...dirs.map(folderRowFor));
+    pickerHighlight = -1;
+    markFolderHighlight();
+    nodes.folderPickerList.hidden = dirs.length === 0;
+    nodes.folderPickerEmpty.hidden = dirs.length > 0;
+    nodes.folderPickerUp.disabled = data.parent === data.path;
+    nodes.folderPickerSelect.disabled = !data.path;
+    if (data.truncated) {
+      nodes.folderPickerStatus.hidden = false;
+      nodes.folderPickerStatus.textContent = "showing the first 200 entries — type to filter";
+    } else {
+      nodes.folderPickerStatus.hidden = true;
+      nodes.folderPickerStatus.textContent = "";
+    }
+  }
+
+  /** Highlight and focus move together, so Enter names the folder the eye is on. */
+  function markFolderHighlight() {
+    const rows = [...nodes.folderPickerList.children];
+    rows.forEach((row, at) => {
+      const active = at === pickerHighlight;
+      row.classList.toggle("is-highlighted", active);
+      row.setAttribute("aria-selected", String(active));
+      row.tabIndex = active ? 0 : -1;
+    });
+    const current = rows[pickerHighlight];
+    if (current) current.scrollIntoView({ block: "nearest" });
+  }
+
+  function moveFolderHighlight(step) {
+    const rows = [...nodes.folderPickerList.children];
+    if (!rows.length) return;
+    const next = pickerHighlight < 0 ? (step > 0 ? 0 : rows.length - 1) : Math.min(Math.max(pickerHighlight + step, 0), rows.length - 1);
+    pickerHighlight = next;
+    markFolderHighlight();
+    rows[next].focus();
+  }
+
+  /** Enter with nothing highlighted picks the folder that is open. */
+  function selectFolder() {
+    if (!pickerData?.path) return;
+    nodes.omni.value = pickerData.path;
+    nodes.folderPicker.hidden = true;
+    pickerSeq++;
+    applyFilter();
+    nodes.omni.focus();
   }
 
   /** Enter means one thing: open the path if there is one, otherwise the selected workspace. */
@@ -747,6 +907,7 @@
 
   function lineOf(field) {
     const labels = Array.isArray(field.labels) ? field.labels : ["off", "on"];
+    if (field.type === "credential") return `${field.label}: ${field.value ? "Configured" : "Not configured"}`;
     if (field.type === "toggle") return `${field.label}: ${field.value ? labels[labels.length - 1] : labels[0]}`;
     // A list holds the names that are off, so an empty list is every name on.
     if (field.type === "list") {
@@ -756,7 +917,7 @@
     // A prompt's value is a whole file, so a folded group names the file and says nothing about its text.
     if (field.type === "prompt") return field.label;
     const value = String(field.value ?? "");
-    if (!value) return `${field.label}: none`;
+    if (!value) return `${field.label}: ${field.labels?.[field.options?.indexOf("")] || "none"}`;
     const parts = value.split("/");
     return `${field.label}: ${parts.length > 2 ? `${parts[0]}/…/${parts[parts.length - 1]}` : value}`;
   }
@@ -816,24 +977,6 @@
   }
 
   /**
-   * The body a field's own `write` mapping asks for. `@value` stands for the control's value as it is,
-   * `@head` and `@rest` for the halves either side of `field.split` at its first separator, and any other
-   * string is a literal the daemon expects. Nothing here knows which route a field names.
-   */
-  function bodyOf(field, value) {
-    const split = field.split ?? "/";
-    const text = String(value ?? "");
-    const at = text.indexOf(split);
-    const head = at < 0 ? text : text.slice(0, at);
-    const rest = at < 0 ? "" : text.slice(at + split.length);
-    const body = {};
-    for (const [key, slot] of Object.entries(field.write?.body ?? {})) {
-      body[key] = slot === "@value" ? value : slot === "@head" ? head : slot === "@rest" ? rest : slot;
-    }
-    return body;
-  }
-
-  /**
    * A field written through the route its own `write` names. `paint` is the field's own badge: only a
    * prompt carries one, because only a prompt is saved by a press rather than on change.
    */
@@ -843,7 +986,7 @@
     if (!write?.route) return;
     const method = write.method || "POST";
     const route = write.route;
-    const body = bodyOf(field, value);
+    const body = settingsWriteBody(field, value);
     paint("saving…", "dirty");
     setSaved("dirty", `saving… · ${field.label}`);
     try {
@@ -1015,11 +1158,85 @@
     return button;
   }
 
+  // Credential fields never go through commitWrite: it keeps successful values in the settings tree.
+  function credentialControl(field, entry) {
+    const line = el("div", "cfg-control-line cfg-control-stack");
+    const input = el("input", "cfg-input");
+    input.type = "password";
+    input.id = `field-${field.id}`;
+    input.autocomplete = "off";
+    input.placeholder = "Paste a new key";
+    const actions = el("div", "cfg-prompt-actions");
+    const save = el("button", "cfg-prompt-save");
+    const remove = el("button", "cfg-prompt-save", "Remove key");
+    save.type = remove.type = "button";
+    const status = el("span", "cfg-field-help");
+    const hint = el("code", "cfg-field-help");
+    const available = Boolean(field.write?.route) && (location.protocol === "https:" ||
+      (location.protocol === "http:" && ["localhost", "127.0.0.1", "[::1]"].includes(location.hostname)));
+    let busy = false;
+    function paint() {
+      input.disabled = busy || !available;
+      save.disabled = input.disabled || !input.value;
+      remove.disabled = input.disabled || !field.value;
+      save.textContent = field.value ? "Replace key" : "Add key";
+      status.textContent = busy ? "Saving…" : field.value ? "Configured" : "Not configured";
+      hint.textContent = !busy && field.value ? field.credentialHint ?? "" : "";
+      hint.hidden = !hint.textContent;
+    }
+    async function saveKey(removing) {
+      if (removing ? remove.disabled : save.disabled) return;
+      const body = JSON.stringify({ key: removing ? null : input.value });
+      input.value = "";
+      busy = true;
+      clearFieldError(entry);
+      paint();
+      try {
+        const response = await fetch(field.write.route, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          redirect: "error",
+          body,
+        });
+        if (!response.ok) {
+          showFieldError(entry, response.status === 403 ? "Use a signed-in tab on Studio HTTPS or local loopback."
+            : response.status === 400 || response.status === 413 ? "Invalid key format or length." : "Could not update the key.");
+          return;
+        }
+        const { configured, hint: masked } = await response.json();
+        field.value = configured === true;
+        field.credentialHint = typeof masked === "string" ? masked : undefined;
+        refreshPreviews();
+      } catch {
+        showFieldError(entry, "Could not confirm the update. Reopen Settings to check the key status.");
+      } finally {
+        busy = false;
+        paint();
+      }
+    }
+    input.addEventListener("input", paint);
+    input.addEventListener("keydown", (event) => {
+      if (event.key !== "Enter" || event.isComposing) return;
+      event.preventDefault();
+      event.stopPropagation();
+      void saveKey(false);
+    });
+    save.addEventListener("click", () => void saveKey(false));
+    remove.addEventListener("click", () => void saveKey(true));
+    entry.set = () => { input.value = ""; paint(); };
+    paint();
+    actions.append(save, remove, status);
+    line.append(input, actions, hint);
+    if (!available) line.append(el("span", "cfg-field-help", "Use Studio HTTPS or local loopback to change keys."));
+    return line;
+  }
+
   /**
    * The control a field draws, decided by its `type` and by the lists in the document. Nothing here
    * knows a field's id: a fourth field, or a fifth level, arrives with the document alone.
    */
   function controlFor(field, entry) {
+    if (field.type === "credential") return credentialControl(field, entry);
     const options = field.options || [];
     const disabled = Boolean(field.disabled);
     const line = el("div", "cfg-control-line");
@@ -1035,16 +1252,17 @@
         const choices = modelChoices();
         // The current choice stays even when it is not scoped, so the control never lies about it.
         const offered = current && !choices.includes(current) ? [current, ...choices] : choices;
-        select.replaceChildren(
-          ...offered.map((choice) => {
-            const item = document.createElement("option");
-            item.value = choice;
-            item.textContent = choice;
-            item.selected = choice === current;
-            return item;
-          }),
-        );
-        if (!offered.length) select.replaceChildren(el("option", "", modelsTrouble ? `the model list is unavailable: ${modelsTrouble}` : "asking the daemon for its models…"));
+        select.replaceChildren(...offered.map((choice) => new Option(choice, choice)));
+        if (!current) {
+          const trouble = modelsTrouble || modelCatalogue?.trouble;
+          const label = offered.length ? field.placeholder || "choose a model"
+            : trouble ? `the model list is unavailable: ${trouble}`
+            : modelCatalogue ? "no models available" : "asking the daemon for its models…";
+          const placeholder = new Option(label, "");
+          placeholder.disabled = true;
+          select.prepend(placeholder);
+        }
+        select.value = current;
       };
       paint();
       void loadModels().then(paint);
@@ -1080,22 +1298,28 @@
       // A leaf that names a browse route gets the button: the daemon asks the machine's own dialog,
       // because a browser cannot read a path, and the answer goes in through the change path above.
       if (field.browse) line.append(browsePick(field, entry, input));
-    } else if (field.type === "select" && options.length > 6) {
-      // Too many levels to read as a segmented row: a plain select keeps the row one line tall.
+    } else if (field.type === "select" && (field.nativeSelect || options.length > 6)) {
       const select = el("select", "cfg-select");
       select.id = `field-${field.id}`;
-      select.disabled = disabled;
-      for (const option of options) {
-        const item = document.createElement("option");
-        item.value = String(option);
-        item.textContent = String(option);
-        item.selected = field.value === option;
-        select.append(item);
+      function paint(value) {
+        const choices = options.map((option, i) => new Option(field.labels?.[i] ?? option, option));
+        if (!options.includes(value)) {
+          const current = new Option(`${value} (current, not allowlisted)`, value);
+          current.disabled = true;
+          choices.push(current);
+        }
+        select.replaceChildren(...choices);
+        select.value = value;
       }
-      select.addEventListener("change", () => void commitWrite(entry, select.value));
-      entry.set = (value) => {
-        select.value = String(value ?? "");
-      };
+      select.disabled = disabled;
+      paint(String(field.value ?? ""));
+      select.addEventListener("change", async () => {
+        select.disabled = true;
+        await commitWrite(entry, select.value);
+        paint(String(entry.lastGood ?? ""));
+        select.disabled = disabled;
+      });
+      entry.set = (value) => paint(String(value ?? ""));
       line.append(select);
     } else if (field.type === "select" || field.type === "toggle") {
       const labels = Array.isArray(field.labels) ? field.labels : ["off", "on"];
@@ -1128,7 +1352,7 @@
       line.append(seg);
     } else if (field.type === "button") {
       // A press, not a value: the daemon does the thing and the line says it is saved.
-      const button = el("button", "cfg-button", field.label);
+      const button = el("button", "cfg-button studio-control", field.label);
       button.type = "button";
       button.disabled = disabled;
       button.addEventListener("click", () => {
@@ -1371,7 +1595,7 @@
     });
     error.append(message);
     // A prompt carries its own revert beside the control, so this row only says what the daemon said.
-    if (field.type !== "prompt") error.append(revert);
+    if (field.type !== "prompt" && field.type !== "credential") error.append(revert);
     error.hidden = true;
     entry.error = error;
     entry.message = message;
@@ -1399,7 +1623,7 @@
 
   /** One recursive walk: any depth of groups, any mix of fields and children, becomes the tree. */
   function walkGroup(group, depth, parentPath, collapseMap) {
-    const path = parentPath ? `${parentPath}.${group.id}` : group.id;
+    const path = groupPath(parentPath, group.id);
     const details = el("details", "cfg-group");
     details.dataset.depth = String(depth);
     details.dataset.path = path;
@@ -1869,8 +2093,19 @@
 
   // ---------- the two views ------------------------------------------------
 
+  function clearCredentialInputs() {
+    for (const entry of entries.values()) if (entry.field.type === "credential") entry.set();
+  }
+
+  window.addEventListener("pagehide", clearCredentialInputs);
+
   function showView(next) {
     view = next;
+    if (folderPickerOpen()) {
+      // A view switch leaves the shelf, and the picker lives on it: close it without stealing focus.
+      nodes.folderPicker.hidden = true;
+      pickerSeq++;
+    }
     const settings = next === "settings";
     // The two surfaces are different widths: the shelf is an 880px column, the settings tree takes the
     // window. The stylesheet keys on this attribute rather than on which section is showing.
@@ -1886,12 +2121,34 @@
       void loadPluginSettings();
       return;
     }
+    clearCredentialInputs();
     nodes.omni.focus();
   }
 
   nodes.door.addEventListener("click", () => showView("settings"));
   nodes.back.addEventListener("click", () => showView("shelf"));
-  nodes.browse.addEventListener("click", () => void browse());
+  nodes.browse.addEventListener("click", () => browse());
+  // The badge is a button, not a hint: a mouse opens the same path the Enter hotkey does.
+  nodes.modeBadge.addEventListener("click", () => {
+    const text = nodes.omni.value.trim();
+    if (looksLikePath(text)) void openPath(text);
+  });
+  nodes.folderPickerFilter.addEventListener("input", () => {
+    void loadFolderListing(pickerPath, { clearFilter: false });
+  });
+  nodes.folderPickerDots.addEventListener("change", () => {
+    void loadFolderListing(pickerPath, { clearFilter: false });
+  });
+  nodes.folderPickerUp.addEventListener("click", () => {
+    if (pickerData && pickerData.parent !== pickerData.path) void loadFolderListing(pickerData.parent, { clearFilter: true });
+  });
+  nodes.folderPickerHome.addEventListener("click", () => {
+    void loadFolderListing(pickerData?.home || "~", { clearFilter: true });
+  });
+  nodes.folderPickerCancel.addEventListener("click", closeFolderPicker);
+  nodes.folderPickerClose.addEventListener("click", closeFolderPicker);
+  nodes.folderPickerBackdrop.addEventListener("click", closeFolderPicker);
+  nodes.folderPickerSelect.addEventListener("click", selectFolder);
   nodes.sort.value = sortMode;
   nodes.sort.addEventListener("change", () => {
     if (!SORT_MODES.includes(nodes.sort.value)) return;
@@ -1920,6 +2177,47 @@
   });
 
   document.addEventListener("keydown", (event) => {
+    if (folderPickerOpen()) {
+      // The picker is modal: its keys never reach the shelf, so Esc neither clears the omnibar nor switches views.
+      if (event.key === "Escape") {
+        event.preventDefault();
+        event.stopPropagation();
+        closeFolderPicker();
+        return;
+      }
+      if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+        event.preventDefault();
+        moveFolderHighlight(event.key === "ArrowDown" ? 1 : -1);
+        return;
+      }
+      if (event.key === "Enter") {
+        const active = document.activeElement;
+        // Buttons keep their own Enter: Up, home, Cancel, Select, the close press and the check box
+        // behave as buttons; anywhere else Enter opens the highlighted folder (or picks the open one).
+        if (active === nodes.folderPickerUp || active === nodes.folderPickerHome || active === nodes.folderPickerCancel || active === nodes.folderPickerSelect || active === nodes.folderPickerClose || active === nodes.folderPickerDots) return;
+        event.preventDefault();
+        const highlighted = [...nodes.folderPickerList.children][pickerHighlight];
+        if (highlighted) {
+          void loadFolderListing(highlighted.dataset.path, { clearFilter: true });
+          nodes.folderPickerFilter.focus();
+        } else selectFolder();
+        return;
+      }
+      if (event.key === "Backspace") {
+        const active = document.activeElement;
+        // Deleting a filter word edits it; an empty filter (or the list) steps up instead.
+        if (active === nodes.folderPickerFilter && nodes.folderPickerFilter.value) return;
+        if (active === nodes.folderPickerFilter || !active || active.tagName !== "INPUT") {
+          event.preventDefault();
+          if (pickerData && pickerData.parent !== pickerData.path) {
+            void loadFolderListing(pickerData.parent, { clearFilter: true });
+            if (pickerHighlight >= 0) nodes.folderPickerFilter.focus();
+          }
+        }
+        return;
+      }
+      return;
+    }
     if (event.altKey && event.key.toLowerCase() === "m") {
       event.preventDefault();
       showView(view === "settings" ? "shelf" : "settings");
@@ -1962,8 +2260,8 @@
 
     if (event.key === "Enter") {
       const active = document.activeElement;
-      // Buttons own their own Enter: browse… must not also open a board.
-      if (active === nodes.browse || active === nodes.sort) return;
+      // Buttons own their own Enter: browse… and open path must not also open a board.
+      if (active === nodes.browse || active === nodes.sort || active === nodes.modeBadge) return;
       if (active === nodes.omni || active === document.body || active?.classList.contains("ws-row")) {
         event.preventDefault();
         actOnEnter();

@@ -7,6 +7,7 @@ import { createGitDrawer } from "./git-drawer.js";
 // The terminal drawer is a module of its own beside it: the panel, the socket to the daemon's
 // shell and the vendored terminal screen are a single subject, served by the same one rule.
 import { createTerminalDrawer } from "./terminal-drawer.js";
+import { createDictation } from "./dictation.js";
 // The kontainer drawer is the third of its kind: the Docker/Podman topology, the stats cadence the
 // human picked and the sheets that act on a container are one subject, behind the same one rule.
 import { createKontainerDrawer } from "./kontainer-drawer.js";
@@ -18,6 +19,18 @@ import { createLogsDrawer } from "./logs-drawer.js";
 import { createTextPreview, escapeHtml, highlight } from "./text-preview.js";
 // The diff table is the git graph viewer's, shared so both pages number and colour a diff the same way.
 import { createDiffTable } from "./diff-table.js";
+// Plain text onto the clipboard is shared with the git graph's copy menus: the modern call where
+// there is one, and the selection trick where there is not, in one place.
+import { copyText, selectCopy } from "./clipboard.js";
+// The board's ordinary JSON requests throw a refusal the same way: the daemon's words cut to one
+// short line, so the cut and the status-text fallback live in one place and every call reads alike.
+import { checkResponse } from "./request.js";
+// The settings tree's dotted path and write body are shared with the crossroads shelf, so both
+// surfaces join a nested group and fill a write template the same way.
+import { groupPath, settingsWriteBody } from "./settings-tree.js";
+// How a canvas, SVG or terminal default reads a scoped role: the chart, diagram, minimap and
+// text-measurement paint comes through here, so a stylesheet token reaches what CSS cannot paint.
+import { rgbaOf, tokensFor } from "./styles/resolve-tokens.js";
 const world = document.getElementById("world");
 const viewport = document.getElementById("viewport");
 // `overflow: clip` keeps the viewport out of the scroll containers, but an engine that ignores
@@ -36,6 +49,20 @@ const resetBtn = document.getElementById("reset");
 // board route has to carry it.
 const workspace = (location.pathname.match(/^\/w\/([0-9a-f]{6,64})\/?$/) || [])[1] || "";
 const auth = workspace ? `workspace=${encodeURIComponent(workspace)}` : "";
+const dictation = createDictation({
+  workspace,
+  canStart: (inst) => dictationTarget(inst) && !inst.mic.hidden && !inst.send.disabled,
+  onStatus: dictationStatus,
+  onFinal: insertDictation,
+});
+addEventListener("blur", () => dictation.cancel());
+addEventListener("pagehide", () => dictation.cancel());
+document.addEventListener("visibilitychange", () => {
+  if (document.hidden) dictation.cancel();
+});
+document.addEventListener("keydown", (event) => {
+  if (event.key === "Escape") dictation.cancel();
+}, true);
 // A link written as `[[board/key]]` opens that board's page with the card it names in `?jump=`, and the
 // first snapshot takes the reader there. Read once, so the address stops carrying it after that.
 let pendingJump = new URLSearchParams(location.search).get("jump") || "";
@@ -515,9 +542,6 @@ for (const { menu } of headerMenus) {
 // one-session board whenever the stream was slow, stale or dead.
 if (workspace) document.body.classList.add("threads");
 
-// Kept in step with the code font size in index.html: 13px text, 20px rows.
-const LINE_HEIGHT = 20;
-const GUTTER = 56;
 const view = { x: 0, y: 0, k: 1 };
 const cards = [];
 const byId = new Map();
@@ -549,15 +573,13 @@ let freshCount = 0;
 const GAP = 18;
 const STEP = 24;
 
-// Cards are sized in columns rather than pixels: code reads at 120 monospace columns, prose and
-// chat at 120 characters. Both are measured from the fonts actually in use.
-const SOURCE_COLS = 120;
+// Cards are sized in columns rather than pixels: prose and chat at 120 characters,
+// measured from the fonts actually in use.
 const NOTE_COLS = 120;
 let charWidths;
 
 function measureCharWidths() {
   if (charWidths) return charWidths;
-  const cssVar = (name) => getComputedStyle(document.documentElement).getPropertyValue(name).trim();
   const probe = (font, text) => {
     const span = document.createElement("span");
     span.style.cssText = `position:absolute;left:-9999px;top:0;white-space:pre;font:${font}`;
@@ -569,7 +591,8 @@ function measureCharWidths() {
   };
   const prose = "the quick brown fox jumps over a lazy dog, then writes another long line of ordinary prose";
   charWidths = {
-    mono: probe(`13px ${cssVar("--mono")}`, "M".repeat(100)),
+    // Measure the same mono role that board CSS uses to lay out cards.
+    mono: probe(`13px ${tokensFor(document.body).font(["--mono", "--studio-font-mono"], 'ui-monospace, SFMono-Regular, "SF Mono", Menlo, monospace')}`, "M".repeat(100)),
     prose: probe(getComputedStyle(document.body).font || "13px system-ui, sans-serif", prose),
   };
   return charWidths;
@@ -581,7 +604,6 @@ function measureCharWidths() {
  */
 function defaultWidth(kind) {
   const widths = measureCharWidths();
-  if (kind === "source") return Math.round(52 + 24 + 2 + widths.mono * SOURCE_COLS);
   return Math.round(24 + 2 + widths.prose * NOTE_COLS);
 }
 
@@ -1514,7 +1536,7 @@ const explorerCore = {
 // ---------- explorer: the decisions end ----------------------------------
 /** The card dot's colour, in one place so the card and its rail row cannot drift apart. */
 const dotKind = (kind) =>
-  kind === "source" ? "code" : kind === "question" ? "question" : kind === "sticky" ? "sticky" : "note";
+  kind === "html" ? "code" : kind === "question" ? "question" : kind === "sticky" ? "sticky" : "note";
 /**
  * The world is zoomed with the CSS `zoom` property, so text is laid out at the size it is
  * shown at and never softens the way a scaled bitmap does. `zoom` scales the element's own
@@ -1552,6 +1574,8 @@ const applyView = () => {
   // between two cards is one thin line whether the board is fitted or at 100%, and it never steps out
   // of the way, because a link is what the map of a thread is made of.
   const ARROW_NS = "http://www.w3.org/2000/svg";
+  // No approved role holds this slate, so it stays the literal it always was — recorded here,
+  // never silently remapped onto an unrelated one.
   const ARROW_INK = "#94a3b8";
   const arrows = document.createElementNS(ARROW_NS, "svg");
   arrows.classList.add("pred-arrows");
@@ -1709,6 +1733,9 @@ function inlineMd(text, notes = null) {
   out = out.replace(/`([^`]+)`/g, "<code>$1</code>");
   out = out.replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>");
   out = out.replace(/(^|\W)\*([^*]+)\*/g, "$1<em>$2</em>");
+  // A file link reveals the file in the files drawer instead of leaving the board: the href is a
+  // `file:` name the daemon wrote, and the click handler below reads it back off the link.
+  out = out.replace(/\[([^\]]+)\]\(file:([^)]+)\)/g, '<a class="file-link" href="#" data-path="$2">$1</a>');
   out = out.replace(/\[([^\]]+)\]\(([^)]+)\)/g, '<a href="$2" target="_blank" rel="noreferrer">$1</a>');
   return out;
 }
@@ -1734,23 +1761,28 @@ function loadMermaid() {
       script.onload = () => {
         // The board's own palette, so a diagram lands looking like the card around it instead of
         // like mermaid's default purple.
+        // The roles are the board's, read off the page root: the theme is set once for every
+        // diagram on it, so it cannot answer for one card at a time.
+        const page = tokensFor(document.documentElement);
+        const pageInk = page.paint(["--studio-color-page", "--bg"], "#0d1117");
+        const inkText = page.paint(["--studio-color-text", "--text"], "#e6edf3");
         window.mermaid.initialize({
           startOnLoad: false,
           securityLevel: "strict",
           theme: "base",
           themeVariables: {
             darkMode: true,
-            background: "#0d1117",
-            primaryColor: "#1c2128",
-            primaryTextColor: "#e6edf3",
-            primaryBorderColor: "#30363d",
-            secondaryColor: "#161b22",
-            tertiaryColor: "#21262d",
-            lineColor: "#7d8590",
-            textColor: "#e6edf3",
-            edgeLabelBackground: "#0d1117",
-            fontFamily: "system-ui, -apple-system, 'Segoe UI', sans-serif",
-            fontSize: "14px",
+            background: pageInk,
+            primaryColor: page.paint(["--studio-color-raised", "--card-head"], "#1c2128"),
+            primaryTextColor: inkText,
+            primaryBorderColor: page.paint(["--studio-color-divider", "--border"], "#30363d"),
+            secondaryColor: page.paint(["--studio-color-panel", "--card"], "#161b22"),
+            tertiaryColor: page.paint(["--studio-color-surface-hover"], "#21262d"),
+            lineColor: page.paint(["--muted", "--studio-color-text-muted"], "#7d8590"),
+            textColor: inkText,
+            edgeLabelBackground: pageInk,
+            fontFamily: page.font(["--studio-font-ui"], "system-ui, -apple-system, 'Segoe UI', sans-serif"),
+            fontSize: page.length(["--studio-type-ui"], "14px"),
           },
         });
         resolve(window.mermaid);
@@ -1772,12 +1804,35 @@ function loadMermaid() {
 // card's own colours without naming them.
 let chartReady = null;
 
-/** The board's own series colours, so a config that names none still draws as part of this page. */
-const SERIES_COLOURS = ["#58a6ff", "#d29922", "#3fb950", "#db61a2", "#a371f7"];
-/** The 10px type a value label and a goal rule are drawn in, and the two colours the card already uses. */
-const CHART_LABEL_FONT = "10px system-ui, -apple-system, 'Segoe UI', sans-serif";
-const CHART_LABEL_COLOUR = "#7d8590";
-const CHART_GOAL_COLOUR = "#d29922";
+/**
+ * The board's own series colours, so a config that names none still draws as part of this page.
+ * Read off the card the chart lives in, so a colour scoped to that card answers for it. The
+ * last two hues have no approved role — the fourth is a generic series colour, not the
+ * needs-answer role, so it is not read through one — and both stand as the literals they
+ * always were, recorded here rather than remapped.
+ */
+function seriesColours(scope) {
+  return [
+    scope.paint(["--studio-color-accent", "--accent"], "#58a6ff"),
+    scope.paint(["--studio-color-warning", "--amber"], "#d29922"),
+    scope.paint(["--studio-color-success", "--green"], "#3fb950"),
+    "#db61a2",
+    "#a371f7",
+  ];
+}
+/**
+ * The 10px type a value label and a goal rule are drawn in, and the two colours the card already uses.
+ * The size is the drawing's own — no approved size holds 10 — so only the family is a role.
+ */
+function chartLabelFont(scope) {
+  return `10px ${scope.font(["--studio-font-ui"], "system-ui, -apple-system, 'Segoe UI', sans-serif")}`;
+}
+function chartLabelColour(scope) {
+  return scope.paint(["--muted", "--studio-color-text-muted"], "#7d8590");
+}
+function chartGoalColour(scope) {
+  return scope.paint(["--studio-color-warning", "--amber"], "#d29922");
+}
 /** A card holds a dozen marks before a number on every one of them reads as grit instead of values. */
 const MAX_VALUE_MARKS = 12;
 const MAX_VALUE_SERIES = 2;
@@ -1802,9 +1857,7 @@ function compactNumber(value) {
 
 /** The same colour, thin enough to sit under a line without reading as a block. */
 function faded(colour, alpha = 0.22) {
-  const hex = colour.replace("#", "");
-  const [r, g, b] = [0, 2, 4].map((at) => parseInt(hex.slice(at, at + 2), 16));
-  return `rgba(${r}, ${g}, ${b}, ${alpha})`;
+  return rgbaOf(colour, alpha, colour);
 }
 
 /** An option the board itself reads, taken from the object the config was written with. */
@@ -1822,11 +1875,12 @@ function sideways(chart) {
  * The palette is filled before the draw: Chart.js otherwise opens with its own red and teal, which are
  * not this board's, and the model rarely names a colour. A colour the config did name is kept.
  */
-function fillPalette(config) {
+function fillPalette(config, scope) {
+  const colours = seriesColours(scope);
   const sets = Array.isArray(config.data?.datasets) ? config.data.datasets : [];
   sets.forEach((dataset, index) => {
     if (!dataset || typeof dataset !== "object") return;
-    const colour = SERIES_COLOURS[index % SERIES_COLOURS.length];
+    const colour = colours[index % colours.length];
     const kind = dataset.type || config.type;
     if (dataset.backgroundColor === undefined) {
       // A line or a radar is a shape, so its fill goes under the stroke rather than over the plot.
@@ -1850,9 +1904,13 @@ const boardValues = {
     const area = chart.chartArea;
     if (!area) return;
     const { ctx } = chart;
+    // One scope for the whole draw: the font and the colour are read off one computed style,
+    // not a recalculation each. The scope was snapshotted from the attached holder when the
+    // chart was made (see drawChart) — this canvas is never in the document.
+    const scope = chart.canvas._studioTokens ?? tokensFor(chart.canvas);
     ctx.save();
-    ctx.font = CHART_LABEL_FONT;
-    ctx.fillStyle = CHART_LABEL_COLOUR;
+    ctx.font = chartLabelFont(scope);
+    ctx.fillStyle = chartLabelColour(scope);
     ctx.textBaseline = "top";
     ctx.textAlign = "left";
     sets.forEach((set, index) => {
@@ -1895,10 +1953,12 @@ const boardGoal = {
     if (!Number.isFinite(at)) return;
     const { ctx } = chart;
     const text = `goal ${compactNumber(goal)}`;
+    const scope = chart.canvas._studioTokens ?? tokensFor(chart.canvas);
+    const goalColour = chartGoalColour(scope);
     ctx.save();
-    ctx.font = CHART_LABEL_FONT;
-    ctx.fillStyle = CHART_GOAL_COLOUR;
-    ctx.strokeStyle = CHART_GOAL_COLOUR;
+    ctx.font = chartLabelFont(scope);
+    ctx.fillStyle = goalColour;
+    ctx.strokeStyle = goalColour;
     ctx.lineWidth = 1;
     ctx.setLineDash([4, 4]);
     ctx.beginPath();
@@ -1932,9 +1992,13 @@ function loadChartJs() {
       const script = document.createElement("script");
       script.src = "/client/chart-umd-min.js";
       script.onload = () => {
+        // Not --text: the chart's ink is the dimmer prose colour, so it stays the literal it is —
+        // there is no approved role for it, and the text role would move it.
+        const page = tokensFor(document.documentElement);
         window.Chart.defaults.color = "#c9d1d9";
-        window.Chart.defaults.borderColor = "#30363d";
-        window.Chart.defaults.font.family = "system-ui, -apple-system, 'Segoe UI', sans-serif";
+        window.Chart.defaults.borderColor = page.paint(["--studio-color-divider", "--border"], "#30363d");
+        window.Chart.defaults.font.family = page.font(["--studio-font-ui"], "system-ui, -apple-system, 'Segoe UI', sans-serif");
+        // 11 has no approved size role, so it stays the drawing's own number.
         window.Chart.defaults.font.size = 11;
         window.Chart.defaults.animation = false;
         // A number on a tick is how a chart is read, and no config can carry the formatter that writes
@@ -2086,7 +2150,12 @@ function drawChart(holder, body) {
       canvas.width = CHART_WIDTH;
       canvas.height = CHART_HEIGHT;
       // The colours are the board's unless the config named its own, so this runs before the draw.
-      fillPalette(config);
+      // One scope per chart, snapshotted from the holder — the canvas itself is never attached,
+      // so reading it in a plugin would inherit nothing and answer the fallback. The plugins
+      // draw from this same scope, so a chart pays one style read, not one per colour per draw.
+      const scope = tokensFor(holder);
+      canvas._studioTokens = scope;
+      fillPalette(config, scope);
       const chart = new Chart(canvas, {
         ...config,
         options: {
@@ -2356,7 +2425,7 @@ function renderMarkdown(markdown) {
 
 // ---------- bodies -------------------------------------------------------
 /**
- * The frame a whole HTML page is drawn in — the editor's preview and a source card's body share it.
+ * The frame a whole HTML page is drawn in — the editor's preview and an html card's body share it.
  *
  * One shape is the point: `allow-scripts` and nothing else, so the page has no origin of its own and
  * cannot read this page, carry its session or ask the daemon as it. What the page writes for itself —
@@ -2371,68 +2440,84 @@ function htmlFrame(content, title) {
 }
 
 /**
- * The frame a source card draws when its file is a page: the file's own content, never the code view.
- * The frame is kept on the card and handed back while the content stands, so a repaint of anything else
- * on the card does not load the page again and lose its place.
+ * The frames an html card may ask through, by the secret each load made for itself. The secret is
+ * sent only to that frame, by message, and never written into the page, so a frame a page put inside
+ * itself cannot know it and a stale load cannot reuse it.
+ */
+const htmlBridges = new Map();
+
+/** A secret for one frame load: the platform's random id where there is one, a plain pair otherwise. */
+function htmlNonce() {
+  try {
+    if (globalThis.crypto?.randomUUID) return crypto.randomUUID();
+  } catch {}
+  return `${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}`;
+}
+
+/**
+ * The frame an html card draws: the page the card carries, inline or read from a file by the daemon.
+ * The frame is kept on the card and handed back while the page stands, so a repaint of anything else
+ * on the card does not load the page again and lose its place. A new page is a new load and a new
+ * secret, so the old one stops being believed the moment it is replaced.
  */
 function htmlBody(data, entry) {
-  if (entry.htmlFrame && entry.htmlContent === data.content) return entry.htmlFrame;
-  const frame = htmlFrame(data.content, data.path || data.title || "");
+  const content = data.html ?? "";
+  if (entry.htmlFrame && entry.htmlContent === content) return entry.htmlFrame;
+  if (entry.htmlNonce) htmlBridges.delete(entry.htmlNonce);
+  const frame = htmlFrame(content, data.title || "");
+  const nonce = htmlNonce();
   entry.htmlFrame = frame;
-  entry.htmlContent = data.content;
+  entry.htmlContent = content;
+  entry.htmlNonce = nonce;
+  htmlBridges.set(nonce, { frame, cardId: data.id || "", nonce });
+  frame.addEventListener("load", () => {
+    if (frame.contentWindow) frame.contentWindow.postMessage({ type: "pi-studio.html.hello", nonce, cardId: data.id || "" }, "*");
+  });
   return frame;
 }
 
-/** Virtualized code view: only visible lines exist in the DOM. */
-function sourceBody(data) {
-  const lines = data.content.split("\n");
-  const scroll = el("div", "code-scroll");
-  const inner = el("div", "code-inner");
-  const width = lines.reduce((max, line) => Math.max(max, line.length), 0);
-  inner.style.height = `${lines.length * LINE_HEIGHT}px`;
-  inner.style.width = `${GUTTER + Math.min(width, 260) * measureCharWidths().mono + 30}px`;
-  scroll.appendChild(inner);
-
-  let first = -1;
-  let last = -1;
-  const hit = data.line;
-
-  const renderWindow = () => {
-    const height = scroll.clientHeight || 320;
-    const start = Math.max(0, Math.floor(scroll.scrollTop / LINE_HEIGHT) - 6);
-    const end = Math.min(lines.length - 1, Math.ceil((scroll.scrollTop + height) / LINE_HEIGHT) + 6);
-    if (start === first && end === last) return;
-    first = start;
-    last = end;
-    const fragment = document.createDocumentFragment();
-    for (let i = start; i <= end; i++) {
-      const row = el("div", "row" + (hit === i + 1 ? " hit" : ""));
-      row.style.top = `${i * LINE_HEIGHT}px`;
-      row.innerHTML = `<span class="n">${i + 1}</span><span class="t">${highlight(lines[i])}</span>`;
-      fragment.appendChild(row);
-    }
-    inner.replaceChildren(fragment);
-  };
-
-  let scheduled = false;
-  scroll.addEventListener("scroll", () => {
-    if (scheduled) return;
-    scheduled = true;
-    requestAnimationFrame(() => {
-      scheduled = false;
-      renderWindow();
-    });
-  });
-  new ResizeObserver(() => renderWindow()).observe(scroll);
-  renderWindow();
-  requestAnimationFrame(() => {
-    if (hit && hit > 0) {
-      scroll.scrollTop = Math.max(0, (hit - 1) * LINE_HEIGHT - (scroll.clientHeight / 2 - LINE_HEIGHT / 2));
-    }
-    renderWindow();
-  });
-  return scroll;
+/** One message back into a frame, to the secret that load made. "*" because a sandboxed document has no origin of its own to name. */
+function htmlSay(held, message) {
+  if (!held?.frame?.contentWindow) return;
+  held.frame.contentWindow.postMessage({ ...message, nonce: held.nonce }, "*");
 }
+
+/**
+ * What an html card asks of the board, relayed by this page with the human's session: the frame
+ * cannot call the daemon itself, and the daemon offers ping, reveal and note and nothing else.
+ * A message is believed only from a known frame's own window, with that load's secret, and with the
+ * opaque origin a sandboxed document has. Neither direction carries a token or a cookie.
+ */
+window.addEventListener("message", (event) => {
+  if (event.origin !== "null") return;
+  const data = event.data;
+  if (!data || typeof data !== "object" || data.type !== "pi-studio.html.request") return;
+  const held = htmlBridges.get(data.nonce);
+  if (!held || !held.frame.contentWindow || event.source !== held.frame.contentWindow) return;
+  const id = data.id;
+  if (id === undefined || id === null) return;
+  const method = typeof data.method === "string" ? data.method : "";
+  if (!method) {
+    htmlSay(held, { type: "pi-studio.html.error", id, error: { code: -32600, message: "a card call names the method it wants" } });
+    return;
+  }
+  fetch(`/card/html/bridge?${auth}`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ method, params: data.params ?? {}, cardId: held.cardId }),
+  })
+    .then(async (response) => {
+      const payload = await response.json().catch(() => null);
+      if (!response.ok || (payload && payload.error)) {
+        htmlSay(held, { type: "pi-studio.html.error", id, error: { code: response.status, message: (payload && payload.error) || `the daemon refused: ${response.status}` } });
+      } else {
+        htmlSay(held, { type: "pi-studio.html.result", id, result: payload ?? null });
+      }
+    })
+    .catch((error) => {
+      htmlSay(held, { type: "pi-studio.html.error", id, error: { code: -32000, message: `the daemon did not answer: ${error.message || error}` } });
+    });
+});
 
 /**
  * The questions a card asks, in the one shape that draws them.
@@ -3436,12 +3521,7 @@ function detailsBlock(details, entry) {
 }
 
 function bodyFor(data, entry) {
-  if (data.type === "source") {
-    // A source card whose file is a page draws the page, not its source: opening the file again is what
-    // brings the code view back, in the editor the card's head hands it to.
-    if (exPreviewKind(data.path) === "html") return { node: htmlBody(data, entry), cls: "source-body" };
-    return { node: sourceBody(data), cls: "source-body" };
-  }
+  if (data.type === "html") return { node: htmlBody(data, entry), cls: "html-body" };
   if (data.type === "sticky") return { node: stickyBody(data), cls: "" };
   if (data.type === "question") return { node: questionBody(data, entry), cls: "" };
   const note = renderMarkdown(data.markdown || "");
@@ -3542,13 +3622,6 @@ const TRASH_GLYPH =
   '<svg viewBox="0 0 12 12" aria-hidden="true"><path d="M2 3.2h8M4.6 3.2V2.1h2.8v1.1M3.3 3.2l.6 6.6h4.2l.6-6.6M5 4.9v3.2M7 4.9v3.2"/></svg>';
 
 /**
- * A file leaving a box: what a source card's head offers, a press that hands its file to the text editor.
- * Drawn for the same reason the pin and the bin are, so it is one monochrome shape at every size.
- */
-const OPEN_GLYPH =
-  '<svg viewBox="0 0 12 12" aria-hidden="true"><path d="M6.4 1.8H1.9v8.3h8.3V5.6M7.2 1.8h3v3M10.2 1.8 5.4 6.6"/></svg>';
-
-/**
  * An arrow going down into a tray: the press that downloads a note. A page drawn around it at eleven
  * pixels reads as a smudge, so the shape is the plain one every file manager uses for "save this", and the
  * button's own title says what the files are. Drawn for the reason the pin and the bin are.
@@ -3564,7 +3637,7 @@ const DUPLICATE_GLYPH =
   '<svg viewBox="0 0 12 12" aria-hidden="true"><path d="M4.2 4.2h5.6v5.6H4.2zM2 7.8V2.2h5.6"/></svg>';
 
 function makeCard(data, quiet = false) {
-  const isSource = data.type === "source";
+  const isHtml = data.type === "html";
   const isQuestion = data.type === "question";
   const kind = data.type;
   const isNote = data.type === "note";
@@ -3573,7 +3646,7 @@ function makeCard(data, quiet = false) {
   // card is taller than a note because the field at its foot takes a share of the height, and the
   // conversation above it still has to be readable.
   const delegate = isDelegate(data);
-  const defaultHeight = isSource ? 430 : isQuestion ? 300 : isNote ? (delegate ? 220 : 420) : 440;
+  const defaultHeight = isHtml ? 430 : isQuestion ? 300 : isNote ? (delegate ? 220 : 420) : 440;
   const height = data.rect ? data.rect.h : defaultHeight;
   // An agent knows the shape of what it wrote, not how wide a card is, so `size` is a preset on the
   // defaults above rather than a size. A rect the user dragged always wins over the preset.
@@ -3617,7 +3690,6 @@ function makeCard(data, quiet = false) {
     <button type="button" class="ask-pill" aria-label="centre this question">answer needed</button>
     <span class="chip"></span>
     ${kind === "sticky" ? `<span class="short-id" title="${data.id}">${String(data.id).slice(0, 8)}</span>` : ""}
-    <button type="button" class="open-editor" title="open this file in the text editor" aria-label="open this file in the text editor">${OPEN_GLYPH}</button>
     <button type="button" class="download-note" title="download this note as .md and .pdf" aria-label="download this note as .md and .pdf">${DOWNLOAD_GLYPH}</button>
     <button type="button" class="duplicate" title="duplicate this card" aria-label="duplicate this card">${DUPLICATE_GLYPH}</button>
     <button class="pin" title="pin this card" aria-label="pin this card">${PIN_GLYPH}</button>
@@ -3684,7 +3756,7 @@ function makeCard(data, quiet = false) {
   };
   byId.set(data.id, entry);
   // A thread's card is where its conversation is written and read, so it carries the field. A note, a
-  // source and a question are read through the thread above them and never grow one.
+  // html and a question are read through the thread above them and never grow one.
   if (kind === "sticky") {
     const inst = makeComposer(entry);
     entry.composer = inst;
@@ -3710,12 +3782,6 @@ function makeCard(data, quiet = false) {
         .catch(() => footNote(`the clipboard refused, so the thread id is here · ${entry.id}`));
     });
   }
-  // A source card holds a file, so its head offers the press that hands it to the editor the settings
-  // page names. The daemon holds both the setting and the launch, so a refusal is its sentence to say.
-  head.querySelector(".open-editor").addEventListener("click", (event) => {
-    event.stopPropagation();
-    void openCardFile(entry);
-  });
   // A note leaves as two files: the daemon lays its markdown out and answers with the pdf, and the tab
   // holds the markdown itself, which the browser saves the way it saves anything. The press only asks, so
   // a refusal is the daemon's sentence to say.
@@ -3860,14 +3926,19 @@ function makeCard(data, quiet = false) {
   });
 
   grip.addEventListener("pointerdown", (event) => {
-    if (event.button !== 0) return;
+    if (event.button !== 0 || mobileOn()) return;
     event.stopPropagation();
     event.preventDefault();
     const sx = event.clientX;
     const sy = event.clientY;
     const ow = card.offsetWidth;
     const oh = card.offsetHeight;
+    // A resize started wide and released narrow must put back exactly what it held, marks included.
+    const sizedBefore = card.dataset.sized;
+    const autoBefore = card.classList.contains("auto-height");
     const move = (ev) => {
+      // Past the breakpoint the canvas is hidden: stop measuring the presentation.
+      if (mobileOn()) return;
       card.style.width = `${Math.max(240, ow + (ev.clientX - sx) / view.k)}px`;
       card.style.height = `${Math.max(120, oh + (ev.clientY - sy) / view.k)}px`;
       // A size the user chose wins over growing to fit later answers.
@@ -3879,6 +3950,18 @@ function makeCard(data, quiet = false) {
     const up = () => {
       removeEventListener("pointermove", move);
       removeEventListener("pointerup", up);
+      // Released narrow, the sizes since the crossing are the presentation: put back what the
+      // press found and write nothing.
+      if (mobileOn()) {
+        card.style.width = `${ow}px`;
+        card.style.height = `${oh}px`;
+        if (sizedBefore === undefined) delete card.dataset.sized;
+        else card.dataset.sized = sizedBefore;
+        card.classList.toggle("auto-height", autoBefore);
+        scheduleMap();
+        scheduleArrows();
+        return;
+      }
       const rect = {
         x: Math.round(parseFloat(card.style.left)),
         y: Math.round(parseFloat(card.style.top)),
@@ -3929,8 +4012,7 @@ function paintFooter() {
   if (held) {
     // One thread: everything the daemon knows about it, because that is what a selection asks.
     const stats = held.stats ?? {};
-    // Who answered, named in full: a footer that said only `deepseek-v4.1` left the reader guessing
-    // which endpoint it came from.
+    // Show both parts so the footer identifies the answering provider as well as the model.
     const where = [held.provider, held.model].filter(Boolean).join("/");
     model.textContent = where;
     model.title = where;
@@ -3963,9 +4045,9 @@ function paintFooter() {
     }
   }
   const meta = boardMetaCache ?? {};
-  const where = [boardConfig.provider, meta.model].filter(Boolean).join("/");
+  const where = [boardConfig.provider, boardConfig.model].filter(Boolean).join("/");
   model.textContent = where;
-  model.title = `the board's default · ${where}`;
+  model.title = where ? `the board's default · ${where}` : "no model assigned to this board";
   tokens.innerHTML = meta.tokensIn || meta.tokensOut ? `↑${shortNum(meta.tokensIn)} ↓${shortNum(meta.tokensOut)}${cache ? ` cache ${shortNum(cache)}` : ""}` : "";
   cost.textContent = money(meta.cost);
   footCtx.textContent = context ? `ctx ${compact(context)}${max ? `/${compact(max)} · ${Math.round((context / max) * 100)}%` : ""}` : "";
@@ -4070,6 +4152,9 @@ function dragGroup(card) {
 function startCardDrag(card, event) {
   // The text is not being selected, so the browser must not start selecting it.
   event.preventDefault();
+  // There is no canvas to drag on at a narrow width, and a drag there would measure and save
+  // the presentation instead of the board. The gestures stay desktop-only.
+  if (mobileOn()) return;
   const group = dragGroup(card);
   for (const other of group) other.classList.add("dragging");
   const sx = event.clientX;
@@ -4139,6 +4224,13 @@ function startCardDrag(card, event) {
     }
     for (const spot of from) {
       spot.card.classList.remove("dragging");
+      // A drag started wide and released narrow moved the hidden canvas: the cards go back where
+      // they were and nothing is written, the way a cancelled press behaves.
+      if (mobileOn()) {
+        spot.card.style.left = `${spot.x}px`;
+        spot.card.style.top = `${spot.y}px`;
+        continue;
+      }
       const x = Math.round(parseFloat(spot.card.style.left));
       const y = Math.round(parseFloat(spot.card.style.top));
       // The selection carries cards the drag never carried, so a card whose place the board already
@@ -4336,14 +4428,16 @@ function pausedOnly(before, after) {
 }
 
 function paintCard(entry, data) {
-  const isSource = data.type === "source";
+  const isHtml = data.type === "html";
   const isOpenQuestion = questionWants(data);
   if (pausedOnly(entry.data, data)) {
     entry.data = data;
     entry.subEl.textContent = questionSub(data);
+    syncMobileTile(entry);
     return;
   }
   entry.data = data;
+  if (entry.composer) syncDictation(entry.composer);
   // The pin is the server's word, so a reload paints the card the way the click left it.
   setPinned(entry.card, data.pinned === true);
   if (entry.editing) return;
@@ -4353,14 +4447,14 @@ function paintCard(entry, data) {
   // human has to unlearn.
   const shownTitle =
     data.title ||
-    (isSource ? data.path : data.type === "question" ? "question" : data.type === "sticky" ? "" : "note");
+    (data.type === "question" ? "question" : data.type === "sticky" ? "" : "note");
   entry.titleEl.textContent = shownTitle;
   entry.titleEl.title = shownTitle;
   // The thread is remembered before the sub line is written: a boss's line asks which of its children is
   // still running, and that answer comes from what the cards have said so far.
   rememberThread(data);
-  entry.subEl.textContent = isSource
-    ? `${data.content.split("\n").length} lines`
+  entry.subEl.textContent = isHtml
+    ? `${(data.html ?? "").split("\n").length} lines`
     : data.type === "question"
       ? questionSub(data)
       : data.type === "sticky"
@@ -4403,9 +4497,6 @@ function paintCard(entry, data) {
   entry.askPill.style.display = isOpenQuestion ? "" : "none";
   const editBtn = entry.head.querySelector(".edit");
   if (editBtn) editBtn.style.display = data.type === "note" ? "" : "none";
-  // Only a source card holds a file, so only a source card offers the press that opens one.
-  const openBtn = entry.head.querySelector(".open-editor");
-  if (openBtn) openBtn.style.display = isSource ? "" : "none";
   // A note is the one card that is a document, so it is the one that leaves as md and pdf.
   const downloadBtn = entry.head.querySelector(".download-note");
   if (downloadBtn) downloadBtn.style.display = data.type === "note" ? "" : "none";
@@ -4418,8 +4509,8 @@ function paintCard(entry, data) {
   // Closing an open question would leave the agent waiting for an answer with nothing on
   // screen to click, so the button appears only once it has been answered or has expired.
   if (closeBtn) closeBtn.style.display = isOpenQuestion ? "none" : "";
-  entry.chipEl.textContent = isSource && data.line ? `line ${data.line}` : "";
-  entry.chipEl.style.display = entry.chipEl.textContent ? "" : "none";
+  entry.chipEl.textContent = "";
+  entry.chipEl.style.display = "none";
 
   const { node, cls } = bodyFor(data, entry);
   entry.body.className = cls ? `body ${cls}` : "body";
@@ -4429,6 +4520,7 @@ function paintCard(entry, data) {
   paintThread(entry, data);
   fitContent(entry, data);
   syncRailCard(entry);
+  syncMobileTile(entry);
 }
 
 /**
@@ -4437,6 +4529,9 @@ function paintCard(entry, data) {
  * resized keeps that size. An answered sticky does the same for its reply.
  */
 function fitContent(entry, data) {
+  // The narrow presentation fixes the open card to the screen, so growing and saving a
+  // measured size here would write the presentation into the saved rect. Desktop growth only.
+  if (mobileOn()) return;
   if (entry.card.dataset.sized === "user" || entry.card.classList.contains("mini")) return;
   // An answer still being written would make the card grow, and grow it again, and every growth
   // writes this card's place to the daemon. It fits once, when the run has settled.
@@ -4447,6 +4542,8 @@ function fitContent(entry, data) {
   // column's scrollbar while the card sits at its default height.
   if (data.type !== "note" && data.type !== "question" && !answeredSticky && !threaded) return;
   requestAnimationFrame(() => {
+    // Scheduled while wide, run while narrow: the presentation must never be measured or saved.
+    if (mobileOn()) return;
     if (entry.card.dataset.sized === "user") return;
     // The note and its follow-ups share one column, so one measurement covers both.
     const tight = entry.scroll.scrollHeight > entry.scroll.clientHeight + 2;
@@ -4454,13 +4551,18 @@ function fitContent(entry, data) {
     entry.card.classList.add("auto-height");
     requestAnimationFrame(() => {
       // The card can be closed between the two frames, and a snapshot replay clears and
-      // re-creates the same id, so only this same entry may still claim a place.
+      // re-creates the same id, so only this same entry may still claim a place. A crossing to
+      // the narrow presentation in between must not measure or save the screen, either.
+      if (mobileOn()) return;
       if (byId.get(entry.id) !== entry) return;
+      const w = entry.card.offsetWidth;
+      const h = entry.card.offsetHeight;
+      if (!(w > 0) || !(h > 0)) return;
       const rect = {
         x: Math.round(parseFloat(entry.card.style.left)),
         y: Math.round(parseFloat(entry.card.style.top)),
-        w: entry.card.offsetWidth,
-        h: entry.card.offsetHeight,
+        w,
+        h,
       };
       // Through placeCard, so the space the card grew into is the space later cards avoid.
       placeCard(entry, rect);
@@ -4477,10 +4579,10 @@ function cardChanged(before, after) {
   // A mode or a flow is repainted too: `/mode` and `/thread/path` change nothing else on the card.
   // `modeAtRun` is in the list because a mode lands when the next child starts: that broadcast carries the
   // corrected badge and nothing else, and a card that ignores it keeps the wrong colour for the whole run.
-  // `content` and `line` are in the list because a file is opened again into the card it already holds with
-  // the same name and path, and new words are the whole point of opening it again: a card that skips them
-  // keeps the old page (or the old code) standing in for what the daemon no longer holds.
-  const fields = ["title", "markdown", "details", "text", "question", "reply", "status", "mode", "modeAtRun", "path", "pathChosenBy", "paused", "content", "line"];
+  // `html` is in the list because a page is revised into the card it already holds with the same name,
+  // and new words are the whole point of revising it again: a card that skips them keeps the old page
+  // standing in for what the daemon no longer holds.
+  const fields = ["title", "markdown", "details", "text", "question", "reply", "status", "mode", "modeAtRun", "path", "pathChosenBy", "paused", "html"];
   if (fields.some((field) => before[field] !== after[field])) return true;
   if (JSON.stringify(before.worktree ?? null) !== JSON.stringify(after.worktree ?? null)) return true;
   // A follow-up's answer settles into the turn it was asked with, so the thread changes without
@@ -4567,10 +4669,14 @@ function applyMessage(data, quiet = false) {
   // centring below, so no scroll into view is needed (and the viewport cannot scroll).
   // A question blocks the agent, so it lands under the eye and the keyboard. A replay brings
   // back cards the user already has, so it never pulls the view or steals the focus.
-  // A question already on screen keeps the view: a second one must not pull it away.
-  const onScreen = [...byId.values()].some(
-    (record) => record !== entry && record.data.type === "question" && record.data.status === "open" && isVisible(record.card),
-  );
+  // A question already on screen keeps the view: a second one must not pull it away. On the
+  // narrow presentation an open card is on screen instead, so a second question never pulls
+  // the reader out of the card being read; from the picker it lands as it always does.
+  const onScreen = mobileOn()
+    ? mobileId !== null
+    : [...byId.values()].some(
+        (record) => record !== entry && record.data.type === "question" && record.data.status === "open" && isVisible(record.card),
+      );
   if (!replaying && !quiet && data.type === "question" && data.status === "open" && !onScreen && !typingSomewhere()) {
     // One frame later: fitContent grows the card in its own rAF, so centring now would measure
     // the default height and leave the lower options under the fold.
@@ -4579,6 +4685,7 @@ function applyMessage(data, quiet = false) {
 }
 
 function clearBoard() {
+  dictation.cancel();
   // The cards go with their chips, and a drawing left hanging off a detached chip would never hear the
   // pointer leave it: a removed element fires no `mouseleave`.
   hideFlowPeek();
@@ -4660,6 +4767,7 @@ function dropCard(entry) {
   // with a field takes its words with it, so they are put aside under its id for a card put back later.
   const held = record.composer;
   if (held) {
+    dictation.cancel(held);
     parkDraft(held);
     // A dropped card keeps no measure: the observer would hold the field it can no longer reach.
     held.growWatch?.disconnect();
@@ -4689,6 +4797,7 @@ function dropCard(entry) {
   paintSelection();
   paintFocus();
   scheduleMap();
+  mobileCardDropped(record.id);
 }
 
 /** Free the rectangle a closed card was holding so later cards can fill the gap. */
@@ -4701,8 +4810,11 @@ function releaseSpot(card) {
 
 /** Deliberate re-pack of everything, only ever triggered by the user. */
 function tidy() {
+  // Desktop-only: re-packing measures and writes saved rects, which the narrow presentation
+  // never does. Nothing to re-pack into while the canvas is hidden.
+  if (mobileOn()) return;
   occupied.length = 0;
-  const ordered = [...cards].sort((a, b) => (a.dataset.kind === "source" ? -1 : 0) - (b.dataset.kind === "source" ? -1 : 0));
+  const ordered = [...cards].sort((a, b) => (a.dataset.kind === "html" ? -1 : 0) - (b.dataset.kind === "html" ? -1 : 0));
   let cursor = { x: 60, y: 60 };
   for (const card of ordered) {
     const rect = findFreeSpot(card.offsetWidth, card.offsetHeight, cursor);
@@ -4723,6 +4835,10 @@ function tidy() {
  * something stands; two threads that then overlap are left for tidy to sort out.
  */
 function stack() {
+  // The narrow presentation hides every card but the open one: the hidden ones measure 0 and the
+  // open one measures the screen, so cascading here would persist the presentation into the saved
+  // rects the desktop later resumes. Desktop-only, like tidy.
+  if (mobileOn()) return;
   for (const thread of new Set(cards.map((card) => card.dataset.threadRoot))) {
     if (!thread) continue;
     const root = byId.get(thread);
@@ -4748,7 +4864,10 @@ function stack() {
       const now = member.card.dataset.rect ? rectOf(member.card) : null;
       // A folded card measures as its header only; the stored height is the one to unfold into.
       const h = member.card.classList.contains("mini") && now ? now.h : member.card.offsetHeight;
-      const rect = cascadeSpot(base, right, index + 1, member.card.offsetWidth, h);
+      // A hidden card measures 0 and must never be written: only a measured size may move and save.
+      const w = member.card.offsetWidth;
+      if (!(w > 0) || !(h > 0)) continue;
+      const rect = cascadeSpot(base, right, index + 1, w, h);
       widest = Math.max(widest, rect.x + rect.w);
       // Already where the cascade wants it: nothing to move and nothing to save.
       if (now && now.x === rect.x && now.y === rect.y && now.w === rect.w && now.h === rect.h) continue;
@@ -4778,7 +4897,8 @@ function recomputePill() {
 function jumpToFresh() {
   const record = attentionCard();
   if (!record) return;
-  view.k = Math.min(1.1, Math.max(view.k, 0.6));
+  // The narrow presentation opens the card itself; the zoom below is the desktop canvas's.
+  if (!mobileOn()) view.k = Math.min(1.1, Math.max(view.k, 0.6));
   // A question takes the keyboard with it, the way it does when it arrives.
   if (questionWants(record.data)) centreQuestion(record);
   else centerOn(record);
@@ -4818,6 +4938,9 @@ function isVisible(card) {
  * the reader, and a card taller than the screen shows the field the focus is on, not its top.
  */
 function reveal(node) {
+  // The narrow presentation shows one card at the size of the screen: the desktop view behind it
+  // is hidden and must not move under a focus the reader can already see.
+  if (mobileOn()) return;
   // A control touched to the header or the composer edge reads as cramped, so it keeps a margin.
   const margin = 12;
   const box = node.getBoundingClientRect();
@@ -4835,6 +4958,530 @@ function reveal(node) {
 function updateEmpty() {
   if (emptyHint) emptyHint.style.display = cards.length ? "none" : "grid";
 }
+
+// ---------- mobile picker: the decisions -----------------------------------
+/**
+ * The mobile picker's decisions, and none of its paint: which cards belong to one thread
+ * group, which card stands for a group with no thread card of its own, the short words a tile
+ * carries, and the next card in a group. Every function here takes what it needs as an argument
+ * and touches no page, so `test/mobile-picker.test.ts` loads this block whole and drives it
+ * directly. It must therefore keep calling nothing of the board's while it is being defined.
+ *
+ * Ownership follows the wire: a thread card (`sticky`) is its own group; anything else belongs
+ * to `ownerThread`, then `threadRoot`, then `answersWith.thread` — the same walk `windowOf`
+ * reads. `parentThread` is lineage (where a child came from), never ownership, so it groups
+ * nothing: a child thread is a group of its own, which is how the rail's lineage list is told
+ * apart from the card that answers for it. A card nothing owns is the unattached `Board`
+ * group, and it comes last however early it arrived.
+ */
+
+/** The group key for cards no thread claims. */
+const MOBILE_BOARD_GROUP = "__board__";
+/** The tile's words stop here, so a tile is three lines of one sentence at most. */
+const MOBILE_SNIPPET_MAX = 140;
+
+/** The thread a card belongs to. `sticky` decides for itself; the wire decides for the rest. */
+function mobileOwnerOf(id, type, data) {
+  if (type === "sticky") return id;
+  const owner = data?.ownerThread || data?.threadRoot || data?.answersWith?.thread || "";
+  return owner && owner !== id ? owner : "";
+}
+
+/** Plain words from one wire field, collapsed to one lane and cut to the tile's share. */
+function mobileLane(words) {
+  const flat = String(words ?? "").replace(/\s+/g, " ").trim();
+  if (flat.length <= MOBILE_SNIPPET_MAX) return flat;
+  return `${flat.slice(0, MOBILE_SNIPPET_MAX - 1).trimEnd()}…`;
+}
+
+/** The short words a tile carries for its card: the newest words the card already says. */
+function mobileSnippet(data) {
+  const d = data || {};
+  if (d.type === "sticky") {
+    const turns = Array.isArray(d.turns) ? d.turns : [];
+    const last = turns[turns.length - 1];
+    return mobileLane(last?.reply || last?.text || d.reply || d.text) || "thread";
+  }
+  if (d.type === "question") {
+    const asked = Array.isArray(d.questions) ? d.questions : [];
+    return mobileLane(asked[0]?.question || d.text || d.question) || "question";
+  }
+  if (d.type === "html") {
+    return mobileLane(String(d.html ?? "").replace(/<[^>]*>/g, " ")) || mobileLane(d.title) || "html page";
+  }
+  // A note: its first worded line, without the marks that say it is a heading or a quote.
+  const line = String(d.markdown ?? "")
+    .split("\n")
+    .map((part) => part.trim().replace(/^[#>\-+*]\s*/, "").trim())
+    .find((part) => part);
+  return mobileLane(line) || "note";
+}
+
+/**
+ * Groups for the picker: `entries` in cards-array order (arrival order, stable across ordinary
+ * repaints), and `exists` naming whether a group key names a card on the board. The grid never
+ * re-ranks for the card being read: groups stand in
+ * arrival order with the unattached board group last, so a rebuild cannot promote a tapped group
+ * or lift an unowned Board above the conversation, and the kept scroll stays where it was.
+ * Inside a group the surface comes first: the
+ * key itself when it names a card (a thread, or the note cards cascade under), otherwise for
+ * a thread with no card of its own the first card answering for it, the way `cardOfThread`
+ * reads it — so a hidden thread still stands somewhere.
+ */
+function mobileGroups(entries, exists) {
+  const order = new Map();
+  entries.forEach((entry, at) => order.set(entry.id, at));
+  const byKey = new Map();
+  for (const entry of entries) {
+    const key = mobileOwnerOf(entry.id, entry.type, entry.data) || MOBILE_BOARD_GROUP;
+    let group = byKey.get(key);
+    if (!group) {
+      group = { key, cards: [] };
+      byKey.set(key, group);
+    }
+    group.cards.push(entry);
+  }
+  // The card a group heads stands at the head of its own group: a note cards cascade under
+  // names itself there even when nothing owns it, so it leaves the unattached group. Only an
+  // unattached head is pulled across: a head another thread owns stays where its owner puts
+  // it, and the group below reads under its own first card instead.
+  const boardGroup = byKey.get(MOBILE_BOARD_GROUP);
+  if (boardGroup) {
+    for (const group of byKey.values()) {
+      if (group === boardGroup || !exists(group.key)) continue;
+      const at = boardGroup.cards.findIndex((entry) => entry.id === group.key);
+      if (at < 0) continue;
+      const [head] = boardGroup.cards.splice(at, 1);
+      group.cards.unshift(head);
+    }
+  }
+  const groups = [...byKey.values()]
+    .filter((group) => group.cards.length)
+    .map((group) => {
+    const board = group.key === MOBILE_BOARD_GROUP;
+    // The key itself stands for the group only when it is one of its cards (a thread, or an
+    // unattached cascade head pulled above): a head another thread owns is not here, so the
+    // surface is a card of this group — the first answering for the key when the key names
+    // nothing, the first card as it stands otherwise.
+    const surface = board
+      ? ""
+      : group.cards.some((entry) => entry.id === group.key)
+        ? group.key
+        : (group.cards.find((entry) => entry.data?.answersWith?.thread === group.key)?.id ??
+          group.cards[0]?.id ??
+          "");
+    const cards = surface && surface !== group.cards[0]?.id
+      ? [group.cards.find((entry) => entry.id === surface), ...group.cards.filter((entry) => entry.id !== surface)]
+      : group.cards;
+    const surfaceEntry = cards.find((entry) => entry.id === surface);
+    const label = board
+      ? "Board"
+      : (surfaceEntry?.title || (surfaceEntry?.type === "sticky" ? "new thread" : "card"));
+    return {
+      key: group.key,
+      board,
+      surface,
+      label,
+      cards: cards.map((entry) => entry.id),
+      firstAt: Math.min(...group.cards.map((entry) => order.get(entry.id))),
+    };
+  });
+  groups.sort((a, b) => {
+    if (a.board !== b.board) return a.board ? 1 : -1;
+    return a.firstAt - b.firstAt;
+  });
+  return groups.map(({ firstAt, ...rest }) => rest);
+}
+
+/**
+ * The next card in a group, or the one before it: neighbours are read from the group as it
+ * stands, so ordinary repaints never shift the ends and there is no wrap and no hop between
+ * groups. An end, or a card not in the group, answers `null`.
+ */
+function mobileStep(group, currentId, delta) {
+  if (!group?.cards?.length) return null;
+  const at = group.cards.indexOf(currentId);
+  if (at < 0) return null;
+  return group.cards[at + delta] ?? null;
+}
+
+/**
+ * A tile's status: the one state word the card already owns (`railState`), read through the
+ * state the caller hands in so the tile and the rail row cannot disagree.
+ */
+function mobileStatus(entry, stateOf) {
+  const { text, wants } = stateOf(entry);
+  const dot = text === "sent" ? "running" : text === "answered" ? "idle" : "";
+  return { text: dot ? "" : text, wants, dot, tooltip: dot ? text : "" };
+}
+
+/** The decisions block, handed to the test as one core, the way the explorer's is. */
+const mobileCore = {
+  ownerOf: mobileOwnerOf,
+  snippet: mobileSnippet,
+  groups: mobileGroups,
+  step: mobileStep,
+  status: mobileStatus,
+  BOARD_GROUP: MOBILE_BOARD_GROUP,
+};
+// ---------- mobile picker: the decisions end -------------------------------
+
+// ---------- mobile picker ---------------------------------------------------
+/**
+ * At a narrow width the board is a picker: tiles grouped by thread, one tap opening the card
+ * the board already drew, at the size of the screen in front of the reader.
+ *
+ * Nothing here re-draws a card: an open card is the DOM `makeCard` built — frames and fields
+ * included — kept in `#world` and restyled to the viewport by CSS alone, so an html card keeps
+ * its frame rather than loading its page again. Desktop geometry, `view.k/x/y` and saved rects
+ * are left untouched: no `placeCard`, no `saveLayout`, no `fitAll` here, and the pan, zoom and
+ * drag paths steady the view rather than move it while the picker is up. Only the explicit
+ * path — `centerOn`, and what calls it (links, the pill, a new thread, the ask pill) — opens
+ * a card on mobile; boot auto-fit frames and opens nothing, the way it always did.
+ */
+const mobileMql = window.matchMedia("(max-width: 720px)");
+/** Whether the narrow presentation is up. Every mobile touch reads this and nothing else. */
+const mobileOn = () => mobileMql.matches;
+/** The card that is open in the narrow presentation; `null` reads the picker. */
+let mobileId = null;
+/** The card "All cards" highlights: the last one opened, kept while the picker reads. */
+let lastMobileId = null;
+/** The picker's own scroll, saved as a card opens and put back as it closes. */
+let pickerScroll = 0;
+/** One tile per card, keyed by card id, updated in place as cards repaint. */
+const mobileTiles = new Map();
+
+/**
+ * The widest the screen in front of the reader may be: the visual viewport, so a keyboard caps
+ * the open card rather than covering it. Published for the mobile CSS alone.
+ */
+const setMobileViewport = () => {
+  const height = Math.round(window.visualViewport?.height ?? window.innerHeight);
+  document.documentElement.style.setProperty("--mvh", `${height}px`);
+};
+window.visualViewport?.addEventListener("resize", setMobileViewport);
+window.addEventListener("resize", setMobileViewport);
+setMobileViewport();
+
+/** Cards in board order, as the decisions read them: arrival order, never repaint order. */
+function mobileEntries() {
+  const entries = [];
+  for (const cardEl of cards) {
+    const entry = byId.get(cardEl.dataset.id);
+    if (!entry) continue;
+    entries.push({ id: entry.id, type: entry.data.type, title: entry.titleEl.textContent, data: entry.data });
+  }
+  return entries;
+}
+
+/** Groups for the picker now: arrival order, the unattached last, never re-ranked. */
+function mobileGroupsNow() {
+  return mobileCore.groups(mobileEntries(), (key) => byId.has(key));
+}
+
+const mobileGroupsEl = document.getElementById("mobileGroups");
+const mobileScrollEl = document.getElementById("mobileScroll");
+const mobilePickerEl = document.getElementById("mobilePicker");
+const mobileBarEl = document.getElementById("mobileBar");
+const mobileBackEl = document.getElementById("mobileBack");
+const mobilePrevEl = document.getElementById("mobilePrev");
+const mobileNextEl = document.getElementById("mobileNext");
+const mobilePosEl = document.getElementById("mobilePos");
+
+/** What one tile says for its card: the words the card already painted, written as text. */
+function paintMobileTile(held, entry) {
+  const title = entry.titleEl.textContent;
+  if (held.title.textContent !== title) held.title.textContent = title;
+  const preview = mobileCore.snippet(entry.data);
+  if (held.preview.textContent !== preview) held.preview.textContent = preview;
+  paintMobileTileStatus(held, entry);
+}
+
+/**
+ * Status only, for the per-second tick: the title and preview come from a repaint and must not be
+ * rewritten (or regrouped) every second while a card streams or settles. The state word itself
+ * ages, so it is re-read and written only when it changed.
+ */
+function paintMobileTileStatus(held, entry) {
+  const { text, wants, dot, tooltip } = mobileCore.status(entry, railState);
+  if ((held.status.dataset.state || "") !== dot) {
+    if (dot) held.status.dataset.state = dot;
+    else delete held.status.dataset.state;
+    held.status.classList.toggle("studio-status-dot", Boolean(dot));
+    held.status.title = tooltip;
+  }
+  if (held.status.textContent !== text) held.status.textContent = text;
+  held.node.classList.toggle("wants", wants);
+}
+
+/** One tile for a card, built into the groups on the full pass and patched in place after. */
+function mobileTileFor(entry) {
+  const node = el("button", "mobile-tile");
+  node.type = "button";
+  const title = el("span", "mobile-title");
+  const preview = el("span", "mobile-preview");
+  const status = el("span", "mobile-status");
+  node.append(title, preview, status);
+  node.addEventListener("click", () => openMobileCard(entry.id));
+  const held = { node, title, preview, status };
+  mobileTiles.set(entry.id, held);
+  return held;
+}
+
+/** Rebuild the groups from the cards on the board, keeping the scroll where it was. */
+function renderMobilePicker() {
+  if (!mobileOn()) return;
+  const top = mobileScrollEl.scrollTop;
+  mobileTiles.clear();
+  const groups = mobileGroupsNow();
+  const sections = groups.map((group) => {
+    const section = el("section", "mobile-group");
+    section.dataset.key = group.key;
+    const head = el("p", "mobile-group-head");
+    const name = el("span", "mobile-group-name");
+    name.textContent = group.label;
+    const count = el("span", "mobile-group-count");
+    count.textContent = String(group.cards.length);
+    head.append(name, count);
+    const grid = el("div", "mobile-tiles");
+    for (const id of group.cards) {
+      const entry = byId.get(id);
+      if (!entry) continue;
+      const held = mobileTileFor(entry);
+      paintMobileTile(held, entry);
+      grid.appendChild(held.node);
+    }
+    section.append(head, grid);
+    return section;
+  });
+  if (!sections.length) {
+    const empty = el("p", "mobile-empty");
+    empty.textContent = "no cards yet — press + or t to start a thread";
+    sections.push(empty);
+  }
+  mobileGroupsEl.replaceChildren(...sections);
+  updateMobileCurrent();
+  // A structural change rebuilds the groups while a card stands open: the bar's place and ends
+  // follow the group as it stands, the way opening the card reads them — from the groups just
+  // built, not a second rebuild.
+  syncMobileBar(groups.find((group) => group.cards.includes(mobileId)) ?? null);
+  mobileScrollEl.scrollTop = top;
+}
+
+/** A repaint refreshes its tile in place; a card the grid has never seen rebuilds the groups. */
+function syncMobileTile(entry) {
+  if (!mobileOn() || !entry) return;
+  // A snapshot replay paints every card before reconcileMobile runs once at the end: syncing the
+  // picker per card would rebuild (or at least re-read) all groups N times over the same cards.
+  if (replaying) return;
+  const held = mobileTiles.get(entry.id);
+  if (!held) {
+    renderMobilePicker();
+    return;
+  }
+  paintMobileTile(held, entry);
+  // A repaint can rename the group or move the card into another one (an owner or a title lands
+  // on the stream like any other change): the heads follow in place, and only a card that changed
+  // groups rebuilds, keeping the scroll where it was.
+  const group = mobileGroupsNow().find((one) => one.cards.includes(entry.id));
+  const section = held.node.closest("section");
+  if (!group || !section) {
+    renderMobilePicker();
+    return;
+  }
+  if (section.dataset.key !== group.key) {
+    renderMobilePicker();
+    return;
+  }
+  const name = section.querySelector(".mobile-group-name");
+  if (name && name.textContent !== group.label) name.textContent = group.label;
+  const count = section.querySelector(".mobile-group-count");
+  const total = String(group.cards.length);
+  if (count && count.textContent !== total) count.textContent = total;
+  // A live rename of the open card's own group renames the bar too, from the group already read
+  // here rather than rebuilding the groups again inside syncMobileBar.
+  if (group.cards.includes(mobileId)) syncMobileBar(group);
+}
+
+/** The last opened card wears the picker ring, so "All cards" lands where the reader left. */
+function updateMobileCurrent() {
+  for (const [id, held] of mobileTiles) {
+    held.node.setAttribute("aria-current", id === lastMobileId ? "true" : "false");
+  }
+}
+
+/**
+ * Open the card the board already drew, at the screen in front of the reader. The choice that
+ * opened it (a tap, a link, the pill, `t`) has already picked it; this only shows it, and the
+ * picker's scroll is saved first so they can be put back. Returns whether the card opened.
+ */
+function openMobileCard(id) {
+  if (!mobileOn()) return false;
+  const entry = byId.get(id);
+  if (!entry) return false;
+  if (mobileId !== id) dictation.cancel();
+  if (!mobileId) pickerScroll = mobileScrollEl.scrollTop;
+  mobileId = id;
+  lastMobileId = id;
+  for (const cardEl of cards) cardEl.classList.toggle("mobile-open", cardEl.dataset.id === id);
+  document.body.classList.add("mobile-open");
+  mobilePickerEl.classList.remove("on");
+  mobileBarEl.classList.add("on");
+  // The picker ring follows the last opened card, so "All cards" lands where the reader left.
+  updateMobileCurrent();
+  selectCard(entry.card);
+  flashCard(entry.card);
+  // A question reached by tile or step is read through the keyboard like one landed on the
+  // board: ringChoice gives the first choice the highlight (and takes the keyboard to the list
+  // and scrolls it into view) only when no choice is ringed yet.
+  if (questionWants(entry.data)) ringChoice(entry);
+  syncMobileBar();
+  return true;
+}
+
+/**
+ * "All cards": back to the grid, at the scroll it had, with the last card marked. A card
+ * opened from elsewhere (a link, the pill) may sit away from the kept scroll, so it is come
+ * to the short way rather than leaving the ring off screen.
+ */
+function backMobile() {
+  if (!mobileId) return;
+  dictation.cancel();
+  mobileId = null;
+  document.body.classList.remove("mobile-open");
+  for (const cardEl of cards) cardEl.classList.remove("mobile-open");
+  mobileBarEl.classList.remove("on");
+  mobilePickerEl.classList.add("on");
+  // "All cards" gives up the card being read, the way Escape gives up the selection: the footer
+  // and the dimming follow the grid rather than the card left behind.
+  selectCard(null);
+  clearSelection();
+  mobileScrollEl.scrollTop = pickerScroll;
+  updateMobileCurrent();
+  const held = mobileTiles.get(lastMobileId);
+  if (held) {
+    const grid = mobileScrollEl.getBoundingClientRect();
+    const box = held.node.getBoundingClientRect();
+    if (box.bottom < grid.top || box.top > grid.bottom) {
+      held.node.scrollIntoView({ block: "nearest" });
+    }
+    // The keyboard goes back where the reader was, without moving the grid again.
+    held.node.focus({ preventScroll: true });
+  }
+}
+
+/** The next card in this group, or the one before it. No wrap, no hop between groups. */
+function stepMobile(delta) {
+  if (!mobileId) return;
+  const group = mobileGroupsNow().find((held) => held.cards.includes(mobileId));
+  const next = mobileCore.step(group ?? null, mobileId, delta);
+  if (next) openMobileCard(next);
+}
+
+/** The bar reads like the groups do: group name and place, ends disabled. */
+function syncMobileBar(group) {
+  if (!mobileId) return;
+  // A caller that just built the groups hands the open card's group in (or null when there is
+  // none), so the bar does not rebuild them again; a caller with none asks for them now.
+  const held = group === undefined ? mobileGroupsNow().find((one) => one.cards.includes(mobileId)) : group;
+  if (!held || !held.cards.includes(mobileId)) return;
+  const at = held.cards.indexOf(mobileId);
+  mobilePosEl.textContent = `${held.label} · ${at + 1}/${held.cards.length}`;
+  mobilePrevEl.disabled = at <= 0;
+  mobileNextEl.disabled = at >= held.cards.length - 1;
+}
+
+mobileBackEl.addEventListener("click", backMobile);
+mobilePrevEl.addEventListener("click", () => stepMobile(-1));
+mobileNextEl.addEventListener("click", () => stepMobile(1));
+
+/**
+ * A snapshot rebuilds the cards, so the open card is looked for again: the same id opens its
+ * new DOM, and a card that is no longer here leaves the reader at the grid. An ordinary
+ * repaint never comes through here — the card stays open and its tile is patched instead.
+ */
+function reconcileMobile() {
+  if (!mobileOn()) return;
+  // The picker already stands open: the visible scroll is the reader's place, so the rebuild
+  // keeps it (renderMobilePicker restores it) instead of jumping to the scroll saved when a
+  // card was last opened. An open card that left still returns to that saved scroll.
+  const pickerVisible = !mobileId && mobilePickerEl.classList.contains("on");
+  if (mobileId && !byId.has(mobileId)) {
+    mobileId = null;
+    document.body.classList.remove("mobile-open");
+    for (const cardEl of cards) cardEl.classList.remove("mobile-open");
+    mobileBarEl.classList.remove("on");
+    mobilePickerEl.classList.add("on");
+  } else if (mobileId) {
+    for (const cardEl of cards) cardEl.classList.toggle("mobile-open", cardEl.dataset.id === mobileId);
+    // A snapshot rebuilds the DOM: the open card is the card being read again, so the footer and
+    // the dimming agree with the reader.
+    const entry = byId.get(mobileId);
+    if (entry) selectCard(entry.card);
+    mobilePickerEl.classList.remove("on");
+    mobileBarEl.classList.add("on");
+  } else {
+    mobilePickerEl.classList.add("on");
+    mobileBarEl.classList.remove("on");
+  }
+  renderMobilePicker();
+  if (!mobileId && !pickerVisible) mobileScrollEl.scrollTop = pickerScroll;
+}
+
+/**
+ * A closed card leaves the groups; the open one leaving sends the reader back to the grid at
+ * the kept scroll. Called where the card leaves the board, so a close elsewhere lands here too.
+ */
+function mobileCardDropped(id) {
+  if (!mobileOn()) return;
+  if (mobileId === id) {
+    mobileId = null;
+    document.body.classList.remove("mobile-open");
+    mobileBarEl.classList.remove("on");
+    mobilePickerEl.classList.add("on");
+    mobileScrollEl.scrollTop = pickerScroll;
+  }
+  renderMobilePicker();
+}
+
+/**
+ * A width that crosses the breakpoint keeps what it had: an open card stays open at the new
+ * width, the grid stays the grid, both ways across. Off the narrow width the mobile classes
+ * go and the desktop view — never moved — is what was there.
+ */
+function mobileBreakpoint() {
+  // A card that left while wide leaves no reader behind, either way across the breakpoint.
+  if (mobileId && !byId.has(mobileId)) mobileId = null;
+  if (!mobileOn()) {
+    document.body.classList.remove("mobile-open");
+    mobilePickerEl.classList.remove("on");
+    mobileBarEl.classList.remove("on");
+    // A tab that started narrow never framed the desktop view: frame it now that there is one.
+    // The snapshot holds its first framing until this crossing, so it is not lost on the way.
+    if (!framedView) {
+      framedView = true;
+      if (cards.length) fitAll();
+    }
+    return;
+  }
+  if (mobileId) {
+    for (const cardEl of cards) cardEl.classList.toggle("mobile-open", cardEl.dataset.id === mobileId);
+    mobilePickerEl.classList.remove("on");
+    mobileBarEl.classList.add("on");
+  } else {
+    mobilePickerEl.classList.add("on");
+    mobileBarEl.classList.remove("on");
+  }
+  renderMobilePicker();
+}
+mobileMql.addEventListener("change", () => {
+  dictation.cancel();
+  mobileBreakpoint();
+});
+
+// A narrow tab starts at the picker, never inside a card.
+if (mobileOn()) mobileBreakpoint();
+
 
 // ---------- view ---------------------------------------------------------
 /**
@@ -4861,6 +5508,10 @@ function saveLayout(cardId, rect, mini, pinned) {
  * exactly as it was. Only the header stays on the canvas.
  */
 function setMini(card, mini) {
+  if (mini && !mobileOn()) {
+    const inst = byId.get(card.dataset.id)?.composer;
+    if (inst) dictation.cancel(inst);
+  }
   card.classList.toggle("mini", mini);
   card.dataset.mini = mini ? "1" : "0";
   const button = card.querySelector(".min");
@@ -4939,22 +5590,6 @@ async function saveNote(entry, markdown) {
     });
   } catch {
     // A failed save leaves the text on screen; the next reload shows the server's copy.
-  }
-}
-
-/** Hand a source card's file to the text editor the settings page names, and say what the daemon said. */
-async function openCardFile(entry) {
-  try {
-    const response = await fetch(`/card/open?${auth}`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ cardId: entry.id }),
-    });
-    if (!response.ok) throw new Error((await response.text()).slice(0, 120) || response.statusText);
-    const data = await response.json();
-    footNote(`opened ${data.file ?? "the card's file"} in the text editor`);
-  } catch (error) {
-    footNote(`could not open the file: ${error.message || error}`, true);
   }
 }
 
@@ -5164,6 +5799,11 @@ function flashCard(card) {
 
 /** Centre the view on a card and ring it, so a reference lands where it points. */
 function centerOn(record) {
+  // On the narrow presentation the explicit path opens the card; the desktop view is never moved.
+  if (mobileOn()) {
+    openMobileCard(record.id);
+    return;
+  }
   const card = record.card;
   const width = viewport.clientWidth;
   const height = viewport.clientHeight;
@@ -5180,6 +5820,16 @@ function centerOn(record) {
 
 /** Centre a question and put the keyboard on its choices, so the number keys are one press away. */
 function centreQuestion(record) {
+  // On the narrow presentation the card opens in place and the choices take the keyboard.
+  if (mobileOn()) {
+    // openMobileCard rings the first choice when none is ringed — that already took the keyboard
+    // to the list and scrolled it into view, so marking again would only repeat it. A ring the
+    // keyboard placed elsewhere still resets to the first choice here.
+    const hadRing = questionOptions(record).some((button) => button.classList.contains("hl"));
+    openMobileCard(record.id);
+    if (hadRing) markChoice(record, 0);
+    return;
+  }
   // The rule jumpToFresh uses: never arrive so far out that the ring and the text stop reading.
   view.k = Math.min(1.1, Math.max(view.k, 0.6));
   centerOn(record);
@@ -5306,6 +5956,8 @@ function openQuestion() {
   const marked = document.querySelector(".card.active");
   const record = marked ? byId.get(marked.dataset.id) : null;
   if (!record || !questionWants(record.data)) return null;
+  // The narrow presentation hides the desktop geometry: the open card is the visible question.
+  if (mobileOn()) return record.id === mobileId ? record : null;
   if (record.card.classList.contains("mini") || !isVisible(record.card)) return null;
   return record;
 }
@@ -5406,7 +6058,7 @@ function loadWorkspaces(refresh = false) {
   if (refresh) knownWorkspaces = null;
   knownWorkspaces ??= fetch("/workspaces", { cache: "no-store" })
     .then(async (response) => {
-      if (!response.ok) throw new Error((await response.text()).slice(0, 80) || response.statusText);
+      await checkResponse(response);
       const payload = await response.json();
       if (!Array.isArray(payload?.workspaces)) throw new Error("the workspaces were not a list");
       return payload;
@@ -5544,6 +6196,16 @@ viewport.addEventListener("click", (event) => {
     }
     return;
   }
+  const fileLink = event.target.closest(".file-link");
+  if (fileLink) {
+    event.preventDefault();
+    let path = String(fileLink.dataset.path ?? "");
+    try {
+      path = decodeURIComponent(path);
+    } catch {}
+    if (path) void revealFileInDrawer(path);
+    return;
+  }
   const link = event.target.closest(".xref");
   if (!link) return;
   // A cross-board link carries its own address now, so the browser goes there itself on a new tab.
@@ -5581,11 +6243,9 @@ viewport.addEventListener("wheel", (event) => {
     // keeps still while you scroll that card, and a board with nothing selected pans.
     const selected = document.querySelector(".card.active");
     const step = wheelPixels(event, event.deltaY) || wheelPixels(event, event.deltaX);
-    // A source card's code view is absolutely positioned inside the body, so it adds nothing to the
-    // column's scroll height: the innermost box that actually overflows is the one to scroll. A box
-    // that has nothing left to give in this direction hands the wheel to the next holder inside the
-    // same card, so a code view that ends and the messages under it are read in one gesture.
-    const holders = selected ? [selected.querySelector(".code-scroll"), selected.querySelector(".card-scroll")] : [];
+    // The card's own column is the holder that scrolls: it is the one box that overflows, so the
+    // wheel turns it while it has anything left, and the board pans only once it is spent.
+    const holders = selected ? [selected.querySelector(".card-scroll")] : [];
     const overflows = (box) => Boolean(box) && box.scrollHeight - box.clientHeight > 1;
     const moves = (box) =>
       overflows(box) && (step < 0 ? box.scrollTop > 1 : box.scrollHeight - box.clientHeight - box.scrollTop > 1);
@@ -5598,10 +6258,22 @@ viewport.addEventListener("wheel", (event) => {
       scroller.scrollTop += step;
       return;
     }
+    // At a narrow width the open card shows the screen, not the canvas: the wheel already
+    // scrolled its column, and at its end it stays there rather than panning a view that
+    // nobody sees. The fold the desktop resumes with is never moved.
+    if (mobileOn()) {
+      event.preventDefault();
+      return;
+    }
     event.preventDefault();
     view.x -= wheelPixels(event, event.deltaX);
     view.y -= wheelPixels(event, event.deltaY);
     applyView();
+    return;
+  }
+  // Ctrl (or command) plus wheel zooms, so at a narrow width there is no canvas zoom to take.
+  if (mobileOn()) {
+    event.preventDefault();
     return;
   }
   event.preventDefault();
@@ -5752,6 +6424,8 @@ addEventListener("blur", () => heldModifier(false));
 document.addEventListener("pointerdown", (event) => {
   if (event.button !== 1 || !(event.target instanceof Element)) return;
   if (event.target.closest(".sheet")) return;
+  // The picker and its bar are not the canvas either.
+  if (event.target.closest("#mobilePicker, #mobileBar")) return;
   // Chromium opens its autoscroll compass on a middle press and would keep the pointer for it.
   event.preventDefault();
   beginPan(event);
@@ -5781,6 +6455,9 @@ function boardBounds() {
 }
 
 function fitAll() {
+  // The narrow presentation shows the picker or one card, never the canvas, so framing the
+  // board here would only sort the hidden view the desktop later resumes. Desktop frames only.
+  if (mobileOn()) return;
   const bounds = boardBounds();
   if (!bounds) return;
   const { minX, minY, maxX, maxY } = bounds;
@@ -5803,6 +6480,8 @@ function fitAll() {
  * changes the zoom, because there is nothing to hold still.
  */
 function resetZoom() {
+  // Desktop-only: the narrow presentation has no canvas zoom to return to.
+  if (mobileOn()) return;
   if (!cards.length) {
     view.k = 1;
     applyView();
@@ -5836,7 +6515,18 @@ function resetZoom() {
 const MAP_W = 208;
 const MAP_H = 140;
 const MAP_PAD = 8;
-const MAP_COLOUR = { note: "#7d8590", code: "#d2a8ff", sticky: "#d29922", question: "#db61a2" };
+/** Every card as a rectangle in its kind's colour. The code purple has no approved role, so it
+ * stands as the literal it always was — recorded, not remapped. A question card is the
+ * needs-answer kind, so its square is that role; a generic chart series is not (see
+ * seriesColours). */
+function mapColours(scope) {
+  return {
+    note: scope.paint(["--muted", "--studio-color-text-muted"], "#7d8590"),
+    code: "#d2a8ff",
+    sticky: scope.paint(["--studio-color-warning", "--amber"], "#d29922"),
+    question: scope.paint(["--studio-color-needs-human", "--pink"], "#db61a2"),
+  };
+}
 const mapCanvas = document.getElementById("minimap");
 const mapCtx = mapCanvas.getContext("2d");
 let mapOn = true;
@@ -5874,8 +6564,13 @@ function paintMap() {
   // An empty board still has a window, so the map shows where you are with nothing on it.
   const p = mapProjection(boardBounds() ?? screen);
   mapShown = p;
+  // The map is page furniture, so it reads its colours off its own canvas, once per paint:
+  // one scope, one computed style, however many cards the paint then draws.
+  const scope = tokensFor(mapCanvas);
+  const colours = mapColours(scope);
+  const accent = scope.paint(["--studio-color-accent", "--accent"], "#58a6ff");
   for (const card of cards) {
-    const colour = MAP_COLOUR[dotKind(card.dataset.kind)];
+    const colour = colours[dotKind(card.dataset.kind)];
     const x = p.ox + parseFloat(card.style.left) * p.s;
     const y = p.oy + parseFloat(card.style.top) * p.s;
     const w = Math.max(2, card.offsetWidth * p.s);
@@ -5892,7 +6587,7 @@ function paintMap() {
   // The card being read keeps its accent ring here too, so the map says where the reading is.
   const active = document.querySelector(".card.active");
   if (active && active.style.left) {
-    mapCtx.strokeStyle = "#58a6ff";
+    mapCtx.strokeStyle = accent;
     mapCtx.strokeRect(
       Math.round(p.ox + parseFloat(active.style.left) * p.s) - 0.5,
       Math.round(p.oy + parseFloat(active.style.top) * p.s) - 0.5,
@@ -5907,9 +6602,9 @@ function paintMap() {
   const bottom = Math.max(0, Math.min(MAP_H, p.oy + screen.maxY * p.s));
   // The window is tinted from the inside rather than the board dimmed from the outside: the map has
   // no panel behind it, and a scrim over everything else would put the dark box back.
-  mapCtx.fillStyle = "rgba(88,166,255,.14)";
+  mapCtx.fillStyle = rgbaOf(accent, 0.14, "rgba(88, 166, 255, 0.14)");
   mapCtx.fillRect(left, top, right - left, bottom - top);
-  mapCtx.strokeStyle = "#58a6ff";
+  mapCtx.strokeStyle = accent;
   mapCtx.strokeRect(Math.round(left) + 0.5, Math.round(top) + 0.5, right - left, bottom - top);
 }
 
@@ -5985,7 +6680,7 @@ mapCanvas.addEventListener("pointerdown", (event) => {
 /**
  * The switches the page answers for rather than the daemon: a leaf that carries no route to write holds no
  * value a board could keep, so the page says what it is doing and takes the press. The overview map is the
- * only one, and `m` is the same press as its row.
+ * only one.
  *
  * `leaf` is the row drawn for it while the settings panel is open, so the two never disagree about what
  * the map is doing.
@@ -6000,9 +6695,8 @@ function paintMapBtn() {
 }
 
 /**
- * The map is a session's choice: it starts on at every load, and `m` or the header button hides it
- * until the next one. Nothing is stored, so a stray keypress cannot leave the board without a map
- * that no press on the board explains.
+ * The map is a session's choice: it starts on at every load, and the Canvas setting can hide it
+ * until the next one.
  */
 function setMap(on) {
   mapOn = on;
@@ -8133,6 +8827,46 @@ const fieldUsable = (inst) => {
   return !held || held.data?.status !== "stopped";
 };
 
+function dictationTarget(inst) {
+  return inst.key && composers.get(inst.key) === inst && inst.root.isConnected && fieldUsable(inst) &&
+    !inst.msg.disabled && !inst.msg.readOnly && (!mobileOn() || mobileId === inst.key);
+}
+
+function syncDictation(inst) {
+  const usable = inst.entry?.data.type === "sticky" && fieldUsable(inst) && !inst.msg.disabled && !inst.msg.readOnly;
+  if (!usable) dictation.cancel(inst);
+  // Configuration applies to the next socket; keep the stop control on an active recording.
+  inst.mic.hidden = !usable || !dictation.available || !(dictation.owns(inst) || boardMetaCache.dictationAvailable === true);
+}
+
+function dictationStatus(inst, phase, hint, bad) {
+  inst.mic.dataset.state = phase;
+  inst.mic.title = phase === "idle" ? "dictate into this draft" : hint;
+  inst.send.disabled = phase !== "idle";
+  inst.dictationHint = phase === "idle" ? "" : hint;
+  if (phase === "idle") syncDictation(inst);
+  if (hint && phase === "idle") hintLine(hint, bad, inst);
+  else sayHint(inst, phase === "idle" && !linkUp ? "offline" : hint, phase === "idle" && !linkUp);
+}
+
+function insertDictation(inst, text) {
+  if (!dictationTarget(inst)) return false;
+  const field = inst.msg;
+  const draft = field.value;
+  const atEnd = document.activeElement === field && field.selectionStart === draft.length && field.selectionEnd === draft.length;
+  // Dictation ends as text here. If Pi supports native audio, attach it at explicit Send instead of inserting a transcript.
+  const separator = draft && !/\s$/.test(draft) ? " " : "";
+  field.setRangeText(separator + text, draft.length, draft.length, "preserve");
+  if (/^[!/]/.test(field.value) && !field.value.includes("\n")) field.setRangeText(" ", 0, 0, "preserve");
+  if (atEnd) field.setSelectionRange(field.value.length, field.value.length);
+  // Keep the draft as prose even if a later edit removes the protective space or joins two lines.
+  inst.dictated = true;
+  if (atInst === inst) closeAtPick();
+  if (cmdInst === inst) closeCmdPick();
+  growComposer(inst);
+  return true;
+}
+
 /** The same field, only if the board can still send through it. */
 const usableField = (inst) => (inst && fieldUsable(inst) ? inst : null);
 
@@ -8181,6 +8915,7 @@ function growComposer(inst) {
   // height its CSS gives it at that moment only: a drag the human made on a box that never had words stays,
   // because no clear has happened to hand the sizing back. A clear lands even while the corner is held.
   const words = field.value !== "";
+  if (!words && inst.dictated) inst.dictated = false;
   const emptied = inst.filled && !words;
   inst.filled = words;
   if (emptied) {
@@ -8217,6 +8952,7 @@ function makeComposer(entry) {
     entry: entry ?? null,
     root,
     msg: root.querySelector(".msg"),
+    mic: root.querySelector(".dictate"),
     send: root.querySelector(".send"),
     stopBtn: root.querySelector(".stop"),
     hintEl: root.querySelector(".hintline"),
@@ -8300,6 +9036,8 @@ function wireComposer(inst) {
     if (atInst === inst) closeAtPick();
   });
   inst.msg.addEventListener("keydown", (event) => {
+    // Candidate selection belongs to the IME, including browsers that report it as key code 229.
+    if (event.isComposing || event.keyCode === 229) return;
     // The `@` list owns the keys it puts on screen: Enter takes its row, Escape shuts it without
     // giving the keyboard back, and neither may reach the send and blur below.
     if (atPickKey(inst, event)) return;
@@ -8319,10 +9057,16 @@ function wireComposer(inst) {
     }
     if (event.key === "Enter" && !event.shiftKey) {
       event.preventDefault();
-      void sendMessage(inst);
+      // A held Enter must not submit newly transcribed words when the send lock disappears.
+      if (!event.repeat || !inst.dictated) void sendMessage(inst);
     }
   });
-  inst.msg.addEventListener("input", () => {
+  inst.msg.addEventListener("input", (event) => {
+    // Undo/redo can bring old dictated words back after the draft was cleared. A freshly typed
+    // command marker that replaces the entire draft, on the other hand, carries none of those words.
+    if (inst.dictated !== undefined && /^(historyUndo|historyRedo)$/.test(event.inputType)) inst.dictated = true;
+    if (inst.dictated && event.inputType === "insertText" && !event.isComposing &&
+        (event.data === "!" || event.data === "/") && inst.msg.value === event.data) inst.dictated = false;
     typedInAtPick(inst);
     typedInCmdPick(inst);
     growComposer(inst);
@@ -8413,6 +9157,7 @@ function wireComposer(inst) {
     inst.msg.focus();
     takeDropped(inst, event.dataTransfer);
   });
+  if (inst.entry) dictation.bindButton(inst, inst.mic, mobileOn);
   inst.send.addEventListener("click", () => void sendMessage(inst));
   inst.stopBtn.addEventListener("click", () => void stopRun(inst));
   inst.modeBtn.addEventListener("click", () => {
@@ -8479,6 +9224,10 @@ window.addEventListener("drop", (event) => {
  * taken for nothing. `hidden` is what makes an empty line cost the row neither width nor gap.
  */
 function sayHint(into, text, bad = false) {
+  if (into.dictationHint) {
+    text = into.dictationHint;
+    bad = false;
+  }
   // Off the accessibility tree first, so the words go into a live region the reader can already see.
   into.hintEl.hidden = !text;
   into.hintEl.textContent = text;
@@ -8570,27 +9319,6 @@ function footNote(text, bad = false) {
   footTimer = setTimeout(() => {
     footHint.textContent = "";
   }, 8000);
-}
-
-/**
- * Text onto the clipboard. A board opened over the network is not a secure context, where the modern
- * call does not exist, so the old selection trick stands in for it.
- */
-function copyText(text) {
-  if (navigator.clipboard?.writeText) return navigator.clipboard.writeText(text);
-  return new Promise((resolve, reject) => {
-    const box = el("textarea");
-    box.value = text;
-    box.style.cssText = "position:fixed;left:-9999px;top:0";
-    document.body.appendChild(box);
-    box.select();
-    try {
-      if (document.execCommand("copy")) resolve();
-      else reject(new Error("copy refused"));
-    } finally {
-      box.remove();
-    }
-  });
 }
 
 // Compaction is the agent's own housekeeping, so the board asks the session for it and reports
@@ -8732,6 +9460,7 @@ function parkDraft(inst) {
   if (!inst) return;
   const held = {
     text: inst.msg.value, images: [...inst.images], picked: [...inst.picked], named: [...inst.named],
+    dictated: inst.dictated,
     // A height the human dragged is part of the draft: the field put back must not grow over it.
     dragged: inst.dragged, height: inst.dragged ? inst.msg.style.height : "",
   };
@@ -8745,6 +9474,7 @@ function restoreDraft(inst) {
   const held = drafts.get(inst.key);
   if (!held) return;
   inst.msg.value = held.text ?? "";
+  inst.dictated = held.dictated;
   inst.images.splice(0, inst.images.length, ...(held.images ?? []));
   inst.picked.clear();
   for (const [path, meta] of held.picked ?? []) inst.picked.set(path, meta);
@@ -8760,7 +9490,7 @@ function restoreDraft(inst) {
 
 /**
  * The card that stands for the thread which answers this card: a thread card is its own window, and a note,
- * source or question is read on the window of the thread that wrote it. The thread that answers comes first,
+ * html or question is read on the window of the thread that wrote it. The thread that answers comes first,
  * because that is the thread the server sends the message to; a thread with no card of its own is read
  * through the card it answers, so the walk carries on from there. A card with no thread card above it at
  * all — one whose thread was closed — stays its own window.
@@ -8847,7 +9577,15 @@ function paintReferenceRings() {
  */
 function showComposer(inst) {
   const entry = cardOf(inst);
-  if (!entry || !entry.card.classList.contains("mini")) return;
+  if (!entry) return;
+  // On the narrow presentation a card that is not open is nowhere to be seen: open it, so the
+  // field the keyboard is about to enter is the one on screen. No unfolding or centring here.
+  if (mobileOn()) {
+    if (entry.id !== mobileId) openMobileCard(entry.id);
+    return;
+  }
+  // A folded card hides its field, so it unfolds first and the saved place follows.
+  if (!entry.card.classList.contains("mini")) return;
   setMini(entry.card, false);
   const rect = JSON.parse(entry.card.dataset.rect || "{}");
   if (Number.isFinite(rect.x) && Number.isFinite(rect.y)) void saveLayout(entry.id, rect, false);
@@ -8867,7 +9605,7 @@ function focusComposer(inst) {
 /**
  * What `r` and the `↩` in a card's head do: name that card in a field. A thread card named while
  * another message is being written joins that message; otherwise the caret goes to the thread's own
- * field. A note, source or question joins the message being written, then the message the human last
+ * field. A note, html or question joins the message being written, then the message the human last
  * wrote in, then the one of the thread that answers it. A card nothing answers for — one a plugin
  * wrote, or one whose thread has gone — has no field of its own, and the message being written is
  * still somewhere to name it: the agent is handed the card quoted.
@@ -9127,7 +9865,9 @@ function paintRuntime(inst) {
   inst.thinkBtn.textContent = runtime.thinking ? `think ${runtime.thinking}` : "think off";
   paintHeat(inst, runtime.thinking);
   const where = held ? `“${cardName(held)}” answers with` : "a new thread starts with";
-  inst.modelBtn.title = `${where} ${runtime.provider ?? ""}/${runtime.model ?? ""}`;
+  inst.modelBtn.title = runtime.provider && runtime.model
+    ? `${where} ${runtime.provider}/${runtime.model}`
+    : "no model assigned — choose one";
   inst.thinkBtn.title = `${held ? "this card" : "a new thread"} thinks at ${runtime.thinking || "off"}`;
   paintCtx(inst);
   paintUsage(inst);
@@ -9137,17 +9877,6 @@ function paintRuntime(inst) {
 
 /** What the board itself says: each thread's cost, the live rows, the footer and the tool switches. */
 function paintBoardFacts() {
-  // The bottom bar of a one-session board has no card of its own, so its chips speak for the board's
-  // default, which is whatever the newest thread was started with until a new choice is made.
-  const bar = composers.get("");
-  if (bar && !boardConfig.model) {
-    const newest = [...byId.values()]
-      .filter((entry) => entry.data.type === "sticky")
-      .sort((left, right) => (right.data.at ?? 0) - (left.data.at ?? 0))[0];
-    if (newest) {
-      boardConfig = { ...boardConfig, provider: newest.data.provider, model: newest.data.model, thinking: newest.data.thinking };
-    }
-  }
   paintConfig();
   // One pass over the cards says what every thread is doing and what it has spent, because a card is
   // where a thread is read — its own card, or the card a hidden child answers for.
@@ -9439,7 +10168,7 @@ async function setTools(patch) {
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(patch),
     });
-    if (!response.ok) throw new Error((await response.text()).slice(0, 80) || response.statusText);
+    await checkResponse(response);
     applyConfig((await response.json()).config);
     drawTools(runtimeSearch.value);
     placeRuntimePick();
@@ -9564,9 +10293,9 @@ async function chooseRuntime(kind, value) {
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(body),
     });
-    if (!response.ok) throw new Error((await response.text()).slice(0, 80) || response.statusText);
+    await checkResponse(response);
     const payload = await response.json();
-    if (payload.config) boardConfig = { ...boardConfig, ...payload.config };
+    if (payload.config) boardConfig = payload.config;
     hintLine(kind === "model" ? `model: ${shortModel(value.model)}` : `thinking: ${value}`, false, pickInst);
     closePick();
     paintRuntime();
@@ -9583,7 +10312,7 @@ async function setBoardPath(path) {
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ path }),
     });
-    if (!response.ok) throw new Error((await response.text()).slice(0, 80) || response.statusText);
+    await checkResponse(response);
     const payload = await response.json();
     if (payload.config) applyConfig(payload.config);
     paintConfig();
@@ -9617,7 +10346,7 @@ function loadFlows() {
   flowCatalogueRead ??= (async () => {
     try {
       const response = await fetch(`/flows?${auth}`);
-      if (!response.ok) throw new Error((await response.text()).slice(0, 80) || response.statusText);
+      await checkResponse(response);
       return await response.json();
     } catch {
       // A read that failed stays failed: the drawings are a document this page does not draw, and a hover
@@ -9719,7 +10448,7 @@ async function patchConfig(body) {
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(body),
     });
-    if (!response.ok) throw new Error((await response.text()).slice(0, 80) || response.statusText);
+    await checkResponse(response);
     const payload = await response.json();
     if (payload.config) applyConfig(payload.config);
     paintConfig();
@@ -9802,7 +10531,7 @@ async function postThreadField(route, body) {
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(body),
     });
-    if (!response.ok) throw new Error((await response.text()).slice(0, 80) || response.statusText);
+    await checkResponse(response);
     const payload = await response.json();
     if (payload.card) applyMessage(payload.card);
   } catch (error) {
@@ -9841,7 +10570,7 @@ async function loadTools() {
   if (toolCatalogue || toolsTrouble) return toolCatalogue;
   try {
     const response = await fetch(`/tools?${auth}`);
-    if (!response.ok) throw new Error((await response.text()).slice(0, 80) || response.statusText);
+    await checkResponse(response);
     toolCatalogue = await response.json();
   } catch (error) {
     toolsTrouble = error.message || String(error);
@@ -9851,8 +10580,8 @@ async function loadTools() {
 
 /** The daemon's copy of the configuration is the truth; whatever arrives is what the panel shows. */
 function applyConfig(config) {
-  if (!config || !config.model) return;
-  boardConfig = { ...boardConfig, ...config };
+  if (!config) return;
+  boardConfig = config;
   paintRuntime();
   paintFocus();
 }
@@ -9891,7 +10620,7 @@ const SHORTCUTS = [
       { keys: "d", does: "open the source control drawer, and press it again to roll it up" },
       { keys: "shift+f", does: "fit every card on the screen" },
       { keys: "0", does: "back to real size, 100%" },
-      { keys: "m", does: "hide or show the small overview map" },
+      { keys: "hold m", does: "dictate into the active thread's draft when enabled; release to stop" },
       { keys: "n", does: "jump to the next new card or waiting question" },
       { keys: "o", does: "flip the thread order, newest first or oldest first" },
       { keys: "g", does: "roll the git graph down, and press it again to roll it up" },
@@ -10069,7 +10798,7 @@ function foldRemember(path, open) {
 async function loadBoardSettings() {
   try {
     const response = await fetch(`/settings/board?${auth}`);
-    if (!response.ok) throw new Error((await response.text()).slice(0, 80) || response.statusText);
+    await checkResponse(response);
     boardDoc = await response.json();
     renderTree(boardDoc);
   } catch (error) {
@@ -10112,7 +10841,7 @@ function renderTree(doc) {
 
 /** One group: a `<details>` whose leaves come first and whose own groups follow, to any depth. */
 function renderGroup(group, parentPath) {
-  const path = parentPath ? `${parentPath}.${group.id}` : group.id;
+  const path = groupPath(parentPath, group.id);
   const fold = el("details", "cfg-group");
   fold.open = foldOpen(path, group);
   fold.title = group.help ?? "";
@@ -10372,22 +11101,14 @@ function paintTree() {
 async function writeLeaf(field, value) {
   const write = field.write;
   if (!write?.route) return null;
-  const split = field.split ?? "/";
-  const text = String(value ?? "");
-  const at = text.indexOf(split);
-  const head = at < 0 ? text : text.slice(0, at);
-  const rest = at < 0 ? "" : text.slice(at + split.length);
-  const body = {};
-  for (const [key, slot] of Object.entries(write.body ?? {})) {
-    body[key] = slot === "@value" ? value : slot === "@head" ? head : slot === "@rest" ? rest : slot;
-  }
+  const body = settingsWriteBody(field, value);
   try {
     const response = await fetch(`${write.route}?${auth}`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(body),
     });
-    if (!response.ok) throw new Error((await response.text()).slice(0, 80) || response.statusText);
+    await checkResponse(response);
     const payload = await response.json();
     if (payload.config) applyConfig(payload.config);
     // The row says what it wrote at once; the daemon's frame then rereads the document, which is the
@@ -10463,7 +11184,7 @@ const newBtn = document.getElementById("newBtn");
 async function postBoardAction(path) {
   try {
     const response = await fetch(`/${path}?${auth}`, { method: "POST" });
-    if (!response.ok) throw new Error((await response.text()).slice(0, 80) || response.statusText);
+    await checkResponse(response);
     return await response.json();
   } catch (error) {
     hintLine(`could not ${path === "new" ? "start over" : "clean"}: ${error.message || error}`, true);
@@ -11065,7 +11786,7 @@ async function loadPrompts() {
   // Read afresh each time the editor opens: a file added to `prompts/` by hand is a prompt the human
   // should see without restarting the daemon.
   const response = await fetch(`/prompts?${auth}`);
-  if (!response.ok) throw new Error((await response.text()).slice(0, 80) || response.statusText);
+  await checkResponse(response);
   const { prompts } = await response.json();
   pePick.replaceChildren(
     ...prompts.map((one) => {
@@ -11081,7 +11802,7 @@ async function openPrompt(name) {
   const chosen = name || pePick.value;
   if (!chosen) return;
   const response = await fetch(`/prompt?${auth}&name=${encodeURIComponent(chosen)}`);
-  if (!response.ok) throw new Error((await response.text()).slice(0, 80) || response.statusText);
+  await checkResponse(response);
   const { text } = await response.json();
   pePick.value = chosen;
   peText.value = text;
@@ -11101,7 +11822,7 @@ peSave.addEventListener("click", async () => {
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ name: pePick.value, text: peText.value }),
     });
-    if (!response.ok) throw new Error((await response.text()).slice(0, 80) || response.statusText);
+    await checkResponse(response);
     peHint.textContent = `saved ${pePick.value} — the next thread reads it`;
   } catch (error) {
     peHint.textContent = `could not save it: ${error.message || error}`;
@@ -11792,6 +12513,15 @@ let exRevealSeq = 0;
  * result row before a second press inside the press-again window could open it, and that press
  * would land on whatever tree row sits under the cursor instead.
  */
+/**
+ * A file a card or the daemon names: the files drawer opens on it, selected. Opening is not a
+ * toggle, so a files drawer already up stays up, and every other drawer gives way to it.
+ */
+function revealFileInDrawer(path) {
+  showDrawer("files");
+  return exReveal(path);
+}
+
 async function exReveal(path, { expand = false } = {}) {
   const clean = explorerCore.cleanPath(path);
   if (!clean) return;
@@ -12710,6 +13440,56 @@ exEditorEl.addEventListener("keydown", (event) => {
 exEditorSaveBtn.addEventListener("click", () => void exEditSave());
 exEditorCloseBtn.addEventListener("click", () => exEditClose());
 
+/**
+ * The editor's corner grip: drag it and the panel follows, double-click and it returns to the size
+ * it opened with. The panel stands centred, so its corner moves only half as far as the panel grows —
+ * the size therefore takes twice the drag's travel, which is what keeps the corner under the cursor.
+ * The size is kept on the panel itself, so closing the editor and opening another file keeps it; the
+ * panel's own max-width and max-height keep a size chosen on a wide window inside a smaller one.
+ */
+const exEditorPanel = exEditorEl.querySelector(".panel");
+const exEditorResize = document.getElementById("exEditorResize");
+if (exEditorPanel && exEditorResize) {
+  let resizing = false;
+  let startX = 0;
+  let startY = 0;
+  let startW = 0;
+  let startH = 0;
+  exEditorResize.addEventListener("pointerdown", (event) => {
+    if (event.button !== 0) return;
+    resizing = true;
+    startX = event.clientX;
+    startY = event.clientY;
+    startW = exEditorPanel.offsetWidth;
+    startH = exEditorPanel.offsetHeight;
+    exEditorResize.setPointerCapture?.(event.pointerId);
+    document.body.classList.add("ex-editor-resizing");
+    event.preventDefault();
+    event.stopPropagation();
+  });
+  exEditorResize.addEventListener("pointermove", (event) => {
+    if (!resizing) return;
+    // The modal's own padding is the most the panel may take, and below that it keeps a readable floor.
+    const maxW = Math.max(320, window.innerWidth - 48);
+    const maxH = Math.max(240, window.innerHeight - 80);
+    const clamp = (value, lo, hi) => Math.min(hi, Math.max(lo, value));
+    exEditorPanel.style.width = `${Math.round(clamp(startW + 2 * (event.clientX - startX), Math.min(480, maxW), maxW))}px`;
+    exEditorPanel.style.height = `${Math.round(clamp(startH + 2 * (event.clientY - startY), Math.min(320, maxH), maxH))}px`;
+  });
+  const stopResizing = (event) => {
+    if (!resizing) return;
+    resizing = false;
+    document.body.classList.remove("ex-editor-resizing");
+    if (exEditorResize.hasPointerCapture?.(event.pointerId)) exEditorResize.releasePointerCapture(event.pointerId);
+  };
+  exEditorResize.addEventListener("pointerup", stopResizing);
+  exEditorResize.addEventListener("pointercancel", stopResizing);
+  exEditorResize.addEventListener("dblclick", () => {
+    exEditorPanel.style.width = "";
+    exEditorPanel.style.height = "";
+  });
+}
+
 // ---------- the merge editor -----------------------------------------------
 /**
  * The editor in conflict mode: the same modal and the same text surface, with a bar above them
@@ -12902,19 +13682,9 @@ async function exCopyPath(paths, absolute) {
 }
 
 /** The old copy trick, for a board that is not a secure context: the text is selected and the browser is
- *  asked to copy the selection. */
+ *  asked to copy the selection. Shared with the board's copy presses, so the trick cannot drift. */
 function exSelectCopy(text) {
-  const box = el("textarea");
-  box.value = text;
-  box.style.cssText = "position:fixed;left:-9999px;top:0";
-  document.body.appendChild(box);
-  box.select();
-  try {
-    if (document.execCommand("copy")) return true;
-    throw new Error("copy refused");
-  } finally {
-    box.remove();
-  }
+  return selectCopy(text);
 }
 
 /** A referenced file lands in a message, not in the folder: nothing is uploaded, moved or sent. */
@@ -14064,6 +14834,7 @@ const CMD_GROUPS = [
  * the name, so the arguments typed after a pick leave the list shut.
  */
 function cmdQuery(inst) {
+  if (inst.dictated) return null;
   const value = inst.msg.value;
   if (!value.startsWith("/") || /\s/.test(value)) return null;
   return value.slice(1);
@@ -14397,7 +15168,7 @@ async function messageBody(fields, images) {
 }
 
 async function sendMessage(inst = activeComposer) {
-  if (!inst || inst.send.disabled) return;
+  if (!inst || inst.send.disabled || dictation.owns(inst)) return;
   // Enter fires again while the first send is in flight; a second body would carry a new id,
   // slip past the server's duplicate guard and deliver the message twice. A paste or a drop is read after
   // the event that made it, so the button is claimed before that wait too: a message sent one instant after
@@ -14411,11 +15182,11 @@ async function sendMessage(inst = activeComposer) {
     // A `!` at the very front of a one-line draft is the shell, the way it is in a console pi. A draft with a
     // newline in it is prose that happens to start with `!` — nobody types a two-line command — and stays a
     // message, and a space before the `!` is a message too, so "!important" in a sentence is never run.
-    if (draft.startsWith("!") && !draft.includes("\n")) return runCommand(inst, draft, draft.slice(1).trim());
+    if (!inst.dictated && draft.startsWith("!") && !draft.includes("\n")) return await runCommand(inst, draft, draft.slice(1).trim());
     // A `/` at the very front of a one-line draft is a command pi runs in this thread, the way its own
     // console reads it. A draft with a newline stays a message, and so does one written in a bar that has
     // no thread behind it: there is nothing there to run a command in, which is why the chip is hidden too.
-    if (cardOf(inst) && draft.startsWith("/") && !draft.includes("\n")) return runSlash(inst, draft);
+    if (!inst.dictated && cardOf(inst) && draft.startsWith("/") && !draft.includes("\n")) return await runSlash(inst, draft);
     const text = inst.picked.size === 0 ? typed : `${typed}${typed ? "\n\n" : ""}${pickedPathsText(inst)}`;
     // What this message carries, so a pick or a keystroke made while it travels is still there.
     const sentPaths = [...inst.picked.keys()];
@@ -14469,7 +15240,7 @@ async function sendMessage(inst = activeComposer) {
         if (attempt === 1 || !(error instanceof TypeError)) throw error;
       }
     }
-    if (!response.ok) throw new Error((await response.text()).slice(0, 80) || response.statusText);
+    await checkResponse(response);
     // Which thread answered: a fork is a new one, drawn as a card of its own, and the answer is read there.
     const made = sentFork ? await response.json().catch(() => null) : null;
     // Only what was sent leaves the field: a keystroke or a pick made while it travelled stays.
@@ -14573,7 +15344,7 @@ async function runCommand(inst, draft, command) {
       // folder when the field is the one on a board with no thread card.
       body: JSON.stringify({ command, cardId: card?.id }),
     });
-    if (!response.ok) throw new Error((await response.text()).slice(0, 80) || response.statusText);
+    await checkResponse(response);
     const ran = await response.json();
     // What ran leaves the field the way a sent message does, and only if nothing was typed while it ran. A
     // command that failed keeps its words, because the next thing the human does with it is fix it.
@@ -14692,7 +15463,7 @@ async function startThread() {
       // picked one: otherwise the board's own default decides, which is what `/config` is for.
       body: JSON.stringify({ mode: modeNext, ...(modeNext === "boss" && pathNext ? { path: pathNext } : {}) }),
     });
-    if (!response.ok) throw new Error((await response.text()).slice(0, 80) || response.statusText);
+    await checkResponse(response);
     const created = await response.json();
     if (created.threadId) focusThread(created.threadId);
   } catch (error) {
@@ -14757,6 +15528,15 @@ document.addEventListener("keydown", (event) => {
   // the card being read.
   if (!atPick.hidden) return;
   const target = explorerCore.escapeTarget(exOpenSurfaces());
+  // The open card is the narrow presentation's reader: with nothing standing over it, Escape goes
+  // back to all cards rather than only dropping the reading position. Drawers and sheets stand over
+  // the reader and keep their own Escape first.
+  if (mobileOn() && mobileId && (target === "" || target === "card")) {
+    event.preventDefault();
+    event.stopPropagation();
+    backMobile();
+    return;
+  }
   if (!target) return;
   // One press is spent here, once: nothing behind this surface hears it as well.
   event.preventDefault();
@@ -14969,15 +15749,22 @@ document.addEventListener("keydown", (event) => {
   markChoice(record, Number(event.key) - 1);
 });
 
-// The board is drivable without a mouse: `f` frames it, `0` is real size, `m` the map, `n` is
-// what is next. The composer keeps its plain letters, because a field the user is typing in is
-// never read.
+// The board is drivable without a mouse: `0` is real size and `n` is what is next.
+// A field the user is typing in keeps its plain letters.
 document.addEventListener("keydown", (event) => {
   if (event.metaKey || event.ctrlKey || event.altKey) return;
   if (typingSomewhere()) return;
   // A surface of the files drawer and the `@` list are their own: a board letter would move what is
   // out of reach.
   if (panelUp() || openSheet() || !atPick.hidden || drawerSurface()) return;
+  if (event.key.toLowerCase() === "m") {
+    if (event.shiftKey || event.repeat || event.isComposing || event.keyCode === 229 || event.defaultPrevented || mobileOn()) return;
+    if (document.activeElement?.closest("select, [contenteditable], [role='textbox']") || !cmdPick.hidden || !runtimePick.hidden || !pePanel.hidden || !trPanel.hidden) return;
+    const active = world.querySelector(".card.active");
+    const inst = active ? byId.get(active.dataset.id)?.composer : null;
+    if (inst && !active.classList.contains("mini") && isVisible(active) && dictation.pressKey(inst, event.code || "m")) event.preventDefault();
+    return;
+  }
   // `f`, `a` and `d` are the drawers, and `shift+f` is the fit they took `f` from. One list decides,
   // so a letter the drawer owns never also moves the board.
   const letter = explorerCore.boardLetter(event.key, { shift: event.shiftKey });
@@ -15003,9 +15790,6 @@ document.addEventListener("keydown", (event) => {
   if (event.key === "0") {
     event.preventDefault();
     resetZoom();
-  } else if (event.key === "m") {
-    event.preventDefault();
-    setMap(!mapOn);
   } else if (event.key === "n") {
     event.preventDefault();
     jumpToFresh();
@@ -15020,6 +15804,11 @@ document.addEventListener("keydown", (event) => {
     void startThread();
   }
 });
+
+// The matching release finishes the original hold even if a field now owns the keyboard.
+addEventListener("keyup", (event) => {
+  if (dictation.releaseKey(event.code || event.key.toLowerCase())) event.preventDefault();
+}, true);
 
 // `g` rolls the git graph down over the board, and the drawer's own handler rolls it up: this one only
 // opens. It waits for the panels and the drawers' own surfaces the way the letters above do, because a
@@ -15152,6 +15941,7 @@ function applyMeta(meta) {
     : `${meta.cwd || folder} · port ${meta.port}`;
   setBaseTitle(meta.instance ? `pi - ${folder} · ${meta.instance}` : `pi - ${folder}`);
   boardMetaCache = meta;
+  for (const inst of composers.values()) syncDictation(inst);
   paintFooter();
   // The context chip carries the compact action, so it is hidden outright when there is no
   // figure to show rather than left as a button with nothing in it.
@@ -15283,6 +16073,14 @@ function tick() {
   for (const id of railRows.keys()) {
     const entry = byId.get(id);
     if (entry) paintRailState(entry);
+  }
+  // The tiles carry the same word, so they age with the rail while the picker reads — status
+  // only: the full sync would rebuild all groups once per tile and rewrite every preview.
+  if (mobileOn()) {
+    for (const [id, held] of mobileTiles) {
+      const entry = byId.get(id);
+      if (entry) paintMobileTileStatus(held, entry);
+    }
   }
 }
 
@@ -15420,14 +16218,18 @@ function connect() {
       for (const id of [...drafts.keys()]) if (id && !byId.has(id)) drafts.delete(id);
       // Every thread comes back in the order the human chose, not the order the server lists.
       applyAllThreadOrder();
+      // A snapshot rebuilds the cards, so the open card is looked for again and the picker
+      // is drawn over the cards that came back.
+      reconcileMobile();
       sawFirstCard = (payload.cards || []).length > 0;
       // The chips say what a thread answers with, and the snapshot is the first time any thread is
       // known: without this they stay blank until some other card changes.
       paintRuntime();
       // Armed on the first snapshot even when it is empty: the usual start is an empty snapshot
       // and the first card frames through the new-card path, and the first reconnect must not
-      // throw that framing away.
-      if (!framedView) {
+      // throw that framing away. A narrow tab shows the picker, never the canvas, so the framing
+      // waits for the first wide width instead (mobileBreakpoint takes it there).
+      if (!framedView && !mobileOn()) {
         framedView = true;
         if (cards.length) fitAll();
       }
@@ -15467,6 +16269,10 @@ function connect() {
       } finally {
         replaying = wasReplaying;
       }
+      // The replaying guard skipped the per-card picker sync above, so a card put back by an
+      // undo draws its tile once here. A snapshot does not come through this branch: reconcile
+      // draws its picker once when the replay finishes.
+      if (payload.restored === true) renderMobilePicker();
       paintRuntime();
       // A quiet repaint and a card the tab already holds are not news; only an arrival or a
       // question that has just started blocking the agent is worth a blink in a background tab.
@@ -15476,10 +16282,14 @@ function connect() {
       }
     } else if (payload.type === "closed") {
       applyClosed(payload.closed);
+    } else if (payload.type === "reveal") {
+      // A file the agent asked to show: the drawer opens on it, selected, and no card copies it.
+      if (payload.path) void revealFileInDrawer(payload.path);
     } else if (payload.type === "hint") {
       hintLine(payload.text || "");
     } else if (payload.type === "clear") {
       clearBoard();
+      reconcileMobile();
     }
   };
 }

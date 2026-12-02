@@ -1,12 +1,12 @@
 import assert from "node:assert/strict";
 import { createHash, scryptSync } from "node:crypto";
-import { spawn } from "node:child_process";
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { after, test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { authFileOf, hashPassword, removePassword, setPassword } from "../bin/auth.mjs";
+import { launchDaemon } from "../test-support/daemon.ts";
 
 const root = dirname(dirname(fileURLToPath(import.meta.url)));
 const PASSWORD = "correct horse battery staple";
@@ -31,29 +31,8 @@ function writeRecord(stateDir: string, password: string = PASSWORD): void {
 
 /** One daemon on its own state folder, started the way a human starts it, waiting for the listening line. */
 function bootDaemon(stateDir: string) {
-	const child = spawn(process.execPath, [join(root, "server.ts"), "--no-open"], {
-		cwd: root,
-		env: { ...process.env, PI_STUDIO_STATE: stateDir, PI_STUDIO_PORT: "" },
-		stdio: ["ignore", "pipe", "pipe"],
-	});
-	const noise: string[] = [];
-	child.stderr.on("data", (chunk: Buffer) => noise.push(String(chunk)));
-	const ready = new Promise<string>((resolve, reject) => {
-		let seen = "";
-		const timer = setTimeout(() => reject(new Error(`the daemon did not listen: ${noise.join("")}`)), 20_000);
-		child.stdout?.on("data", (chunk: Buffer) => {
-			seen += String(chunk);
-			const found = /listening on (http:\/\/127\.0\.0\.1:\d+\/\?token=[0-9a-f]+)/.exec(seen);
-			if (!found) return;
-			clearTimeout(timer);
-			resolve(new URL(found[1]).origin);
-		});
-		child.on("exit", (code) => {
-			clearTimeout(timer);
-			reject(new Error(`the daemon exited with ${code}: ${noise.join("")}`));
-		});
-	});
-	return { child, ready };
+	const { child, ready } = launchDaemon({ repo: root, state: stateDir });
+	return { child, ready: ready.then((url) => new URL(url).origin) };
 }
 
 // The daemon resolves its state folder at import and this file is one process, so the three

@@ -12,19 +12,14 @@ import { existsSync, readFileSync, readdirSync } from "node:fs";
 
 
 
-export const PROVIDER = process.env.PI_STUDIO_PROVIDER ?? "klotilda";
+export const MODEL_UNASSIGNED = "no model assigned — choose one with the model picker";
 
-
-export const MODEL = process.env.PI_STUDIO_MODEL ?? "deepseek-ai/DeepSeek-V4.1-Flash-1017";
-
-
-/**
- * The model that names a thread and drafts a commit message, and the default the settings page starts
- * from. `PI_STUDIO_NAME_MODEL=""` turns naming off until a model is chosen on the settings page, and the
- * choice there wins over this. `openrouter/inception/mercury-3:nitro` named this until OpenRouter withdrew
- * it; the flash model replaces it, asked with thinking off, which names in 1.2-1.5s.
- */
-export const NAME_MODEL = process.env.PI_STUDIO_NAME_MODEL ?? "openrouter/deepseek/deepseek-v4.1-flash-1017";
+/** A persisted model assignment is usable only when both parts are present. */
+export function assignedModel(provider: unknown, model: unknown) {
+	return typeof provider === "string" && provider && typeof model === "string" && model
+		? { provider, model }
+		: undefined;
+}
 
 
 // Pi names seven levels and clamps whatever is chosen to what the model offers.
@@ -217,8 +212,7 @@ export function patternToRegExp(pattern) {
 
 /**
  * The one model a partial pattern names, chosen the way pi chooses: an alias id beats a dated one, and
- * the later id beats the earlier, so `sonnet` means `claude-sonnet-4-5` rather than the snapshot with a
- * date on it. A catalogue order decides nothing.
+ * the later id beats the earlier. The order of the catalogue decides nothing.
  */
 export function bestPartial(matches) {
 	const aliases = matches.filter((one) => one.model.endsWith("-latest") || !/-\d{8}$/.test(one.model));
@@ -251,8 +245,7 @@ export function resolveScope(patterns, models) {
 		const base = cut > 0 && THINKING_LEVELS.includes(pattern.slice(cut + 1)) ? pattern.slice(0, cut) : pattern;
 		const needle = base.toLowerCase();
 		// `provider/id` is the whole pattern when that provider has the model: pi prefers the named provider
-		// over the same id on another one, and so does this, or an OpenRouter row spelled `google/x` would
-		// ride along with the Google one.
+		// over the same id on another one, even when that other provider embeds the prefix in its id.
 		const exact = models.filter((one) => `${one.provider}/${one.model}`.toLowerCase() === needle);
 		if (exact.length) {
 			for (const one of exact) add(one);

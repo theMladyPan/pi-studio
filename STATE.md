@@ -85,8 +85,8 @@ commit's own account rather than on a check run now, the section below says so.
   when it settles.
 - **A thread is named by its first request, never by a counter.** `POST /thread` with no title leaves
   the card nameless, and its head shows nothing until there is something to show. The first message
-  names it twice over: `titleFromRequest` takes its opening words at once, and `nameThread` asks the helper model (the `helper model` row on the settings page; `PI_STUDIO_NAME_MODEL`, default `openrouter/deepseek/deepseek-v4.1-flash-1017`, asked with thinking
-  off, naming off when empty) beside the turn for one to five better words, asked twice so a model that
+  takes a title from `titleFromRequest` at once. If a helper model is assigned in Settings, `nameThread`
+  also asks it for one to five better words with thinking off, beside the turn. It asks up to twice so a model that
   answers a short request instead of naming it gets a second sample, keeping the answer only
   when `plausibleTitle` accepts its shape
   and it is not a dull name like "work" or `thread 1a2b3c4d`. `namedBy` records whether the human,
@@ -509,10 +509,14 @@ commit's own account rather than on a check run now, the section below says so.
   thread retires the closed children it spawned. `/close` sweeps trees too, so the difference is not that
   a thread route deletes one: collect is the one thread route that retires a tree its caller does not
   stand in, which is why it refuses its own card the way `/close` does.
-- **Usage is asked for, then shown twice.** A pi child keeps its own numbers, so at every settle the
+- **Usage is asked for, then shown twice, and folded in between.** A pi child keeps its own numbers, so at every settle the
   daemon sends `{"type":"get_session_stats"}` and holds the child's stdin open until the answer
-  arrives — `stdin.end()` before it threw the last run's cost away. `thread.stats` keeps input,
-  output, cache reads, total, cost, message and tool counts, and the context the last request carried.
+  arrives — `stdin.end()` before it threw the last run's cost away. Between settles, each finished
+  turn folds its provider-reported usage into the same totals on `turn_end`, so the composer's meter
+  steps between tool calls instead of waiting for the settle; the settle read replaces the whole
+  figure and reconciles, correcting for tool and compaction usage the per-turn fold cannot see.
+  `thread.stats` keeps input, output, cache reads, total, cost, message and tool counts, and the
+  context the last request carried, estimated between settles.
   A thread's activity section head shows its context and its cost; the footer along the
   bottom edge follows the selection the way the wheel and the dimming do: with a card selected it is
   that thread in full — provider and model in the clear, tokens, cache, cost, context against the
@@ -767,7 +771,7 @@ next thread started with it. **The fork part of that is no longer what the daemo
 drawn thread now, and a card nobody answers for is the only thing that gets a hidden child.
 
 Seen in a browser (the only part of this app that has been): the note card with its comment chain, the
-field of the thread card beside it, the model and thinking chips reading `claude-sonnet-5-5` and `think medium`, the
+field of the thread card beside it, the model chip showing the assigned model and the thinking chip reading `think medium`, the
 model picker listing 590 models grouped by provider with a search field, and each choice repainting the
 chip and landing on the thread behind the card. A fork put its question and answer on the note and
 opened no card. **That was the old routing**: since a comment about a card is answered on the thread

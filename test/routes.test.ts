@@ -8,6 +8,8 @@ import { delimiter, dirname, join } from "node:path";
 import { describe, test } from "node:test";
 import { fileURLToPath } from "node:url";
 
+import { bootDaemon } from "../test-support/daemon.ts";
+import { writeManagedPi } from "../test-support/pi-stub.ts";
 import { MAX_WORKSPACE_PROMPT_CHARS } from "../server/limits.ts";
 import { removeTree } from "../test-support/temp.ts";
 import { MAX_TEMPLATE_CHARS } from "../server/routes/board/chips.ts";
@@ -26,27 +28,7 @@ const ZSH = existsSync("/usr/bin/zsh") ? "/usr/bin/zsh" : "";
  * put a stub `pi` in the daemon's way.
  */
 async function boot(folder: string, env: Record<string, string> = {}) {
-	const child = spawn(process.execPath, [join(repo, "server.ts"), "--no-open"], {
-		cwd: repo,
-		env: { ...process.env, PI_STUDIO_STATE: folder, PI_STUDIO_PORT: "", ...env },
-		stdio: ["ignore", "pipe", "pipe"],
-	});
-	const noise: string[] = [];
-	child.stderr.on("data", (chunk) => noise.push(String(chunk)));
-	const url = await new Promise<string>((resolve, reject) => {
-		let seen = "";
-		const timer = setTimeout(() => reject(new Error(`no listening line in 20s: ${noise.join("")}`)), 20_000);
-		child.stdout.on("data", (chunk) => {
-			seen += String(chunk);
-			const match = seen.match(/listening on (http:\/\/127\.0\.0\.1:\d+\/\?token=[0-9a-f]+)/);
-			if (!match) return;
-			clearTimeout(timer);
-			resolve(match[1]);
-		});
-		child.on("exit", (code) => reject(new Error(`the daemon exited with ${code}: ${noise.join("").slice(-400)}`)));
-	});
-	const parsed = new URL(url);
-	return { child, noise, base: parsed.origin, token: parsed.searchParams.get("token") ?? "" };
+	return bootDaemon({ repo, state: folder, env });
 }
 
 type Daemon = { child: { kill: () => void }; noise: string[]; base: string; token: string };
@@ -489,7 +471,7 @@ describe("routes", { concurrency: 8 }, () => {
 		writeFileSync(join(repoFolder, "readme.md"), "hello\n");
 		git("add", ".");
 		git("commit", "-m", "first");
-		const daemon = await boot(stateHome, { PI_MANAGED_INSTALL_ROOT: stub.root, PI_STUDIO_NAME_MODEL: "" });
+		const daemon = await bootWithModel(stateHome, stub.root);
 		try {
 			const board = JSON.parse((await post(daemon, "/workspace", { folder: repoFolder })).body).board;
 			const threadId = JSON.parse((await postTo(daemon, board.id, "/thread", {})).body).threadId;
@@ -582,57 +564,51 @@ describe("routes", { concurrency: 8 }, () => {
 		}
 	});
 
-	test("a code card's file is opened in the editor the crossroads holds, and refused when it cannot be", async () => {
-		const folder = mkdtempSync(join(tmpdir(), "pi-studio-routes-open-"));
+	test("a reveal names a workspace file and leaves a link card, and an html card takes the page inline or from a file", async () => {
+		const folder = mkdtempSync(join(tmpdir(), "pi-studio-routes-reveal-"));
 		writeFileSync(join(folder, "note.ts"), "export const note = 1;\n");
+		writeFileSync(join(folder, "page.html"), "<p>from a file</p>\n");
 		const daemon = await boot(folder);
 		try {
 			const opened = await post(daemon, "/workspace", { folder });
 			assert.equal(opened.status, 200);
 			const board = JSON.parse(opened.body).board;
-			const source = await postTo(daemon, board.id, "/card/source", { path: "note.ts" });
-			assert.equal(source.status, 200, source.body.slice(0, 200));
-			const cardId = JSON.parse(source.body).cardId;
 
-			// Nobody has chosen an editor yet, and the refusal says where to choose one.
-			const unset = await postTo(daemon, board.id, "/card/open", { cardId });
-			assert.equal(unset.status, 409);
-			assert.equal(unset.body, "no text editor is set yet: choose one on the settings page");
+			const revealed = await postTo(daemon, board.id, "/card/reveal", { path: "note.ts" });
+			assert.equal(revealed.status, 200, revealed.body.slice(0, 200));
+			const revealedBody = JSON.parse(revealed.body);
+			assert.equal(revealedBody.revealed, true);
+			assert.equal(revealedBody.path, "note.ts");
+			assert.equal(revealedBody.card.markdown, "[note.ts](file:note.ts)");
+			assert.equal(revealedBody.card.type, "note");
 
-			// A program name node cannot find on the search path starts nothing, and says so.
-			assert.equal((await post(daemon, "/defaults", { editor: "pi-studio-no-such-editor" })).status, 200);
-			const missing = await postTo(daemon, board.id, "/card/open", { cardId });
-			assert.equal(missing.status, 409);
-			assert.match(missing.body, /could not start pi-studio-no-such-editor/);
+			// A second reveal of the same file revises the same link card instead of stacking another.
+			const again = JSON.parse((await postTo(daemon, board.id, "/card/reveal", { path: "note.ts" })).body);
+			assert.equal(again.cardId, revealedBody.cardId);
+			assert.equal(again.updated, true);
 
-			// A value that names the binary itself is checked before anything is started: a path nobody can run is
-			// a setting that cannot work, and it says which path it read.
-			const unrunnable = join(folder, "not-a-program");
-			assert.equal((await post(daemon, "/defaults", { editor: unrunnable })).status, 200);
-			const cannot = await postTo(daemon, board.id, "/card/open", { cardId });
-			assert.equal(cannot.status, 409);
-			assert.equal(cannot.body, `${unrunnable} is not a program this machine can run`);
+			assert.equal((await postTo(daemon, board.id, "/card/reveal", { path: "../outside.ts" })).status, 409);
+			assert.equal((await postTo(daemon, board.id, "/card/reveal", { path: "gone.ts" })).status, 409);
+			assert.equal((await postTo(daemon, board.id, "/card/reveal", {})).status, 400);
 
-			// A card whose file is gone is refused before anything is launched: `true` is a program that runs and
-			// opens nothing, so the branch under test is the file rather than the editor.
-			assert.equal((await post(daemon, "/defaults", { editor: "true" })).status, 200);
-			rmSync(join(folder, "note.ts"));
-			const gone = await postTo(daemon, board.id, "/card/open", { cardId });
-			assert.equal(gone.status, 409);
-			assert.match(gone.body, /not a file on disk any more/);
+			const inline = await postTo(daemon, board.id, "/card/html", { html: "<button>hi</button>", key: "inline" });
+			assert.equal(inline.status, 200, inline.body.slice(0, 200));
+			assert.equal(JSON.parse(inline.body).card.html, "<button>hi</button>");
+			assert.equal(JSON.parse(inline.body).card.type, "html");
 
-			// A note is not a file, so there is nothing to open.
-			const note = JSON.parse((await postTo(daemon, board.id, "/card/note", { markdown: "a note" })).body).cardId;
-			assert.equal((await postTo(daemon, board.id, "/card/open", { cardId: note })).status, 409);
-			assert.equal((await postTo(daemon, board.id, "/card/open", { cardId: "nope" })).status, 409);
+			const fromFile = await postTo(daemon, board.id, "/card/html", { path: "page.html" });
+			assert.equal(fromFile.status, 200, fromFile.body.slice(0, 200));
+			assert.equal(JSON.parse(fromFile.body).card.html, "<p>from a file</p>\n");
 
-			// An editor that is there and runs answers with the file it was handed. `true` exits at once, so what
-			// this checks is the launch, not the program.
-			writeFileSync(join(folder, "note.ts"), "export const note = 2;\n");
-			const again = JSON.parse((await postTo(daemon, board.id, "/card/source", { path: "note.ts" })).body).cardId;
-			const launched = await postTo(daemon, board.id, "/card/open", { cardId: again });
-			assert.equal(launched.status, 200, launched.body.slice(0, 200));
-			assert.deepEqual(JSON.parse(launched.body), { opened: true, file: join(realpathSync(folder), "note.ts") });
+			assert.equal((await postTo(daemon, board.id, "/card/html", {})).status, 400);
+			assert.equal((await postTo(daemon, board.id, "/card/html", { html: "   " })).status, 400);
+			assert.equal((await postTo(daemon, board.id, "/card/html", { path: "../outside.html" })).status, 409);
+
+			// The frame bridge answers ping and refuses anything it was not offered.
+			const ping = await postTo(daemon, board.id, "/card/html/bridge", { method: "ping", params: {} });
+			assert.equal(ping.status, 200, ping.body.slice(0, 200));
+			assert.deepEqual(JSON.parse(ping.body), { ok: true });
+			assert.equal((await postTo(daemon, board.id, "/card/html/bridge", { method: "shell", params: {} })).status, 400);
 		} finally {
 			daemon.child.kill();
 			await removeTree(folder);
@@ -1233,7 +1209,7 @@ describe("routes", { concurrency: 8 }, () => {
 		const stateHome = mkdtempSync(join(tmpdir(), "pi-studio-ask-pause-token-"));
 		const folder = mkdtempSync(join(tmpdir(), "pi-studio-ask-pause-token-work-"));
 		const stub = stubPi(mkdtempSync(join(tmpdir(), "pi-studio-stub-pi-")));
-		const daemon = await boot(stateHome, { PI_MANAGED_INSTALL_ROOT: stub.root, PI_STUDIO_NAME_MODEL: "" });
+		const daemon = await bootWithModel(stateHome, stub.root);
 		try {
 			const board = JSON.parse((await post(daemon, "/workspace", { folder })).body).board;
 			const threadId = JSON.parse((await postTo(daemon, board.id, "/thread", {})).body).threadId;
@@ -1562,6 +1538,7 @@ describe("routes", { concurrency: 8 }, () => {
 	 * runs every file it finds under `test/`, and a stub waiting on stdin would sit in the suite as a test
 	 * that never ends.
 	 */
+	const STUB_MODEL = { provider: "provider-b", model: "model-b" };
 	const STUB_PI = String.raw`
 	const { appendFileSync, existsSync, unlinkSync, writeFileSync } = require("node:fs");
 	const { join } = require("node:path");
@@ -1570,8 +1547,8 @@ describe("routes", { concurrency: 8 }, () => {
 	// providers is enough for a check that a card's own model choice is looked at before it is stored.
 	if (process.argv.includes("--list-models")) {
 		const rows = [
-			["github-copilot", "gemini-4-argon", "1.0M", "65.5K", "yes", "yes"],
-			["klotilda", "deepseek-ai/DeepSeek-V4.1-Flash-1017", "1.0M", "65.5K", "yes", "yes"],
+			[${JSON.stringify(STUB_MODEL.provider)}, ${JSON.stringify(STUB_MODEL.model)}, "1.0M", "65.5K", "yes", "yes"],
+			["provider-c", "family/model-c", "1.0M", "65.5K", "yes", "yes"],
 		];
 		const line = (cells) => cells.map((cell, at) => (at < 2 ? cell.padEnd(at ? 37 : 14) : cell)).join("  ");
 		process.stdout.write(line(["provider", "model", "context", "max-out", "thinking", "images"]) + "\n");
@@ -1624,6 +1601,8 @@ describe("routes", { concurrency: 8 }, () => {
 		token: process.env.PI_STUDIO_TOKEN,
 		workspace: process.env.PI_STUDIO_WORKSPACE,
 		thread: process.env.PI_STUDIO_THREAD,
+		provider: process.argv[process.argv.indexOf("--provider") + 1],
+		model: process.argv[process.argv.indexOf("--model") + 1],
 	}));
 
 	const say = (frame) => process.stdout.write(JSON.stringify(frame) + "\n");
@@ -1721,20 +1700,21 @@ describe("routes", { concurrency: 8 }, () => {
 
 	/** Write that stub into a temp folder shaped like the managed install the daemon drives. */
 	function stubPi(root: string) {
-		const version = "0.0.0-test";
-		const packageDir = join(root, "releases", version, "node_modules", "@earendil-works", "pi-coding-agent");
-		const bundle = join(packageDir, "dist", "bundle");
-		const cli = join(bundle, "cli.js");
-		mkdirSync(bundle, { recursive: true });
-		writeFileSync(join(root, "current-version"), `${version}\n`);
-		// The install carries its own manifest, so the stub is read as CommonJS whatever folder the temp
-		// root happened to be made in.
-		writeFileSync(join(packageDir, "package.json"), `${JSON.stringify({ name: "@earendil-works/pi-coding-agent", type: "commonjs" })}\n`);
-		writeFileSync(cli, STUB_PI);
-		// A stub that was not written would leave the daemon falling back to a real `pi` on PATH, which is
-		// the one thing a test may not start.
-		assert.ok(existsSync(cli), `the stub pi was not written to ${cli}`);
-		return { root, envFile: join(bundle, "child-env.json") };
+		const pi = writeManagedPi(root, STUB_PI);
+		return { root, envFile: join(pi.bundle, "child-env.json") };
+	}
+
+	/** Tests that prompt the stub start with an explicit, saved model assignment. */
+	async function bootWithModel(state: string, root: string, env: Record<string, string> = {}) {
+		const daemon = await boot(state, { ...env, PI_MANAGED_INSTALL_ROOT: root });
+		try {
+			const saved = await post(daemon, "/defaults", STUB_MODEL);
+			assert.equal(saved.status, 200, saved.body);
+			return daemon;
+		} catch (error) {
+			daemon.child.kill();
+			throw error;
+		}
 	}
 
 	/**
@@ -1746,7 +1726,7 @@ describe("routes", { concurrency: 8 }, () => {
 		for (let tries = 0; tries < 100; tries++) {
 			try {
 				const env = JSON.parse(readFileSync(file, "utf8"));
-				if (env?.token) return env as { token: string; workspace: string; thread: string };
+				if (env?.token) return env as { token: string; workspace: string; thread: string; provider: string; model: string };
 			} catch {
 				// The child has not written it yet.
 			}
@@ -1755,47 +1735,83 @@ describe("routes", { concurrency: 8 }, () => {
 		throw new Error(`no child token was written to ${file}: ${daemon.noise.join("").slice(-400)}`);
 	}
 
+	test("an unassigned thread can run after a model is selected", async () => {
+		const state = mkdtempSync(join(tmpdir(), "pi-studio-unassigned-"));
+		const folder = mkdtempSync(join(tmpdir(), "pi-studio-unassigned-work-"));
+		const stub = stubPi(mkdtempSync(join(tmpdir(), "pi-studio-stub-pi-")));
+		const daemon = await boot(state, { PI_MANAGED_INSTALL_ROOT: stub.root });
+		try {
+			const defaults = JSON.parse((await get(daemon, `/defaults?token=${daemon.token}`)).body).defaults;
+			assert.equal(defaults.model, undefined);
+			assert.equal(defaults.helperModel, undefined);
+			const board = JSON.parse((await post(daemon, "/workspace", { folder })).body).board;
+			const { meta } = JSON.parse((await get(daemon, `/state?token=${daemon.token}&workspace=${board.id}`)).body);
+			assert.equal(meta.config.model, undefined);
+			const made = JSON.parse((await postTo(daemon, board.id, "/thread", {})).body);
+			assert.equal(made.card.model, undefined);
+			const message = { cardId: made.threadId, text: "say one thing" };
+			for (const [path, body] of [["/message", message], ["/thread/spawn", { task: message.text }]] as const) {
+				const refused = await postTo(daemon, board.id, path, body);
+				assert.equal(refused.status, 409);
+				assert.match(refused.body, /no model assigned/);
+			}
+			assert.equal(existsSync(stub.envFile), false);
+			assert.equal((await postTo(daemon, board.id, "/model", { cardId: made.threadId, ...STUB_MODEL })).status, 200);
+			assert.equal((await postTo(daemon, board.id, "/message", message)).status, 200);
+			const child = await childEnvOf(daemon, stub.envFile);
+			assert.equal(child.thread, made.threadId);
+			assert.equal(child.provider, STUB_MODEL.provider);
+			assert.equal(child.model, STUB_MODEL.model);
+		} finally {
+			daemon.child.kill();
+			for (const gone of [state, folder, stub.root]) await removeTree(gone);
+		}
+	});
+
 	/**
 	 * A card's model is a pair this machine can run, or it is a card that dies at startup. The spawn tool
 	 * takes a provider and a model from an agent, and a quote that rode along with a provider name reached
-	 * pi as `--provider "github-copilot"`, which pi refuses with `Unknown provider` before the child says
+	 * pi as `--provider "provider-b"`, which pi refuses with `Unknown provider` before the child says
 	 * anything at all. So the pair is checked against the catalogue when the card is made.
 	 */
 	test("a card is not born on a model this machine does not have", async () => {
 		const stateHome = mkdtempSync(join(tmpdir(), "pi-studio-model-choice-"));
 		const folder = mkdtempSync(join(tmpdir(), "pi-studio-model-choice-work-"));
 		const stub = stubPi(mkdtempSync(join(tmpdir(), "pi-studio-stub-pi-")));
-		const daemon = await boot(stateHome, { PI_MANAGED_INSTALL_ROOT: stub.root, PI_STUDIO_NAME_MODEL: "" });
+		const daemon = await bootWithModel(stateHome, stub.root);
 		try {
 			const board = JSON.parse((await post(daemon, "/workspace", { folder })).body).board;
 			// The catalogue is pi's table, read once and handed to the picker with the scope it resolves.
 			const catalog = JSON.parse((await get(daemon, `/models?token=${daemon.token}`)).body);
 			assert.deepEqual(
 				catalog.models.map((one: { provider: string; model: string }) => `${one.provider}/${one.model}`),
-				["github-copilot/gemini-4-argon", "klotilda/deepseek-ai/DeepSeek-V4.1-Flash-1017"],
+				["provider-b/model-b", "provider-c/family/model-c"],
 			);
 			assert.equal(catalog.trouble, "", "a table the stub printed was read as trouble");
 
 			// The pair a boss really sent: quotes around both halves, straight out of a tool argument.
-			const quoted = await postTo(daemon, board.id, "/thread", { provider: '"github-copilot"', model: '"gemini-4-argon"' });
+			const quoted = await postTo(daemon, board.id, "/thread", { provider: '"provider-b"', model: '"model-b"' });
 			assert.equal(quoted.status, 409);
 			assert.match(quoted.body, /is not a model this machine has/);
 
 			// Half a pair is a caller that meant one thing and wrote another, and is refused the same way.
-			const half = await postTo(daemon, board.id, "/thread", { provider: "github-copilot" });
+			const half = await postTo(daemon, board.id, "/thread", { provider: "provider-b" });
 			assert.equal(half.status, 409);
 			assert.match(half.body, /provider and model belong together/);
 
 			// A pair the catalogue names is the card it asked for, provider and all.
-			const good = await postTo(daemon, board.id, "/thread", { provider: "github-copilot", model: "gemini-4-argon" });
+			const good = await postTo(daemon, board.id, "/thread", { provider: "provider-b", model: "model-b" });
 			assert.equal(good.status, 200);
 			const made = JSON.parse(good.body).card;
-			assert.equal(made.provider, "github-copilot");
-			assert.equal(made.model, "gemini-4-argon");
+			assert.equal(made.provider, "provider-b");
+			assert.equal(made.model, "model-b");
 
 			// A card with no choice of its own still starts on the board's default, and nothing is read for it.
 			const plain = await postTo(daemon, board.id, "/thread", {});
 			assert.equal(plain.status, 200);
+			const { card } = JSON.parse(plain.body);
+			assert.equal(card.provider, STUB_MODEL.provider);
+			assert.equal(card.model, STUB_MODEL.model);
 		} finally {
 			daemon.child.kill();
 			for (const gone of [stateHome, folder, stub.root]) await removeTree(gone);
@@ -1805,27 +1821,27 @@ describe("routes", { concurrency: 8 }, () => {
 	test("the helper model for naming and drafting is saved on the crossroads and read back", async () => {
 		const stateHome = mkdtempSync(join(tmpdir(), "pi-studio-helper-model-"));
 		const stub = stubPi(mkdtempSync(join(tmpdir(), "pi-studio-stub-pi-")));
-		const daemon = await boot(stateHome, { PI_MANAGED_INSTALL_ROOT: stub.root, PI_STUDIO_NAME_MODEL: "" });
+		const daemon = await bootWithModel(stateHome, stub.root);
 		try {
 			// A pair the catalogue names is saved, and the settings document reads it back.
-			const saved = await post(daemon, "/defaults", { helperProvider: "github-copilot", helperModel: "gemini-4-argon" });
+			const saved = await post(daemon, "/defaults", { helperProvider: "provider-b", helperModel: "model-b" });
 			assert.equal(saved.status, 200, saved.body.slice(0, 200));
 			const answered = JSON.parse(saved.body).defaults;
-			assert.equal(answered.helperProvider, "github-copilot");
-			assert.equal(answered.helperModel, "gemini-4-argon");
+			assert.equal(answered.helperProvider, "provider-b");
+			assert.equal(answered.helperModel, "model-b");
 			const after = JSON.parse((await get(daemon, `/defaults?token=${daemon.token}`)).body).defaults;
-			assert.equal(after.helperProvider, "github-copilot");
-			assert.equal(after.helperModel, "gemini-4-argon");
+			assert.equal(after.helperProvider, "provider-b");
+			assert.equal(after.helperModel, "model-b");
 			const written = JSON.parse(readFileSync(join(stateHome, "workspaces.json"), "utf8"));
-			assert.equal(written.defaults.helperProvider, "github-copilot");
-			assert.equal(written.defaults.helperModel, "gemini-4-argon");
+			assert.equal(written.defaults.helperProvider, "provider-b");
+			assert.equal(written.defaults.helperModel, "model-b");
 			const doc = JSON.parse((await get(daemon, `/settings/defaults?token=${daemon.token}`)).body);
 			const leaves: any[] = [];
 			const walk = (groups: any[]) => { for (const g of groups) { leaves.push(...(g.fields ?? [])); walk(g.groups ?? []); } };
 			walk(doc.groups);
 			const helper = leaves.find((f: any) => f.id === "helperModel");
 			assert.ok(helper, "no helperModel leaf in the settings document");
-			assert.equal(helper.value, "github-copilot/gemini-4-argon");
+			assert.equal(helper.value, "provider-b/model-b");
 			assert.equal(helper.source, "/models");
 			// A pair this machine cannot run is refused, and the saved choice stands.
 			const refused = await post(daemon, "/defaults", { helperProvider: "no-such", helperModel: "no-such-model" });
@@ -1842,7 +1858,7 @@ describe("routes", { concurrency: 8 }, () => {
 		const folder = mkdtempSync(join(tmpdir(), "pi-studio-thread-work-"));
 		const stub = stubPi(mkdtempSync(join(tmpdir(), "pi-studio-stub-pi-")));
 		// Naming a thread is a second `pi` the daemon would start for it, and the stub is not one.
-		const daemon = await boot(stateHome, { PI_MANAGED_INSTALL_ROOT: stub.root, PI_STUDIO_NAME_MODEL: "" });
+		const daemon = await bootWithModel(stateHome, stub.root);
 		try {
 			const board = JSON.parse((await post(daemon, "/workspace", { folder })).body).board;
 			const threadId = JSON.parse((await postTo(daemon, board.id, "/thread", {})).body).threadId;
@@ -1861,6 +1877,10 @@ describe("routes", { concurrency: 8 }, () => {
 			const layout = await postAs(daemon, child.token, board.id, "/layout", { id: board.id, view: { x: 1, y: 1, k: 1 } });
 			assert.equal(layout.status, 403);
 			assert.equal(layout.body, "a thread may not use that");
+			const audio = await postAs(daemon, child.token, board.id, "/settings/audio", { transcriptionModel: "openai/example-transcriber" });
+			assert.equal(audio.status, 403);
+			assert.equal(audio.body, "a thread may not use that");
+			assert.equal(await rawUpgrade(daemon, `/dictation?workspace=${board.id}&token=${child.token}`, { Origin: daemon.base }), 403);
 
 			// The route board_ask uses, asked by the thread itself. The daemon holds this request open until
 			// the human answers it, so it is not awaited yet.
@@ -1890,7 +1910,7 @@ describe("routes", { concurrency: 8 }, () => {
 		const stateHome = mkdtempSync(join(tmpdir(), "pi-studio-thread-close-"));
 		const folder = mkdtempSync(join(tmpdir(), "pi-studio-thread-close-work-"));
 		const stub = stubPi(mkdtempSync(join(tmpdir(), "pi-studio-stub-pi-")));
-		const daemon = await boot(stateHome, { PI_MANAGED_INSTALL_ROOT: stub.root, PI_STUDIO_NAME_MODEL: "" });
+		const daemon = await bootWithModel(stateHome, stub.root);
 		try {
 			const board = JSON.parse((await post(daemon, "/workspace", { folder })).body).board;
 			const threadId = JSON.parse((await postTo(daemon, board.id, "/thread", {})).body).threadId;
@@ -1946,9 +1966,8 @@ describe("routes", { concurrency: 8 }, () => {
 
 			// Two threads hold a card keyed `plan`, and the key resolves to the caller's own: a board-wide match
 			// would hand back whichever card was inserted first, which is how one thread closed another's.
-			writeFileSync(join(folder, "plan.ts"), "export const plan = 1;\n");
 			const theirPlan = JSON.parse((await postTo(daemon, board.id, "/card/note", { key: "plan", markdown: "their plan", threadRoot: otherThread })).body).cardId;
-			const myPlan = JSON.parse((await postTo(daemon, board.id, "/card/source", { path: "plan.ts", key: "plan", threadRoot: threadId })).body).cardId;
+			const myPlan = JSON.parse((await postTo(daemon, board.id, "/card/html", { html: "<p>my plan</p>", key: "plan", threadRoot: threadId })).body).cardId;
 			const plan = await postAs(daemon, child.token, board.id, "/close", { cardId: "plan" });
 			assert.equal(plan.status, 200);
 			assert.equal(JSON.parse(plan.body).closed, myPlan, "the key resolved to another thread's card");
@@ -2011,7 +2030,7 @@ describe("routes", { concurrency: 8 }, () => {
 		const stub = stubPi(mkdtempSync(join(tmpdir(), "pi-studio-stub-pi-")));
 		// The stub's own switches, in the folder it was written to: `hold` keeps a run open, `slow` delays one.
 		const flags = dirname(stub.envFile);
-		const daemon = await boot(stateHome, { PI_MANAGED_INSTALL_ROOT: stub.root, PI_STUDIO_NAME_MODEL: "" });
+		const daemon = await bootWithModel(stateHome, stub.root);
 		try {
 			const board = JSON.parse((await post(daemon, "/workspace", { folder })).body).board;
 			const threadId = JSON.parse((await postTo(daemon, board.id, "/thread", {})).body).threadId;
@@ -2078,7 +2097,7 @@ describe("routes", { concurrency: 8 }, () => {
 		const folder = mkdtempSync(join(tmpdir(), "pi-studio-steer-spent-work-"));
 		const stub = stubPi(mkdtempSync(join(tmpdir(), "pi-studio-stub-pi-")));
 		const flags = dirname(stub.envFile);
-		const daemon = await boot(stateHome, { PI_MANAGED_INSTALL_ROOT: stub.root, PI_STUDIO_NAME_MODEL: "" });
+		const daemon = await bootWithModel(stateHome, stub.root);
 		let tab: { stop: () => void } | null = null;
 		try {
 			const board = JSON.parse((await post(daemon, "/workspace", { folder })).body).board;
@@ -2118,7 +2137,7 @@ describe("routes", { concurrency: 8 }, () => {
 		const folder = mkdtempSync(join(tmpdir(), "pi-studio-steer-idle-work-"));
 		const stub = stubPi(mkdtempSync(join(tmpdir(), "pi-studio-stub-pi-")));
 		const flags = dirname(stub.envFile);
-		const daemon = await boot(stateHome, { PI_MANAGED_INSTALL_ROOT: stub.root, PI_STUDIO_NAME_MODEL: "" });
+		const daemon = await bootWithModel(stateHome, stub.root);
 		let tab: { stop: () => void } | null = null;
 		try {
 			const board = JSON.parse((await post(daemon, "/workspace", { folder })).body).board;
@@ -2147,7 +2166,7 @@ describe("routes", { concurrency: 8 }, () => {
 		const folder = mkdtempSync(join(tmpdir(), "pi-studio-spawn-report-work-"));
 		const stub = stubPi(mkdtempSync(join(tmpdir(), "pi-studio-stub-pi-")));
 		const flags = dirname(stub.envFile);
-		const daemon = await boot(stateHome, { PI_MANAGED_INSTALL_ROOT: stub.root, PI_STUDIO_NAME_MODEL: "" });
+		const daemon = await bootWithModel(stateHome, stub.root);
 		try {
 			const board = JSON.parse((await post(daemon, "/workspace", { folder })).body).board;
 			const parentId = JSON.parse((await postTo(daemon, board.id, "/thread", { title: "the master" })).body).threadId;
@@ -2201,7 +2220,7 @@ describe("routes", { concurrency: 8 }, () => {
 		const folder = mkdtempSync(join(tmpdir(), "pi-studio-wait-work-"));
 		const stub = stubPi(mkdtempSync(join(tmpdir(), "pi-studio-stub-pi-")));
 		const flags = dirname(stub.envFile);
-		const daemon = await boot(stateHome, { PI_MANAGED_INSTALL_ROOT: stub.root, PI_STUDIO_NAME_MODEL: "" });
+		const daemon = await bootWithModel(stateHome, stub.root);
 		try {
 			const board = JSON.parse((await post(daemon, "/workspace", { folder })).body).board;
 			const waiter = JSON.parse((await postTo(daemon, board.id, "/thread", { title: "the waiter" })).body).threadId;
@@ -2275,7 +2294,7 @@ describe("routes", { concurrency: 8 }, () => {
 		const folder = mkdtempSync(join(tmpdir(), "pi-studio-thread-status-work-"));
 		const stub = stubPi(mkdtempSync(join(tmpdir(), "pi-studio-stub-pi-")));
 		const flags = dirname(stub.envFile);
-		const daemon = await boot(stateHome, { PI_MANAGED_INSTALL_ROOT: stub.root, PI_STUDIO_NAME_MODEL: "" });
+		const daemon = await bootWithModel(stateHome, stub.root);
 		try {
 			const board = JSON.parse((await post(daemon, "/workspace", { folder })).body).board;
 			const reporter = JSON.parse((await postTo(daemon, board.id, "/thread", { title: "the reporter" })).body).threadId;
@@ -2371,7 +2390,7 @@ describe("routes", { concurrency: 8 }, () => {
 		const stateHome = mkdtempSync(join(tmpdir(), "pi-studio-compact-"));
 		const folder = mkdtempSync(join(tmpdir(), "pi-studio-compact-work-"));
 		const stub = stubPi(mkdtempSync(join(tmpdir(), "pi-studio-stub-pi-")));
-		const daemon = await boot(stateHome, { PI_MANAGED_INSTALL_ROOT: stub.root, PI_STUDIO_NAME_MODEL: "" });
+		const daemon = await bootWithModel(stateHome, stub.root);
 		try {
 			const board = JSON.parse((await post(daemon, "/workspace", { folder })).body).board;
 			const threadId = JSON.parse((await postTo(daemon, board.id, "/thread", {})).body).threadId;
@@ -2430,7 +2449,7 @@ describe("routes", { concurrency: 8 }, () => {
 		const stateHome = mkdtempSync(join(tmpdir(), "pi-studio-compact-queue-"));
 		const folder = mkdtempSync(join(tmpdir(), "pi-studio-compact-queue-work-"));
 		const stub = stubPi(mkdtempSync(join(tmpdir(), "pi-studio-stub-pi-")));
-		const daemon = await boot(stateHome, { PI_MANAGED_INSTALL_ROOT: stub.root, PI_STUDIO_NAME_MODEL: "" });
+		const daemon = await bootWithModel(stateHome, stub.root);
 		try {
 			const board = JSON.parse((await post(daemon, "/workspace", { folder })).body).board;
 			const threadId = JSON.parse((await postTo(daemon, board.id, "/thread", {})).body).threadId;
@@ -2484,7 +2503,7 @@ describe("routes", { concurrency: 8 }, () => {
 		const stub = stubPi(mkdtempSync(join(tmpdir(), "pi-studio-stub-pi-")));
 		// The stub holds the run open, which is the one state a compaction may not cut into.
 		writeFileSync(join(dirname(stub.envFile), "hold"), "1");
-		const daemon = await boot(stateHome, { PI_MANAGED_INSTALL_ROOT: stub.root, PI_STUDIO_NAME_MODEL: "" });
+		const daemon = await bootWithModel(stateHome, stub.root);
 		try {
 			const board = JSON.parse((await post(daemon, "/workspace", { folder })).body).board;
 			const threadId = JSON.parse((await postTo(daemon, board.id, "/thread", {})).body).threadId;
@@ -2508,7 +2527,7 @@ describe("routes", { concurrency: 8 }, () => {
 		const stateHome = mkdtempSync(join(tmpdir(), "pi-studio-compact-fresh-"));
 		const folder = mkdtempSync(join(tmpdir(), "pi-studio-compact-fresh-work-"));
 		const stub = stubPi(mkdtempSync(join(tmpdir(), "pi-studio-stub-pi-")));
-		const daemon = await boot(stateHome, { PI_MANAGED_INSTALL_ROOT: stub.root, PI_STUDIO_NAME_MODEL: "" });
+		const daemon = await bootWithModel(stateHome, stub.root);
 		try {
 			const board = JSON.parse((await post(daemon, "/workspace", { folder })).body).board;
 			const threadId = JSON.parse((await postTo(daemon, board.id, "/thread", {})).body).threadId;
@@ -2526,7 +2545,7 @@ describe("routes", { concurrency: 8 }, () => {
 		const stateHome = mkdtempSync(join(tmpdir(), "pi-studio-compact-die-"));
 		const folder = mkdtempSync(join(tmpdir(), "pi-studio-compact-die-work-"));
 		const stub = stubPi(mkdtempSync(join(tmpdir(), "pi-studio-stub-pi-")));
-		const daemon = await boot(stateHome, { PI_MANAGED_INSTALL_ROOT: stub.root, PI_STUDIO_NAME_MODEL: "" });
+		const daemon = await bootWithModel(stateHome, stub.root);
 		try {
 			const board = JSON.parse((await post(daemon, "/workspace", { folder })).body).board;
 			const threadId = JSON.parse((await postTo(daemon, board.id, "/thread", {})).body).threadId;
@@ -2572,7 +2591,7 @@ describe("routes", { concurrency: 8 }, () => {
 		const stateHome = mkdtempSync(join(tmpdir(), "pi-studio-note-reply-"));
 		const folder = mkdtempSync(join(tmpdir(), "pi-studio-note-reply-work-"));
 		const stub = stubPi(mkdtempSync(join(tmpdir(), "pi-studio-stub-pi-")));
-		const daemon = await boot(stateHome, { PI_MANAGED_INSTALL_ROOT: stub.root, PI_STUDIO_NAME_MODEL: "" });
+		const daemon = await bootWithModel(stateHome, stub.root);
 		try {
 			const board = JSON.parse((await post(daemon, "/workspace", { folder })).body).board;
 			const threadId = JSON.parse((await postTo(daemon, board.id, "/thread", {})).body).threadId;
@@ -2611,7 +2630,7 @@ describe("routes", { concurrency: 8 }, () => {
 		const stateHome = mkdtempSync(join(tmpdir(), "pi-studio-fork-thread-"));
 		const folder = mkdtempSync(join(tmpdir(), "pi-studio-fork-thread-work-"));
 		const stub = stubPi(mkdtempSync(join(tmpdir(), "pi-studio-stub-pi-")));
-		const daemon = await boot(stateHome, { PI_MANAGED_INSTALL_ROOT: stub.root, PI_STUDIO_NAME_MODEL: "" });
+		const daemon = await bootWithModel(stateHome, stub.root);
 		try {
 			const board = JSON.parse((await post(daemon, "/workspace", { folder })).body).board;
 			const threadId = JSON.parse((await postTo(daemon, board.id, "/thread", {})).body).threadId;
@@ -2652,7 +2671,7 @@ describe("routes", { concurrency: 8 }, () => {
 		const stateHome = mkdtempSync(join(tmpdir(), "pi-studio-refs-"));
 		const folder = mkdtempSync(join(tmpdir(), "pi-studio-refs-work-"));
 		const stub = stubPi(mkdtempSync(join(tmpdir(), "pi-studio-stub-pi-")));
-		const daemon = await boot(stateHome, { PI_MANAGED_INSTALL_ROOT: stub.root, PI_STUDIO_NAME_MODEL: "" });
+		const daemon = await bootWithModel(stateHome, stub.root);
 		try {
 			const board = JSON.parse((await post(daemon, "/workspace", { folder })).body).board;
 			const threadId = JSON.parse((await postTo(daemon, board.id, "/thread", {})).body).threadId;
@@ -2693,7 +2712,7 @@ describe("routes", { concurrency: 8 }, () => {
 		const stub = stubPi(mkdtempSync(join(tmpdir(), "pi-studio-stub-pi-")));
 		// One refusal, then the answer a healthy provider gives: the retry is the second prompt frame.
 		writeFileSync(join(dirname(stub.envFile), "flaky"), "1");
-		const daemon = await boot(stateHome, { PI_MANAGED_INSTALL_ROOT: stub.root, PI_STUDIO_NAME_MODEL: "" });
+		const daemon = await bootWithModel(stateHome, stub.root);
 		try {
 			const board = JSON.parse((await post(daemon, "/workspace", { folder })).body).board;
 			const threadId = JSON.parse((await postTo(daemon, board.id, "/thread", {})).body).threadId;
@@ -2717,7 +2736,7 @@ describe("routes", { concurrency: 8 }, () => {
 		const folder = mkdtempSync(join(tmpdir(), "pi-studio-refused-work-"));
 		const stub = stubPi(mkdtempSync(join(tmpdir(), "pi-studio-stub-pi-")));
 		writeFileSync(join(dirname(stub.envFile), "refuses"), "1");
-		const daemon = await boot(stateHome, { PI_MANAGED_INSTALL_ROOT: stub.root, PI_STUDIO_NAME_MODEL: "" });
+		const daemon = await bootWithModel(stateHome, stub.root);
 		try {
 			const board = JSON.parse((await post(daemon, "/workspace", { folder })).body).board;
 			const threadId = JSON.parse((await postTo(daemon, board.id, "/thread", {})).body).threadId;
@@ -2739,7 +2758,7 @@ describe("routes", { concurrency: 8 }, () => {
 		const folder = mkdtempSync(join(tmpdir(), "pi-studio-retry-stop-work-"));
 		const stub = stubPi(mkdtempSync(join(tmpdir(), "pi-studio-stub-pi-")));
 		writeFileSync(join(dirname(stub.envFile), "flaky"), "1");
-		const daemon = await boot(stateHome, { PI_MANAGED_INSTALL_ROOT: stub.root, PI_STUDIO_NAME_MODEL: "" });
+		const daemon = await bootWithModel(stateHome, stub.root);
 		try {
 			const board = JSON.parse((await post(daemon, "/workspace", { folder })).body).board;
 			const threadId = JSON.parse((await postTo(daemon, board.id, "/thread", {})).body).threadId;
@@ -2770,7 +2789,7 @@ describe("routes", { concurrency: 8 }, () => {
 		const stub = stubPi(mkdtempSync(join(tmpdir(), "pi-studio-stub-pi-")));
 		// The first answer is held back, which is the window the second message is queued in.
 		writeFileSync(join(dirname(stub.envFile), "slow"), "1");
-		const daemon = await boot(stateHome, { PI_MANAGED_INSTALL_ROOT: stub.root, PI_STUDIO_NAME_MODEL: "" });
+		const daemon = await bootWithModel(stateHome, stub.root);
 		try {
 			const board = JSON.parse((await post(daemon, "/workspace", { folder })).body).board;
 			const threadId = JSON.parse((await postTo(daemon, board.id, "/thread", {})).body).threadId;
@@ -2887,7 +2906,7 @@ describe("routes", { concurrency: 8 }, () => {
 		const folder = mkdtempSync(join(tmpdir(), "pi-studio-shell-work-"));
 		const stub = stubPi(mkdtempSync(join(tmpdir(), "pi-studio-stub-pi-")));
 		// `SHELL` is named outright so the line is the same shell on every machine that runs this suite.
-		const daemon = await boot(stateHome, { PI_MANAGED_INSTALL_ROOT: stub.root, PI_STUDIO_NAME_MODEL: "", SHELL: "/bin/sh" });
+		const daemon = await bootWithModel(stateHome, stub.root, { SHELL: "/bin/sh" });
 		try {
 			writeFileSync(join(folder, "a-listing.txt"), "one\ntwo\n");
 			const board = JSON.parse((await post(daemon, "/workspace", { folder })).body).board;
@@ -2996,7 +3015,7 @@ describe("routes", { concurrency: 8 }, () => {
 		const stateHome = mkdtempSync(join(tmpdir(), "pi-studio-shell-token-"));
 		const folder = mkdtempSync(join(tmpdir(), "pi-studio-shell-token-work-"));
 		const stub = stubPi(mkdtempSync(join(tmpdir(), "pi-studio-stub-pi-")));
-		const daemon = await boot(stateHome, { PI_MANAGED_INSTALL_ROOT: stub.root, PI_STUDIO_NAME_MODEL: "" });
+		const daemon = await bootWithModel(stateHome, stub.root);
 		try {
 			const board = JSON.parse((await post(daemon, "/workspace", { folder })).body).board;
 			const threadId = JSON.parse((await postTo(daemon, board.id, "/thread", {})).body).threadId;
@@ -3383,7 +3402,7 @@ describe("routes", { concurrency: 8 }, () => {
 		const state = mkdtempSync(join(tmpdir(), "pi-studio-cookie-"));
 		const folder = mkdtempSync(join(tmpdir(), "pi-studio-cookie-work-"));
 		const stub = stubPi(mkdtempSync(join(tmpdir(), "pi-studio-stub-pi-")));
-		const daemon = await boot(state, { PI_MANAGED_INSTALL_ROOT: stub.root, PI_STUDIO_NAME_MODEL: "" });
+		const daemon = await bootWithModel(state, stub.root);
 		try {
 			const board = JSON.parse((await post(daemon, "/workspace", { folder })).body).board;
 			const threadId = JSON.parse((await postTo(daemon, board.id, "/thread", {})).body).threadId;
@@ -3445,7 +3464,7 @@ describe("routes", { concurrency: 8 }, () => {
 		const stateHome = mkdtempSync(join(tmpdir(), "pi-studio-commands-"));
 		const folder = mkdtempSync(join(tmpdir(), "pi-studio-commands-work-"));
 		const stub = stubPi(mkdtempSync(join(tmpdir(), "pi-studio-stub-commands-")));
-		const daemon = await boot(stateHome, { PI_MANAGED_INSTALL_ROOT: stub.root, PI_STUDIO_NAME_MODEL: "" });
+		const daemon = await bootWithModel(stateHome, stub.root);
 		try {
 			const board = JSON.parse((await post(daemon, "/workspace", { folder })).body).board;
 			const threadId = JSON.parse((await postTo(daemon, board.id, "/thread", { title: "a thread" })).body).threadId;
@@ -3513,7 +3532,7 @@ describe("routes", { concurrency: 8 }, () => {
 		const stateHome = mkdtempSync(join(tmpdir(), "pi-studio-skill-cmd-"));
 		const folder = mkdtempSync(join(tmpdir(), "pi-studio-skill-cmd-work-"));
 		const stub = stubPi(mkdtempSync(join(tmpdir(), "pi-studio-stub-skill-cmd-")));
-		const daemon = await boot(stateHome, { PI_MANAGED_INSTALL_ROOT: stub.root, PI_STUDIO_NAME_MODEL: "" });
+		const daemon = await bootWithModel(stateHome, stub.root);
 		try {
 			const board = JSON.parse((await post(daemon, "/workspace", { folder })).body).board;
 			const threadId = JSON.parse((await postTo(daemon, board.id, "/thread", { title: "a thread" })).body).threadId;
@@ -3564,7 +3583,7 @@ describe("routes", { concurrency: 8 }, () => {
 		const stateHome = mkdtempSync(join(tmpdir(), "pi-studio-template-"));
 		const folder = mkdtempSync(join(tmpdir(), "pi-studio-template-work-"));
 		const stub = stubPi(mkdtempSync(join(tmpdir(), "pi-studio-stub-template-")));
-		const daemon = await boot(stateHome, { PI_MANAGED_INSTALL_ROOT: stub.root, PI_STUDIO_NAME_MODEL: "" });
+		const daemon = await bootWithModel(stateHome, stub.root);
 		try {
 			const board = JSON.parse((await post(daemon, "/workspace", { folder })).body).board;
 			const threadId = JSON.parse((await postTo(daemon, board.id, "/thread", { title: "a thread" })).body).threadId;
@@ -3621,7 +3640,7 @@ describe("routes", { concurrency: 8 }, () => {
 		const stateHome = mkdtempSync(join(tmpdir(), "pi-studio-chips-"));
 		const folder = mkdtempSync(join(tmpdir(), "pi-studio-chips-work-"));
 		const stub = stubPi(mkdtempSync(join(tmpdir(), "pi-studio-stub-chips-")));
-		const daemon = await boot(stateHome, { PI_MANAGED_INSTALL_ROOT: stub.root, PI_STUDIO_NAME_MODEL: "" });
+		const daemon = await bootWithModel(stateHome, stub.root);
 		try {
 			const board = JSON.parse((await post(daemon, "/workspace", { folder })).body).board;
 			const threadId = JSON.parse((await postTo(daemon, board.id, "/thread", { title: "a thread" })).body).threadId;
@@ -3666,7 +3685,7 @@ describe("routes", { concurrency: 8 }, () => {
 		const stateHome = mkdtempSync(join(tmpdir(), "pi-studio-chips-only-"));
 		const folder = mkdtempSync(join(tmpdir(), "pi-studio-chips-only-work-"));
 		const stub = stubPi(mkdtempSync(join(tmpdir(), "pi-studio-stub-chips-only-")));
-		const daemon = await boot(stateHome, { PI_MANAGED_INSTALL_ROOT: stub.root, PI_STUDIO_NAME_MODEL: "" });
+		const daemon = await bootWithModel(stateHome, stub.root);
 		try {
 			const board = JSON.parse((await post(daemon, "/workspace", { folder })).body).board;
 			const threadId = JSON.parse((await postTo(daemon, board.id, "/thread", { title: "a thread" })).body).threadId;
@@ -3718,7 +3737,7 @@ describe("routes", { concurrency: 8 }, () => {
 		const stateHome = mkdtempSync(join(tmpdir(), "pi-studio-chips-title-"));
 		const folder = mkdtempSync(join(tmpdir(), "pi-studio-chips-title-work-"));
 		const stub = stubPi(mkdtempSync(join(tmpdir(), "pi-studio-stub-chips-title-")));
-		const daemon = await boot(stateHome, { PI_MANAGED_INSTALL_ROOT: stub.root, PI_STUDIO_NAME_MODEL: "" });
+		const daemon = await bootWithModel(stateHome, stub.root);
 		try {
 			const board = JSON.parse((await post(daemon, "/workspace", { folder })).body).board;
 			// A card the human made with no name of its own: the first request is what names it.
@@ -3753,7 +3772,7 @@ describe("routes", { concurrency: 8 }, () => {
 		const stub = stubPi(mkdtempSync(join(tmpdir(), "pi-studio-stub-long-template-")));
 		// The stub offers this template only once its file is written, so the file is here before the daemon probes.
 		writeFileSync(join(dirname(stub.envFile), "template-long.md"), `${"L".repeat(3000)}\n${"M".repeat(6000)}\n`);
-		const daemon = await boot(stateHome, { PI_MANAGED_INSTALL_ROOT: stub.root, PI_STUDIO_NAME_MODEL: "" });
+		const daemon = await bootWithModel(stateHome, stub.root);
 		try {
 			const board = JSON.parse((await post(daemon, "/workspace", { folder })).body).board;
 			const threadId = JSON.parse((await postTo(daemon, board.id, "/thread", { title: "a thread" })).body).threadId;
@@ -3889,7 +3908,7 @@ describe("routes", { concurrency: 8 }, () => {
 		const stateHome = mkdtempSync(join(tmpdir(), "pi-studio-publish-token-"));
 		const folder = mkdtempSync(join(tmpdir(), "pi-studio-publish-token-work-"));
 		const stub = stubPi(mkdtempSync(join(tmpdir(), "pi-studio-stub-pi-")));
-		const daemon = await boot(stateHome, { PI_MANAGED_INSTALL_ROOT: stub.root, PI_STUDIO_NAME_MODEL: "" });
+		const daemon = await bootWithModel(stateHome, stub.root);
 		try {
 			const board = JSON.parse((await post(daemon, "/workspace", { folder })).body).board;
 			const threadId = JSON.parse((await postTo(daemon, board.id, "/thread", {})).body).threadId;
@@ -4078,7 +4097,7 @@ describe("routes", { concurrency: 8 }, () => {
 		const stateHome = mkdtempSync(join(tmpdir(), "pi-studio-tls-generate-token-"));
 		const folder = mkdtempSync(join(tmpdir(), "pi-studio-tls-generate-token-work-"));
 		const stub = stubPi(mkdtempSync(join(tmpdir(), "pi-studio-stub-pi-")));
-		const daemon = await boot(stateHome, { PI_MANAGED_INSTALL_ROOT: stub.root, PI_STUDIO_NAME_MODEL: "" });
+		const daemon = await bootWithModel(stateHome, stub.root);
 		try {
 			const board = JSON.parse((await post(daemon, "/workspace", { folder })).body).board;
 			const threadId = JSON.parse((await postTo(daemon, board.id, "/thread", {})).body).threadId;

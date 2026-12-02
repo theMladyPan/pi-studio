@@ -101,7 +101,31 @@ The human step-by-step for cutting and publishing a release lives in `docs/relea
 - Recheck the version and release tags at release time. If `dev` has already released the work
   your bullet would describe, do not add a duplicate entry.
 
+## First-party visual styles
+
+- Define reusable visual values in `public/client/styles/tokens.css`. Use semantic `--studio-*`
+  tokens for colors, font stacks, borders, focus rings, spacing, radii, and shadows rather than
+  repeating raw design values. Name tokens for their role, not their hex value or current consumer.
+- Link `/client/styles/tokens.css` before local CSS in each first-party HTML document, including
+  framed pages. Link `/client/styles/primitives.css` between them when reusing an opt-in
+  `.studio-control`, `.studio-panel`, `.studio-badge`, or `.studio-focus` rule. Keep shared icon font
+  declarations in the token sheet; keep glyph mappings and sizes with their consumers.
+- Keep responsive layout, board zoom compensation, and runtime measurements in their owning
+  component. Scope intentional differences and migration aliases to the owning surface. Do not
+  replace user-configured colors, theme sandboxed content, or edit vendored styles to match the app.
+- When a JS renderer needs a concrete color or font, resolve its roles through
+  `public/client/styles/resolve-tokens.js` at the drawing surface. Preserve explicit renderer
+  settings and avoid style reads inside drawing loops when the values can be read once.
+- Separate parity-preserving extraction from visible restyles. Review changed states at relevant
+  sizes and zoom levels; `npm run check` alone is not visual parity evidence. See
+  [ADR 003](docs/adr/003-share-app-visual-tokens.md) for the scope and rationale.
+
 ## Rules and notes
+- Keep concrete model assignments in `~/.agents/AGENTS.md` for agent instructions, or in Studio
+  Settings or an explicit caller choice at runtime. Do not hard-code assignments or fallbacks.
+  A provider adapter may list documented model IDs as selectable compatibility options, but must
+  never select one for the user. Use fictional IDs for test data and examples. See
+  [ADR 004](docs/adr/004-require-explicit-model-assignments.md).
 - this application is visual element based wrapper on pi.dev harness. There is no point to make it 
   screen-reader accessible. Do not bother. 
 - if there is component that is similar and can be reused - REUSE IT. Ask user if there are corners

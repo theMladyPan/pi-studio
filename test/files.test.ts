@@ -1,10 +1,12 @@
 import assert from "node:assert/strict";
-import { execFileSync, spawn } from "node:child_process";
+import { execFileSync } from "node:child_process";
 import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { after, describe, test } from "node:test";
 import { fileURLToPath } from "node:url";
+
+import { bootDaemon } from "../test-support/daemon.ts";
 
 const repo = dirname(dirname(fileURLToPath(import.meta.url)));
 
@@ -28,27 +30,7 @@ async function boot(state: string, env: Record<string, string> = {}) {
 	const config = join(state, "xdg");
 	mkdirSync(home, { recursive: true });
 	mkdirSync(config, { recursive: true });
-	const child = spawn(process.execPath, [join(repo, "server.ts"), "--no-open"], {
-		cwd: repo,
-		env: { ...process.env, PI_STUDIO_STATE: state, PI_STUDIO_PORT: "", HOME: home, XDG_CONFIG_HOME: config, USERPROFILE: home, ...env },
-		stdio: ["ignore", "pipe", "pipe"],
-	});
-	const noise: string[] = [];
-	child.stderr.on("data", (chunk) => noise.push(String(chunk)));
-	const url = await new Promise<string>((resolve, reject) => {
-		let seen = "";
-		const timer = setTimeout(() => reject(new Error(`no listening line in 20s: ${noise.join("")}`)), 20_000);
-		child.stdout.on("data", (chunk) => {
-			seen += String(chunk);
-			const match = seen.match(/listening on (http:\/\/127\.0\.0\.1:\d+\/\?token=[0-9a-f]+)/);
-			if (!match) return;
-			clearTimeout(timer);
-			resolve(match[1]);
-		});
-		child.on("exit", (code) => reject(new Error(`the daemon exited with ${code}: ${noise.join("").slice(-400)}`)));
-	});
-	const parsed = new URL(url);
-	return { child, noise, base: parsed.origin, token: parsed.searchParams.get("token") ?? "" };
+	return bootDaemon({ repo, state, env: { HOME: home, XDG_CONFIG_HOME: config, USERPROFILE: home, ...env } });
 }
 
 type Daemon = { child: { kill: () => void }; noise: string[]; base: string; token: string };
@@ -131,7 +113,7 @@ describe("the explorer's routes belong to the human", () => {
 		const routes = [...reads, ...changes];
 		for (const path of routes) assert.equal(THREAD_ROUTES.has(path), false, `${path} is in THREAD_ROUTES`);
 		// The list is compared whole too: a route added to THREAD_ROUTES widens what a child may reach.
-		assert.equal(THREAD_ROUTES.size, 11);
+		assert.equal(THREAD_ROUTES.size, 12);
 		for (const path of changes) assert.equal(threadRefusal(child, "POST", path, "board-a"), "a thread may not use that", path);
 		for (const path of reads) assert.equal(threadRefusal(child, "GET", path, "board-a"), "a thread may not use that", path);
 		assert.equal(threadRefusal({ human: true }, "GET", "/files", ""), null);

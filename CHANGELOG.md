@@ -2,6 +2,32 @@
 
 ## [Unreleased]
 
+## [0.12.0] - 2026-12-02
+
+- feat: Make the file editor panel resizable — a corner grip drags the source/preview modal to any size, double-click returns it to the size it opened with, and the text surface and previews follow the panel because they already flex to fill it.
+
+- feat: Give the kontainer right-click menu levels — a compose card now groups its verbs (`compose up`, `compose down`) behind one parent row each, with the flag variants one level down (`up -d --build`, attached `up` in the terminal, `down -v`, `down --rmi local|all`), and every row explains itself in a tooltip; the server gained the matching `--build`, `-v` and `--rmi` flags, with attached `up` deliberately refused on the server path since it blocks.
+- feat: Add interactive HTML cards and retire source cards. Use `board_html` to display an interactive page in a sandboxed frame that can ask the board to ping, reveal a file, or write a note. **Breaking:** `board_source` now reveals the file in the files drawer and leaves a link card; saved source cards no longer appear. Use `board_html` for pages or `board_source` for file links.
+- feat: Pick a workspace folder in this tab — `browse…` now opens an in-tab folder browser on the welcome shelf (with search and a hidden-files toggle) instead of a dialog on the host display, so it works from a remote browser; the host folder dialog stays on the server for callers that still use it.
+- feat: Read the board on a phone as a picker of cards — at a narrow width the canvas gives way to two-column tiles grouped by thread, and tapping one opens the card itself at the size of the screen with All cards and previous/next walking one conversation; the header, drawers, desktop canvas and saved layout are unchanged. The per-second tick and a snapshot replay no longer rebuild the picker, and opening an open question by tile or step rings its first choice the way a question landing on the board does. Thread tiles now use the same yellow running and green idle dots as Crossroads instead of “sent” and “answered”.
+- fix: Step the composer's token meter during a run — each finished turn now folds its provider-reported usage into the thread's totals and context, so the figure between tool calls reflects what the run has spent so far; the settle-time session stats read still reconciles at the end, correcting for tool and compaction usage the per-turn fold cannot see.
+
+- fix: Centralize first-party app visual tokens and icon fonts, extract the board stylesheet, and connect renderer defaults to shared styles. Use the shared palette, type roles, focus rings, and clearer field borders across the board and app surfaces, including a blue Unlock action.
+- fix: Reject malformed, oversized, or null Stop requests without interrupting running threads. Valid requests still stop all runs or the named run.
+- fix: Share daemon startup and common Git, Pi, and board fixtures across tests. The shared launcher waits for a complete readiness line and escalates shutdown if a test daemon does not start in time.
+- fix: Use one Pi runner for Git error explanations and commit-message drafts so their flags and error handling stay consistent. Each keeps its own time and output limits.
+- fix: Test that the composer and daemon agree on the five-command cap and how a skill’s prefix is shown.
+- fix: Share the clipboard fallback across Board, Explorer, and Git Graph. It restores focus and selection when possible and does not retry a denied clipboard request.
+- fix: Share read-only Git checkout discovery between Explorer and Git Graph while preserving each surface’s timeout and path handling.
+- fix: Share the board’s standard request error formatting without changing successful responses.
+- fix: Share group keys and write payloads between Board and Welcome Settings. Each keeps its own collapse defaults, drafts, and save feedback.
+- fix: Make `open path` on the welcome shelf a button — a click now opens the typed folder the way Enter does, instead of only announcing that Enter would; Enter stays the hotkey from the omnibar and the rows, and one open at a time keeps a second press from posting twice.
+
+- fix: Use only assigned models for threads and helper actions. **Breaking:** Built-in models and the legacy model environment overrides are gone; if you relied on them, choose a thread model and optionally a helper model in Settings. Existing saved choices are unchanged.
+- feat: Add opt-in OpenAI dictation to thread drafts (off by default; an explicit transcription model is required): click the mic to start and stop or hold bare `m` on desktop, or hold the mic on mobile; stopping adds text to the draft without sending it. Bare `m` no longer toggles the minimap (use Canvas settings), Send stays visible on narrow screens, same-origin connections work through a correctly configured TLS proxy, and stalled provider connections cannot hold recording slots indefinitely. Manage the Studio dictation key in Crossroads Settings without restarting, and identify it by a masked hint. Pick a bundled transcription model without creating a local allowlist, or leave dictation Off. The Logs panel shows dictation timings and failure categories without recording audio or transcript text.
+- fix: Keep Crossroads Settings within the phone viewport. Labels sit above their controls, and key actions and prompt paths no longer push the settings horizontally.
+- fix: Make the Generate certificate button readable in Crossroads Settings by using the shared dark control style.
+
 ## [0.11.2] - 2026-11-26
 
 - fix: Stop the kontainer drawer listing Podman's build layers as images and charging them many times over — intermediate layer records (untagged images that are the parent of another image) are hidden like Docker hides them, a tagged base that happens to be a parent stays listed, and the unused and disk totals now sum each image's unique bytes from `system df` instead of its cumulative size, so a 825 MB image with a dozen layers no longer reads as 9 GB unused; a childless orphan layer is still listed as dangling and prunable, and a layer a container actually runs from stays listed too.

@@ -3,7 +3,9 @@
  * The crossroads: the workspaces that exist, the defaults a new one starts with, and the folder and file
  * pickers.
  */
-import { answer, fail, readJson } from "../http.ts";
+import { answer, fail, readBody, readJson } from "../http.ts";
+import { audioSettings, MAX_KEY_BYTES, openAiKeyStatus, saveOpenAiKey, saveTranscriptionModel, transcriptionModelOptions } from "../dictation.ts";
+import type { IncomingMessage, ServerResponse } from "node:http";
 import { CONTROL_CHARS, MAX_EDITOR_CHARS, SCRATCH_SETTLE_MS } from "../limits.ts";
 import { join, resolve } from "node:path";
 import { isScratchFolder } from "../paths.ts";
@@ -270,7 +272,41 @@ export async function onSettingsTlsGenerate(req, res) {
 
 
 
-export async function onSettingsDefaults(res) {
+export async function onSettingsOpenAiKey(req: IncomingMessage, res: ServerResponse) {
+	if (req.headers["content-type"]?.split(";")[0].trim().toLowerCase() !== "application/json") {
+		req.resume();
+		return fail(res, 415, "expected application/json");
+	}
+	const raw = await readBody(req, MAX_KEY_BYTES + 128);
+	if (raw === undefined) return fail(res, 413, "body too large");
+	let body: unknown;
+	try { body = JSON.parse(raw); } catch { return fail(res, 400, "bad json"); }
+	if (!body || typeof body !== "object" || !Object.hasOwn(body, "key") || Object.keys(body).length !== 1) {
+		return fail(res, 400, "expected an OpenAI key or null");
+	}
+	const result = saveOpenAiKey((body as { key: unknown }).key);
+	if (result === "invalid") return fail(res, 400, "invalid OpenAI key format");
+	if (result === "failed") return fail(res, 500, "could not update the private OpenAI key file");
+	answer(res, 200, openAiKeyStatus());
+}
+
+export async function onSettingsAudio(req: IncomingMessage, res: ServerResponse) {
+	const raw = await readBody(req, 2048);
+	if (raw === undefined) return void fail(res, 413, "body too large");
+	let body: { transcriptionModel?: unknown } | null;
+	try {
+		body = JSON.parse(raw);
+	} catch {
+		return void fail(res, 400, "bad json");
+	}
+	if (!body || typeof body !== "object" || Object.keys(body).length !== 1) return void fail(res, 400, "expected one transcriptionModel field");
+	const result = saveTranscriptionModel(body.transcriptionModel);
+	if (result === "invalid") return void fail(res, 400, "choose Off or a listed transcription model");
+	if (result === "failed") return void fail(res, 500, "audio settings could not be saved");
+	answer(res, 200, { audio: audioSettings() });
+}
+
+export async function onSettingsDefaults(res, includeKeyHint: boolean) {
 	const publish = publishConfig();
 	// The control shows the address the daemon is actually on, flag and environment included, so a
 	// choice made outside the page never reads as a blank. A hand-edited stored address that the bind
@@ -286,7 +322,13 @@ export async function onSettingsDefaults(res) {
 		200,
 		settingsDocument({
 			scope: "defaults",
-			values: { ...activeHomeDefaults(), publish: { hosts: effective, allowPlainHttp: publish.allowPlainHttp } },
+			values: {
+				...activeHomeDefaults(),
+				publish: { hosts: effective, allowPlainHttp: publish.allowPlainHttp },
+				audio: audioSettings(),
+				transcriptionModelOptions: transcriptionModelOptions(),
+				openAiKeyHint: includeKeyHint ? openAiKeyStatus().hint : undefined,
+			},
 			title: "every new board",
 			subtitle: "what every board is born with",
 			foot: "a board keeps its own copy from the moment it is opened",

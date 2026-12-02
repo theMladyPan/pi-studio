@@ -1,10 +1,11 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
+import { mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { removeTree } from "../test-support/temp.ts";
+import { writeManagedPi } from "../test-support/pi-stub.ts";
 
 /**
  * What the picker is told this machine can run.
@@ -32,13 +33,8 @@ process.exit(say.code ?? 0);
 /** Write that stub where the daemon's `piCli()` finds it, and hand back the file the next read obeys. */
 function stubPi() {
 	const root = mkdtempSync(join(tmpdir(), "pi-studio-model-stub-"));
-	const version = "0.0.0-test";
-	const bundle = join(root, "releases", version, "node_modules", "@earendil-works", "pi-coding-agent", "dist", "bundle");
-	mkdirSync(bundle, { recursive: true });
-	writeFileSync(join(root, "current-version"), `${version}\n`);
-	writeFileSync(join(bundle, "package.json"), `${JSON.stringify({ name: "@earendil-works/pi-coding-agent", type: "commonjs" })}\n`);
-	writeFileSync(join(bundle, "cli.js"), STUB_PI);
-	return { root, sayFile: join(bundle, "say.json") };
+	const pi = writeManagedPi(root, STUB_PI);
+	return { root, sayFile: join(pi.bundle, "say.json") };
 }
 
 /** What the next read of pi's table answers. A row is `[provider, model]` at its simplest. */
@@ -61,20 +57,20 @@ test("a failed read of pi's table keeps the models already known, and says why",
 	const { modelCatalog } = await import("../server/models.ts");
 	try {
 		say(stub.sayFile, [
-			["deepseek", "deepseek-flash"],
-			["github-copilot", "gemini-4-argon"],
+			["provider-a", "model-a"],
+			["provider-b", "model-b"],
 		]);
 		const first = (await modelCatalog()) as unknown as Catalog;
-		assert.deepEqual(named(first.models), ["deepseek/deepseek-flash", "github-copilot/gemini-4-argon"]);
+		assert.deepEqual(named(first.models), ["provider-a/model-a", "provider-b/model-b"]);
 		assert.ok(!first.trouble, "a good read was reported as trouble");
 
 		// pi dies after printing one row: a table cut short, not a machine that lost a provider.
-		say(stub.sayFile, [["deepseek", "deepseek-flash"]], { code: 1, stderr: "Error: could not load models.json\n" });
+		say(stub.sayFile, [["provider-a", "model-a"]], { code: 1, stderr: "Error: could not load models.json\n" });
 		t.mock.timers.tick(11 * 60_000);
 		const failed = (await modelCatalog()) as unknown as Catalog;
 		assert.deepEqual(
 			named(failed.models),
-			["deepseek/deepseek-flash", "github-copilot/gemini-4-argon"],
+			["provider-a/model-a", "provider-b/model-b"],
 			"a failed read threw away the models the daemon already knew",
 		);
 		assert.match(failed.trouble, /could not load models\.json/, "the picker was not told why the read failed");
@@ -82,13 +78,13 @@ test("a failed read of pi's table keeps the models already known, and says why",
 		// A failed read is asked again on the next open, rather than kept for the ten minutes a good one is.
 		// The good read answers from memory: it adds what it names and keeps what it omits, rather than
 		// spending the answer on the rows pi happened to print this time.
-		say(stub.sayFile, [["klotilda", "deepseek-ai/DeepSeek-V4.1-Flash-1017"], ["deepseek", "deepseek-flash"]]);
+		say(stub.sayFile, [["provider-c", "family/model-c"], ["provider-a", "model-a"]]);
 		t.mock.timers.tick(31_000);
 		const healed = (await modelCatalog()) as unknown as Catalog;
 		assert.deepEqual(named(healed.models), [
-			"deepseek/deepseek-flash",
-			"github-copilot/gemini-4-argon",
-			"klotilda/deepseek-ai/DeepSeek-V4.1-Flash-1017",
+			"provider-a/model-a",
+			"provider-b/model-b",
+			"provider-c/family/model-c",
 		]);
 		assert.ok(!healed.trouble, "a good read after a bad one still reported trouble");
 
@@ -96,16 +92,16 @@ test("a failed read of pi's table keeps the models already known, and says why",
 		// a short read, not a smaller machine. It keeps the known list, says so, and is asked again after
 		// thirty seconds rather than becoming the truth for the whole memory window.
 		const bigger = [
-			["deepseek", "deepseek-flash"],
-			["github-copilot", "gemini-4-argon"],
-			...Array.from({ length: 8 }, (_, i) => ["openrouter", `a${i}`]),
+			["provider-a", "model-a"],
+			["provider-b", "model-b"],
+			...Array.from({ length: 8 }, (_, i) => ["provider-d", `a${i}`]),
 		] as string[][];
 		say(stub.sayFile, bigger);
 		t.mock.timers.tick(11 * 60_000);
 		const grown = (await modelCatalog()) as unknown as Catalog;
 		assert.equal(grown.models.length, 11, "a good read did not grow the memory");
 		assert.ok(!grown.trouble, "a larger read was reported as trouble");
-		say(stub.sayFile, [["openrouter", "a0"]]);
+		say(stub.sayFile, [["provider-d", "a0"]]);
 		t.mock.timers.tick(11 * 60_000);
 		const short = (await modelCatalog()) as unknown as Catalog;
 		assert.equal(short.models.length, 11, "a short read spent the answer on its own table");
@@ -117,7 +113,7 @@ test("a failed read of pi's table keeps the models already known, and says why",
 		t.mock.timers.tick(31_000);
 		const kept = (await modelCatalog()) as unknown as Catalog;
 		assert.equal(kept.models.length, 11, "a model a read omitted left the answer at once");
-		assert.ok(named(kept.models).includes("openrouter/a7"), "the omitted model is not named");
+		assert.ok(named(kept.models).includes("provider-d/a7"), "the omitted model is not named");
 		assert.ok(!kept.trouble, "a good read after a short one still reported trouble");
 
 		// Six hours unnamed is the one way a model leaves: another healthy read omits a row, and the rows
@@ -126,7 +122,7 @@ test("a failed read of pi's table keeps the models already known, and says why",
 		t.mock.timers.tick(6 * 60 * 60_000 + 60_000);
 		const faded = (await modelCatalog()) as unknown as Catalog;
 		assert.equal(faded.models.length, 9, "a model unnamed for six hours stayed in the answer");
-		assert.ok(!named(faded.models).includes("openrouter/a7"), "the faded model is still named");
+		assert.ok(!named(faded.models).includes("provider-d/a7"), "the faded model is still named");
 		assert.ok(!faded.trouble, "a good read after a quiet one still reported trouble");
 
 		// A read smaller by just over a fifth keeps being refused, and every refusal is retried after
@@ -144,13 +140,13 @@ test("a failed read of pi's table keeps the models already known, and says why",
 		t.mock.timers.tick(31_000);
 		const landed = (await modelCatalog()) as unknown as Catalog;
 		assert.deepEqual(named(landed.models), [
-			"deepseek/deepseek-flash",
-			"github-copilot/gemini-4-argon",
-			"openrouter/a0",
-			"openrouter/a1",
-			"openrouter/a2",
-			"openrouter/a3",
-			"openrouter/a4",
+			"provider-a/model-a",
+			"provider-b/model-b",
+			"provider-d/a0",
+			"provider-d/a1",
+			"provider-d/a2",
+			"provider-d/a3",
+			"provider-d/a4",
 		]);
 		assert.ok(!landed.trouble, "a read the shrunk list cleared still reported trouble");
 	} finally {
@@ -179,13 +175,13 @@ test("a machine with no pi at all answers with the levels, no models, and the re
 test("a scope pattern resolves against the catalogue, and one with no model is reported", async () => {
 	const { resolveScope } = await import("../server/models.ts");
 	const models = [
-		{ provider: "github-copilot", model: "gemini-4-argon" },
-		{ provider: "klotilda", model: "deepseek-ai/DeepSeek-V4.1-Flash-1017" },
+		{ provider: "provider-b", model: "model-b" },
+		{ provider: "provider-c", model: "family/model-c" },
 	];
 	const { scoped, problems } = resolveScope(
-		["github-copilot/gemini-4-argon", "openrouter/z-ai/glm-5.3", "klotilda/deepseek-ai/DeepSeek-V4.1-Flash-1017:high"],
+		["provider-b/model-b", "provider-d/family/unlisted-model", "provider-c/family/model-c:high"],
 		models,
 	);
-	assert.deepEqual(named(scoped), ["github-copilot/gemini-4-argon", "klotilda/deepseek-ai/DeepSeek-V4.1-Flash-1017"]);
-	assert.deepEqual(problems, ["openrouter/z-ai/glm-5.3"]);
+	assert.deepEqual(named(scoped), ["provider-b/model-b", "provider-c/family/model-c"]);
+	assert.deepEqual(problems, ["provider-d/family/unlisted-model"]);
 });

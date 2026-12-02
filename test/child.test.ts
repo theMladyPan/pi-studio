@@ -1,11 +1,12 @@
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { childArgv } from "../server/child/argv.ts";
 import { removeTree } from "../test-support/temp.ts";
+import { scratchRepo } from "../test-support/git.ts";
+import { writeManagedPi } from "../test-support/pi-stub.ts";
 import { ensureChild, prompt, wireText } from "../server/child/run.ts";
 import { beginCommand } from "../server/child/command.ts";
 import { handleChildLine } from "../server/thought.ts";
@@ -107,7 +108,7 @@ test("a message on a thread whose mode changed carries the note, and every other
 test("the provider's bad weather is sent again, and its own bad request is not", () => {
 	// What the human sees when a model call fails is one line, so this is what the decision reads.
 	assert.equal(transientFailure('429: {"message":"Provider returned error","code":429}'), true);
-	assert.equal(transientFailure("meta/muse-ember is temporarily rate-limited upstream"), true);
+	assert.equal(transientFailure("provider-b/model-b is temporarily rate-limited upstream"), true);
 	assert.equal(transientFailure("502 Bad Gateway"), true);
 	assert.equal(transientFailure("the request timed out"), true);
 	assert.equal(transientFailure("read ECONNRESET"), true);
@@ -145,6 +146,7 @@ test("the prompts tell the child which board it is drawing on", () => {
 	// The board prompt is what a thread is told about the cards it draws on.
 	assert.ok(plain.includes("board_note"), "the board prompt does not mention board_note");
 	assert.ok(plain.includes("board_source"), "the board prompt does not mention board_source");
+	assert.ok(plain.includes("board_html"), "the board prompt does not mention board_html");
 	// The card draws mermaid itself, so a thread that is never told leaves the cheaper drawing on the
 	// table and hand-places an svg instead: both words belong in the prompt, mermaid first.
 	assert.ok(plain.includes("mermaid") && plain.indexOf("mermaid") < plain.indexOf("svg"), "the board prompt does not put mermaid ahead of svg");
@@ -240,20 +242,6 @@ test("the board's card settings reach the prompt, and a default board reads as n
 	assert.equal(boardPrompt({ ...board, config: {} }, thread), plain);
 });
 
-const git = (folder: string, ...args: string[]) => execFileSync("git", ["-C", folder, ...args], { encoding: "utf8" }).trim();
-
-/** A throwaway repository with one commit on `dev`. Never the human's. */
-function scratchRepo() {
-	const folder = mkdtempSync(join(tmpdir(), "pi-studio-child-git-"));
-	git(folder, "init", "-b", "dev");
-	git(folder, "config", "user.email", "test@example.invalid");
-	git(folder, "config", "user.name", "test");
-	writeFileSync(join(folder, "readme.md"), "hello\n");
-	git(folder, "add", ".");
-	git(folder, "commit", "-m", "first");
-	return folder;
-}
-
 /**
  * A `pi` that is not pi: it writes down the folder it was started in, then waits on stdin so the daemon
  * never sees a child that died mid-write. It is a string rather than a file of its own because
@@ -269,15 +257,8 @@ process.stdin.on("end", () => process.exit(0));
 
 /** Write that stub where the daemon looks for pi, so no real child is ever started. */
 function stubPi(root: string) {
-	const version = "0.0.0-test";
-	const packageDir = join(root, "releases", version, "node_modules", "@earendil-works", "pi-coding-agent");
-	const bundle = join(packageDir, "dist", "bundle");
-	mkdirSync(bundle, { recursive: true });
-	writeFileSync(join(root, "current-version"), `${version}\n`);
-	// The install carries its own manifest, so the stub is read as CommonJS whatever folder it was made in.
-	writeFileSync(join(packageDir, "package.json"), `${JSON.stringify({ name: "@earendil-works/pi-coding-agent", type: "commonjs" })}\n`);
-	writeFileSync(join(bundle, "cli.js"), STUB_PI);
-	return { root, cwdFile: join(bundle, "cwd.txt") };
+	const pi = writeManagedPi(root, STUB_PI);
+	return { root, cwdFile: join(pi.bundle, "cwd.txt") };
 }
 
 /** The folder the child was started in, once it has written it down. */

@@ -146,7 +146,7 @@ test("a plugin makes a thread, prompts it while it runs, and stops that one run"
 	// drives the write path without a child to talk to.
 	const board = boardFor(workspace);
 	const thread = board.threads.get(made.threadId);
-	thread.status = "running";
+	Object.assign(thread, { status: "running", provider: "provider-a", model: "model-a" });
 	const prompted = await call(service, "threads.prompt", { workspace: workspace.id, thread: made.threadId, text: "do the thing" });
 	assert.equal(prompted.turn, 0);
 	assert.equal(prompted.thread.turns, 1);
@@ -205,7 +205,7 @@ test("a method this daemon does not answer is refused as one", async () => {
 	const service = createPluginService();
 	const refusal = await refused(service, "thread.spawn", { workspace: scratch().id, text: "do the thing" });
 	assert.equal(refusal.code, -32601);
-	assert.match(refusal.message, /it answers workspace\.list, workspace\.read, cards\.note, cards\.remove, events\.subscribe/);
+	assert.match(refusal.message, /it answers workspace\.list, workspace\.read, cards\.note, cards\.html, cards\.remove, events\.subscribe/);
 });
 
 test("params that are not one object are refused", async () => {

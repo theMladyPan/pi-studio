@@ -7,7 +7,7 @@ design; this plan is what makes them real.
 ## The gate
 
 `/tmp/gate/home-settings.mjs` boots a daemon against a scratch state folder seeded with
-`{provider: klotilda, model: deepseek-ai/DeepSeek-V4.1-Flash-1017, thinking: high, dimOthers: false}`
+`{provider: provider-c, model: family/model-c, thinking: high, dimOthers: false}`
 and checks: the page is served and no longer carries the three-column markup; the client asks the
 daemon for the settings document; `GET /settings/defaults` answers with version, three field leaves,
 a filled model catalogue, every thinking level, a toggle and three levels of nesting; the seeded
@@ -42,8 +42,8 @@ same change the settings page needs anyway.
       "groups": [ { "id": "model-routing", "label": "Model & reasoning",
         "fields": [
           { "id": "model", "label": "model", "type": "combo",
-            "value": "klotilda/deepseek-ai/DeepSeek-V4.1-Flash-1017",
-            "options": ["klotilda/…", "…"], "source": "/models",
+            "value": "provider-c/family/model-c",
+            "options": ["provider-c/…", "…"], "source": "/models",
             "store": { "split": "/", "keys": ["provider", "model"] } },
           { "id": "thinking", "label": "thinking", "type": "select",
             "value": "medium", "levels": ["off", "minimal", "low", "medium", "high", "xhigh", "max"] } ] } ] } ] } ] }

@@ -3,7 +3,7 @@ import { test } from "node:test";
 
 import { settingsDocument } from "../server/settings-document.ts";
 import { PROMPT_FOLDERS, promptFiles } from "../server/child/modes.ts";
-import { NAME_MODEL, THINKING_LEVELS } from "../server/models.ts";
+import { THINKING_LEVELS } from "../server/models.ts";
 
 /**
  * The crossroads' settings document is a view of the defaults object the caller hands in, so it is read
@@ -14,10 +14,10 @@ import { NAME_MODEL, THINKING_LEVELS } from "../server/models.ts";
 
 /** The defaults a human set on the crossroads: the choices this test asserts, and the rest at theirs. */
 const defaults = {
-	provider: "klotilda",
-	model: "deepseek-ai/DeepSeek-V4.1-Flash-1017",
-	helperProvider: "openrouter",
-	helperModel: "deepseek/deepseek-v4.1-flash-1017",
+	provider: "provider-c",
+	model: "family/model-c",
+	helperProvider: "provider-d",
+	helperModel: "family/model-d",
 	thinking: "high",
 	editor: "/usr/bin/code",
 	path: "simple",
@@ -67,7 +67,7 @@ const byId = Object.fromEntries(leavesOf(document.groups).map((field) => [field.
  */
 const writtenLeaves = settingLeaves.filter((field) => field.id !== "overviewMap");
 
-/** A copy of the tree with the one thing the scopes are allowed to differ in taken out. */
+/** A copy of the shared groups without their scope-specific write routes. */
 function withoutWrites(groups: any[]): any[] {
 	return groups.map((group) => ({
 		...group,
@@ -76,19 +76,21 @@ function withoutWrites(groups: any[]): any[] {
 	}));
 }
 
-test("the defaults document is five groups in the order the panel draws them", () => {
+test("the defaults document lists groups in the order the panel draws them", () => {
 	assert.equal(document.version, 1);
 	assert.equal(document.scope, "defaults");
 	assert.deepEqual([document.title, document.subtitle, document.foot], [LINES.title, LINES.subtitle, LINES.foot]);
 	assert.deepEqual(
 		document.groups.map((group) => group.id),
-		["general", "thread", "tools", "cards", "canvas", "prompts"],
+		["general", "apiKeys", "audio", "thread", "tools", "cards", "canvas", "prompts"],
 	);
 	// Folded or not, and what the group is for, travels with it: the panel has no copy of these words.
 	assert.deepEqual(
 		document.groups.map((group) => [group.label, group.open, group.help]),
 		[
 			["general", true, "applies the next time the daemon starts"],
+			["API keys", undefined, undefined],
+			["audio", undefined, "OpenAI only · manage the credential under API keys"],
 			["thread", true, "the argv a new child starts with"],
 			["tools", true, "what a new child may touch"],
 			["cards", false, "cardsBlock(config) → the prompt"],
@@ -102,14 +104,11 @@ test("the defaults document is five groups in the order the panel draws them", (
 	);
 });
 
-test("the two scopes build one tree, and part only where the prompts belong", () => {
+test("the two scopes share settings for boards, but have different prompt files", () => {
 	assert.equal(boardDocument.version, document.version);
-	// Every group but the prompts is the same document in both scopes: a setting is a setting wherever it
-	// is edited, and only the object the caller hands in decides what a control is worth.
-	const settingsOnly = (doc: any) => doc.groups.filter((group: any) => group.id !== "prompts" && group.id !== "general");
-	assert.deepEqual(withoutWrites(settingsOnly(boardDocument)), withoutWrites(settingsOnly(document)));
-	// The prompts group is the one place the pages part: the studio's files on the crossroads, which every
-	// board reads, and the two files a workspace carries on a board's own page.
+	const sharedSettings = (doc: typeof document) => doc.groups.filter((group) => !["prompts", "general", "apiKeys", "audio"].includes(group.id));
+	assert.deepEqual(withoutWrites(sharedSettings(boardDocument)), withoutWrites(sharedSettings(document)));
+	// The studio's files are on the crossroads, and a board lists the two files its workspace carries.
 	assert.deepEqual(
 		boardDocument.groups.map((group) => group.id),
 		["thread", "tools", "cards", "canvas", "prompts"],
@@ -128,14 +127,15 @@ test("the two scopes build one tree, and part only where the prompts belong", ()
 		["STUDIO.md", "AGENTS.md"],
 	);
 	assert.equal(promptGroup(boardDocument).groups, undefined);
-	// Nineteen setting leaves on the crossroads: the publish choices and their certificate button, six for the thread, two for
-	// the tools, six for the cards, two for the canvas.
+	// The crossroads offers the publish choices, the certificate button, and audio before the board settings.
 	assert.deepEqual(
 		settingLeaves.map((field) => field.id),
 		[
 			"publishAddress",
 			"publishAllowPlainHttp",
 			"tlsGenerate",
+			"openAiKey",
+			"transcriptionModel",
 			"model",
 			"helperModel",
 			"thinking",
@@ -154,13 +154,15 @@ test("the two scopes build one tree, and part only where the prompts belong", ()
 			"overviewMap",
 		],
 	);
-	assert.equal(settingLeaves.length, 19);
+	assert.equal(settingLeaves.length, 21);
 	assert.deepEqual(
 		settingLeaves.map((field) => field.label),
 		[
 			"publish address",
 			"allow plain http",
 			"generate certificate",
+			"OpenAI dictation key",
+			"transcription model",
 			"model",
 			"helper model",
 			"thinking",
@@ -184,16 +186,15 @@ test("the two scopes build one tree, and part only where the prompts belong", ()
 	for (const gone of ["timeoutSeconds", "per-board-overrides"]) assert.ok(!whole.includes(gone), `${gone} is back`);
 });
 
-test("every setting leaf of the defaults writes to /defaults, and nothing else", () => {
+test("the defaults leaves write to /defaults or their dedicated daemon route", () => {
 	// The overview map writes nowhere in either scope: it is the browser's own switch, drawn as a row like
 	// any other and answered by the page.
 	for (const field of writtenLeaves) {
 		assert.ok(field.write, `${field.id} has no write`);
-		const expected = field.id === "tlsGenerate" ? "/settings/tls/generate" : field.id === "publishAddress" || field.id === "publishAllowPlainHttp" ? "/settings/general" : "/defaults";
+		const expected = field.id === "openAiKey" ? "/settings/api-keys/openai" : field.id === "transcriptionModel" ? "/settings/audio" : field.id === "tlsGenerate" ? "/settings/tls/generate" : field.id === "publishAddress" || field.id === "publishAllowPlainHttp" ? "/settings/general" : "/defaults";
 		assert.equal(field.write.route, expected, `${field.id} writes to ${field.write.route}`);
-		// A toggle is flipped where it stands, so it names no picker; everything else opens a list, except
-		// the editor, which is typed and filled in from the machine's own file dialog (`browse`).
-		if (field.type === "toggle" || field.type === "button" || field.browse) continue;
+		// The editor accepts typing, with a file dialog (`browse`).
+		if (field.type === "toggle" || field.type === "credential" || field.type === "button" || field.browse) continue;
 		assert.ok(
 			["model", "thinking", "path", "childIntegration", "tools", "verbosity", "audience", "code", "math", "charts", "refs", "options"].includes(
 				field.pick,
@@ -213,15 +214,15 @@ test("every setting leaf of the defaults writes to /defaults, and nothing else",
 
 test("the model leaf splits at the first slash, and one key carries the value everywhere else", () => {
 	assert.equal(byId.model.split, "/");
-	assert.equal(byId.model.value, "klotilda/deepseek-ai/DeepSeek-V4.1-Flash-1017");
+	assert.equal(byId.model.value, "provider-c/family/model-c");
 	// A model id holds slashes of its own, so a split over every one of them would leave `@rest` a tail.
 	const [head, ...rest] = String(byId.model.value).split(byId.model.split);
-	assert.equal(head, "klotilda");
-	assert.equal(rest.join("/"), "deepseek-ai/DeepSeek-V4.1-Flash-1017");
+	assert.equal(head, "provider-c");
+	assert.equal(rest.join("/"), "family/model-c");
 	assert.deepEqual(byId.model.write.body, { provider: "@head", model: "@rest" });
 	assert.deepEqual(byId.helperModel.write.body, { helperProvider: "@head", helperModel: "@rest" });
 	assert.equal(byId.helperModel.split, "/");
-	assert.equal(byId.helperModel.value, "openrouter/deepseek/deepseek-v4.1-flash-1017");
+	assert.equal(byId.helperModel.value, "provider-d/family/model-d");
 	assert.equal(byId.helperModel.help, "the model that names a thread and drafts a commit message");
 	// `/defaults` reads `thinking`, which is the key the defaults object holds.
 	assert.deepEqual(byId.thinking.write.body, { thinking: "@value" });
@@ -252,7 +253,7 @@ test("the board's document differs from the defaults' in the route a change goes
 	// The helper model is studio-wide too, so a board's page writes it where it is kept.
 	assert.equal(boardById.helperModel.write.route, "/defaults");
 	assert.deepEqual(boardById.helperModel.write.body, { helperProvider: "@head", helperModel: "@rest" });
-	for (const field of writtenLeaves.filter((one) => !["model", "thinking", "editor", "helperModel", "publishAddress", "publishAllowPlainHttp", "tlsGenerate"].includes(one.id))) {
+	for (const field of writtenLeaves.filter((one) => !["model", "thinking", "editor", "helperModel", "publishAddress", "publishAllowPlainHttp", "tlsGenerate", "transcriptionModel", "openAiKey"].includes(one.id))) {
 		assert.equal(boardById[field.id].write.route, "/config", `${field.id} writes to ${boardById[field.id].write.route}`);
 		assert.deepEqual(boardById[field.id].write.body, field.write.body, `${field.id} changed its body with its route`);
 	}
@@ -316,16 +317,14 @@ test("every leaf carries a value, and the defaults object the caller passed is w
 	}
 });
 
-test("a value nobody chose reads as the default rather than as an empty control", () => {
-	// The crossroads' own object before anybody has chosen anything: every key it omits still has an answer.
+test("fresh settings distinguish unassigned models from built-in non-model defaults", () => {
 	const fresh = settingsDocument({ scope: "defaults", values: {}, ...LINES });
 	const freshById = Object.fromEntries(leavesOf(fresh.groups).map((field) => [field.id, field]));
 	assert.equal(freshById.thinking.value, "off");
 	// Nobody has chosen an editor yet, and an empty control with a placeholder is how that reads.
 	assert.equal(freshById.editor.value, "");
-	// Nobody has chosen a helper model yet, and the daemon's own naming model is what the control shows.
-	const [nameProvider, ...nameRest] = NAME_MODEL.split("/");
-	assert.equal(freshById.helperModel.value, `${nameProvider}/${nameRest.join("/")}`);
+	assert.equal(freshById.model.value, "");
+	assert.equal(freshById.helperModel.value, "");
 	assert.equal(freshById.path.value, "auto");
 	assert.equal(freshById.childIntegration.value, "merge");
 	assert.equal(freshById.dimOthers.value, true);
@@ -334,6 +333,32 @@ test("a value nobody chose reads as the default rather than as an empty control"
 	assert.equal(freshById.cardsVerbosity.value, "normal");
 	assert.equal(freshById.cardsAudience.value, "programmer");
 	assert.equal(freshById.showCodeFragments.value, "some");
+});
+
+test("the defaults-only transcription dropdown starts Off and renders supplied model choices", () => {
+	const field = byId.transcriptionModel;
+	assert.equal(field.type, "select");
+	assert.equal(field.pick, "options");
+	assert.equal(field.nativeSelect, true);
+	assert.equal(field.value, "");
+	assert.deepEqual(field.options, [""]);
+	assert.deepEqual(field.labels, ["Off"]);
+	assert.equal(field.source, undefined);
+	assert.deepEqual(field.write, { route: "/settings/audio", body: { transcriptionModel: "@value" } });
+	const transcriptionModel = "openai/example-family/example-transcriber";
+	const audio = { transcriptionModel, keyConfigured: true, dictationAvailable: true };
+	const configured = settingsDocument({ scope: "defaults", values: { audio, openAiKeyHint: "sk-proj-••••abcd", transcriptionModelOptions: [transcriptionModel] }, ...LINES });
+	const group = configured.groups.find((one) => one.id === "audio");
+	assert.match(group?.help ?? "", /API keys/);
+	assert.equal(byId.openAiKey.value, false);
+	const credential = configured.groups.find((one) => one.id === "apiKeys")?.fields?.[0];
+	assert.equal(credential?.type, "credential");
+	assert.equal(credential?.value, true);
+	assert.equal(credential?.credentialHint, "sk-proj-••••abcd");
+	assert.equal(group?.fields?.[0].value, transcriptionModel);
+	assert.deepEqual(group?.fields?.[0].options, ["", transcriptionModel]);
+	const board = settingsDocument({ scope: "board", values: { audio }, ...LINES });
+	assert.equal(board.groups.some((one) => one.id === "audio" || one.id === "apiKeys"), false);
 });
 
 test("the general group carries the publish choice and the current address", () => {

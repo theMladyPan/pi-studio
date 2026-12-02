@@ -14,10 +14,10 @@ import { cardFor, plainCardFor, promptImages, threadError } from "../cards.ts";
 import { StringDecoder } from "node:string_decoder";
 import { lastLine, transientFailure } from "./describe.ts";
 import { nameThread, titleFromRequest } from "../worktrees/name.ts";
-import { helperModel } from "../workspaces.ts";
 import { broadcast, card, threadStream, update, updateCard } from "../bus.ts";
 import { compacted } from "../waiters.ts";
 import { modeChangeNote } from "./modes.ts";
+import { MODEL_UNASSIGNED } from "../models.ts";
 import { logChild } from "../logs.ts";
 import { beginCommand, flushCommands, settleCommand } from "./command.ts";
 import { cancelDialogs } from "./dialog.ts";
@@ -29,6 +29,7 @@ import { join } from "node:path";
 
 /** The thread's child, started on first use. One child per thread, reused until it exits. */
 export function ensureChild(board, thread) {
+	if (!thread.provider || !thread.model) throw new Error(MODEL_UNASSIGNED);
 	// Every child starts with a tree of its own, whatever brought it here: a thread whose tree was retired
 	// must never fall back to the folder the human works in.
 	ensureWorktree(board, thread);
@@ -165,7 +166,7 @@ export function prompt(board, thread, text, target = null, images = [], said = t
 		thread.title = titleFromRequest(said) || shortId(thread);
 		thread.namedBy = "request";
 		update(board, thread);
-		if (helperModel()) void nameThread(board, thread, said);
+		void nameThread(board, thread, said);
 	}
 	const message = wireText(thread, text);
 	// The turn this run answers, named here and not at the moment it is sent: a steer that joins the run

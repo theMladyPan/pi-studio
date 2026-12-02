@@ -57,11 +57,11 @@ test("empty failure text answers no helper, through the message switch", async (
 test("one call is made, alone, and a failure answers nothing", async () => {
 	let calls = 0;
 	const helped = await explain.explainGitError("CONFLICT (content): Merge conflict in f.txt", "mergeBranch", {
-		model: "github-copilot/gemini-4-argon",
+		model: "provider-b/model-b",
 		folder: process.cwd(),
 		run: async (_cli: unknown, _folder: unknown, prompt: unknown, model: unknown) => {
 			calls += 1;
-			assert.equal(model, "github-copilot/gemini-4-argon");
+			assert.equal(model, "provider-b/model-b");
 			assert.match(String(prompt), /CONFLICT/);
 			return "Both sides changed f.txt, so resolve it, stage it and commit.\n";
 		},
@@ -70,14 +70,14 @@ test("one call is made, alone, and a failure answers nothing", async () => {
 	assert.equal(calls, 1, "an explanation is one call, never a retry");
 
 	const failed = await explain.explainGitError("CONFLICT (content): Merge conflict in f.txt", "mergeBranch", {
-		model: "github-copilot/gemini-4-argon",
+		model: "provider-b/model-b",
 		folder: process.cwd(),
 		run: async () => { throw new Error("pi has no answer"); },
 	});
 	assert.equal(failed, null, "a model that fails leaves git's words alone");
 
 	const empty = await explain.explainGitError("   ", "mergeBranch", {
-		model: "github-copilot/gemini-4-argon",
+		model: "provider-b/model-b",
 		folder: process.cwd(),
 		run: async () => { calls += 1; return "unused"; },
 	});

@@ -44,8 +44,8 @@ the crossroads. Three fixed columns, full height:
 |                      | [ Open workspace ]           | sessions 12·4 MB |
 |                      | opens in a new tab, reuses   |                  |
 |                      | it next time                 | AGENT            |
-|                      |                              | provider klotilda|
-|                      |                              | model DeepSeek.. |
+|                      |                              | provider <id>    |
+|                      |                              | model <id>       |
 |                      |                              | tools read,bash..|
 |                      |                              | STATE            |
 |                      |                              | opened 2 h ago   |
@@ -57,7 +57,7 @@ the crossroads. Three fixed columns, full height:
 Known problems with it, from the human:
 
 - Clutter. Three columns of small text, most of it reference material nobody reads at a glance.
-- The AGENT and STATE blocks are hard-coded and stale (`provider klotilda`, `tools read,bash,edit,write`).
+- The AGENT and STATE blocks are hard-coded and stale (provider and model labels, `tools read,bash,edit,write`).
 - The defaults form (model, thinking, dim others) is a permanent third column for a rarely used
   setting; it competes with the thing the page exists for.
 - The middle column shows a *preview* of a workspace, so the first click selects rather than acts.

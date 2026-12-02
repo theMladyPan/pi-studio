@@ -13,6 +13,7 @@ import { test } from "node:test";
  */
 
 const page = readFileSync(new URL("../public/index.html", import.meta.url), "utf8");
+const boardCss = readFileSync(new URL("../public/client/styles/board.css", import.meta.url), "utf8");
 const board = readFileSync(new URL("../public/client/board.js", import.meta.url), "utf8");
 const terminalSource = readFileSync(new URL("../public/client/terminal-drawer.js", import.meta.url), "utf8");
 const kontainerSource = readFileSync(new URL("../public/client/kontainer-drawer.js", import.meta.url), "utf8");
@@ -20,14 +21,42 @@ const kontainerCss = readFileSync(new URL("../public/client/kontainer-drawer.css
 const drawerCommonSource = readFileSync(new URL("../public/client/drawer-common.js", import.meta.url), "utf8");
 
 test("the page carries the drawer, its scrim, its stylesheet and the door in the toolbox", () => {
+	assert.match(page, /<link rel="stylesheet" href="\/client\/styles\/tokens\.css" \/>/, "the board links the shared roles first");
+	assert.match(page, /<link rel="stylesheet" href="\/client\/styles\/board\.css" \/>/, "the board's own sheet follows the shared roles");
 	assert.match(page, /<link rel="stylesheet" href="\/client\/kontainer-drawer\.css" \/>/, "the board links the drawer's own stylesheet");
+	// The order is the cascade: tokens, then board, then kontainer, then xterm at the foot of the page.
+	const tokensAt = page.indexOf("/client/styles/tokens.css");
+	const boardAt = page.indexOf("/client/styles/board.css");
+	const kontainerAt = page.indexOf("/client/kontainer-drawer.css");
+	const xtermAt = page.indexOf("/client/vendor/xterm.css");
+	assert.ok(tokensAt >= 0 && boardAt > tokensAt && kontainerAt > boardAt && xtermAt > kontainerAt, "tokens, board, kontainer and xterm link in that order");
 	assert.match(page, /<div id="kontainerScrim" hidden><\/div>/, "the scrim under the drawer");
 	assert.match(page, /<section id="kontainerDrawer" class="drawer-shell drawer-slide" aria-label="kontainer" inert>/, "the drawer itself, shut and inert until it rolls down");
 	// The door stands with the other three in the toolbox, so the menu opens and closes it like them.
 	assert.match(page, /id="toolboxMenu"[\s\S]*?id="kontainerBtn"[^>]*aria-controls="kontainerDrawer"[^>]*><span>kontainer<\/span><span class="hm-key">k<\/span>/, "the toolbox names the drawer and the key it answers");
 	// The roll is the shared furniture, so the open state is one body class in each of its two places.
-	assert.match(page, /body\.kontainer-open #kontainerDrawer,/, "the open selector list knows the drawer");
-	assert.match(page, /#gitDrawer, #gitScrim, #kontainerDrawer, #kontainerScrim,/, "and the reduced-motion list kills its roll too");
+	// Those rules live in the board sheet the page links, not in the page any more.
+	assert.match(boardCss, /body\.kontainer-open #kontainerDrawer,/, "the open selector list knows the drawer");
+	assert.match(boardCss, /#gitDrawer, #gitScrim, #kontainerDrawer, #kontainerScrim,/, "and the reduced-motion list kills its roll too");
+});
+
+test("board and Kontainer share palette and font roles while the terminal preserves its metrics", () => {
+	// Matching palette values alias onto the shared roles with the legacy literal as fallback.
+	assert.match(boardCss, /--bg: var\(--studio-color-page, #0d1117\);/, "board page aliases to the shared page role");
+	assert.match(boardCss, /--card: var\(--studio-color-panel, #161b22\);/, "board panel aliases to the shared panel role");
+	assert.match(boardCss, /--accent: var\(--studio-color-accent, #58a6ff\);/, "board accent aliases to the shared accent role");
+	assert.match(kontainerCss, /--k-bg: var\(--studio-color-page, #0d1117\);/, "kontainer page aliases to the shared page role");
+	assert.match(kontainerCss, /--k-bg-deep: var\(--studio-color-inset, #090d13\);/, "kontainer deep aliases to the shared inset role");
+	assert.match(kontainerCss, /--k-accent: var\(--studio-color-accent, #58a6ff\);/, "kontainer accent aliases to the shared accent role");
+	assert.match(boardCss, /--muted: var\(--studio-color-text-muted\);/, "board muted follows the shared role");
+	assert.match(kontainerCss, /--k-muted: var\(--studio-color-text-muted\);/, "detached Kontainer menus follow the same role");
+	assert.match(boardCss, /--mono: var\(--studio-font-mono\);/, "board mono uses the shared stack");
+	assert.match(kontainerCss, /--k-mono: var\(--studio-font-mono\);/, "Kontainer mono uses the same stack");
+	// The terminal shell keeps its own legacy face, read off the host it lives in.
+	assert.match(boardCss, /#termHost \{ --studio-font-mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; \}/, "the terminal host pins the shared mono role to its legacy stack");
+	// The icon faces are shared from tokens.css, so the board sheet carries no duplicate declarations.
+	assert.doesNotMatch(boardCss, /@font-face/, "the board sheet shares its icon faces from tokens.css");
+	assert.match(boardCss, /\.codicon \{ font-family: codicon;/, "the board sheet keeps the icon classes and glyphs");
 });
 
 test("the board imports the drawer, opens it with k and hands commands to the terminal", () => {
@@ -186,7 +215,7 @@ test("a right press on a card opens the node menu its kind answers to", () => {
 	assert.match(kontainerCss, /#kCtxMenu \.k-ctx-item:disabled \{ color:var\(--k-muted\)/, "an item that cannot act reads muted");
 	assert.match(kontainerCss, /#kCtxMenu \.k-ctx-item\.k-danger-item \{ color:var\(--k-red\); \}/, "and the one that removes reads red in the drawer's own palette");
 	// The tokens live on the drawer, so the menu carries them too and keeps its dark styling outside it.
-	assert.match(kontainerCss, /#kontainerDrawer, #kCtxMenu \{\n\s*--k-bg: #0d1117;[^\n]*--k-card: #161b22;/, "the palette is declared on the drawer and the menu alike");
+	assert.match(kontainerCss, /#kontainerDrawer, #kCtxMenu, \.k-ctx-sub \{[\s\S]*?--k-bg: var\(--studio-color-page, #0d1117\);[\s\S]*?--k-card: var\(--studio-color-panel, #161b22\);/, "the palette is declared on the drawer, the menu and its second level alike");
 	assert.match(kontainerCss, /#kCtxMenu, #kCtxMenu \*, #kCtxMenu \*::before, #kCtxMenu \*::after \{ box-sizing: border-box; \}/, "and the menu keeps the drawer's box model");
 	// One listener on the shared card decorator serves all three builders; no builder adds its own.
 	assert.match(kontainerSource, /function focusClasses\(card, id, related\) \{[\s\S]*?card\.addEventListener\("contextmenu"/, "the shared card decorator listens for the right press");
@@ -213,7 +242,7 @@ test("a right press opens the menu without the selection or the inspector follow
 	assert.match(handler, /ctxOpen\(/, "it opens the menu on the node it read");
 	// Every item runs against the copy the menu held at the press, never against a selection.
 	assert.match(kontainerSource, /ctxHeld = \{ kind, id: entity\.id, node: \{ \.\.\.entity \} \};/, "the menu keeps its own snapshot of the node");
-	assert.match(kontainerSource, /const item = CTX_MENUS\[held\.kind\]\?\.\(held\.node\)\.find\(\(one\) => one\.id === id\);/, "and every press runs against that snapshot");
+	assert.match(kontainerSource, /for \(const one of CTX_MENUS\[ctxHeld\.kind\]\?\.\(ctxHeld\.node\) \?\? \[\]\) \{/, "and every press runs against that snapshot");
 	for (const kind of ["image", "container", "port", "network", "volume", "source"]) {
 		const table = kontainerSource.match(new RegExp(`function ${kind}Ctx\\([^)]*\\) \\{[\\s\\S]*?\\n  \\}`))?.[0];
 		assert.ok(table, `the ${kind} table is found whole`);
@@ -234,8 +263,8 @@ test("Escape and a press outside put the node menu away before the tools and the
 	// The drawer's own Escape order: a sheet, then the node menu, then the tools, the filter, the selection.
 	assert.match(kontainerSource, /if \(!sheet\.hidden\) \{ sheet\.hidden = true; return true; \}\n\s*if \(!ctxMenu\.hidden\) \{[^\n]*ctxClose\(\);[^\n]*return true; \}\n\s*if \(!toolsMenu\.hidden\)/, "the sheet goes first, the node menu second, the tools third");
 	assert.match(kontainerSource, /if \(!ctxMenu\.hidden\) \{[^\n]*const id = ctxHeld\?\.id \?\? state\.selected\?\.id;[^\n]*focusNode\(id\);[^\n]*return true; \}/, "and the keyboard comes back to the card the menu was opened on");
-	assert.match(kontainerSource, /document\.addEventListener\("pointerdown", \(event\) => \{\n\s*if \(ctxMenu\.hidden\) return;\n\s*if \(event\.target\.closest\?\.\("#kCtxMenu"\)\) return;\n\s*ctxClose\(\);/, "a press anywhere else closes it, the files menu's own shape");
-	assert.match(kontainerSource, /if \(event\.key === "Tab"\) \{ ctxClose\(\); return; \}/, "Tab puts it away");
+	assert.match(kontainerSource, /document\.addEventListener\("pointerdown", \(event\) => \{\n\s*if \(ctxMenu\.hidden\) return;\n\s*if \(event\.target\.closest\?\.\("#kCtxMenu"\) \|\| event\.target\.closest\?\.\("\.k-ctx-sub"\)\) return;\n\s*ctxClose\(\);/, "a press anywhere else closes it, the files menu's own shape");
+	assert.match(kontainerSource, /if \(event\.key === "Tab"\) \{ ctxClose\(\); return true; \}/, "Tab puts it away");
 	assert.match(kontainerSource, /const step = event\.key === "ArrowDown" \? 1 : -1;\n\s*buttons\[\(at \+ step \+ buttons\.length\) % buttons\.length\]\?\.focus\(\);/, "the two arrows walk the items that can act");
 });
 
@@ -348,13 +377,34 @@ test("sourceCtx runs against the snapshot, and only preview opens the inspector"
 	assert.doesNotMatch(table, /state\.selected/, "the source menu reads no selection");
 	assert.match(table, /\{ id: "openFile", label: "open file", run: \(\) => openSourceFile\(src\.relPath\) \}/, "open file hands the path to the board");
 	assert.match(table, /\{ id: "copyPath", label: "copy path", run: \(\) => copyText\(src\.relPath\) \}/, "and copies it");
-	assert.match(table, /action: "compose\.up", file: src\.relPath/, "compose up names the file");
-	assert.match(table, /action: "compose\.restart", file: src\.relPath/, "restart does too");
-	assert.match(table, /action: "compose\.down", file: src\.relPath/, "down does too");
-	assert.match(table, /disabled: src\.unbuilt, hint: "no stack containers are up"/, "down says why it is greyed on an unbuilt stack");
+	assert.match(table, /\{ id: "up", label: "compose up", hint: "four ways to start this stack", children: \[/, "up is a verb family, not a single press");
+	assert.match(table, /\{ id: "upDetached", label: "up -d"/, "the first child is today's default");
+	assert.match(table, /action: "compose\.up", file: src\.relPath, build: true/, "up -d --build asks the server to rebuild");
+	assert.match(table, /execToTerminal\(\{ mode: "compose-up", composeFile: src\.relPath, build: true \}\)/, "attached up --build goes to the terminal");
+	assert.match(table, /action: "compose\.restart", file: src\.relPath/, "restart names the file");
+	assert.match(table, /\{ id: "down", label: "compose down", danger: true, disabled: src\.unbuilt/, "down is a family too, greyed on an unbuilt stack");
+	assert.match(table, /action: "compose\.down", file: src\.relPath, volumes: true, rmi: "local"/, "the full clean carries both flags");
 	assert.match(table, /execToTerminal\(\{ mode: "compose-logs", composeFile: src\.relPath \}\)/, "logs go to the terminal");
-	assert.match(table, /openSheet\("build", \{ dockerfile: src\.relPath, context: src\.dir === "\.\/" \? "\." : src\.dir\.replace/, "a build opens the sheet prefilled, context and all");
+	assert.match(table, /\{ id: "build", label: "build image", hint: "two ways to build this image", children: \[/, "a dockerfile's build is a family as well");
+	assert.match(table, /openSheet\("build", \{ dockerfile: src\.relPath, context: src\.dir === "\.\/" \? "\." : src\.dir\.replace/, "build opens the sheet prefilled, context and all");
 	assert.match(table, /noCache: true/, "and the no-cache build carries it");
+});
+
+test("the node menu opens a second level beside the parent row", () => {
+	assert.match(kontainerSource, /function ctxSubOpen\(item, anchor\) \{/, "the second level has a builder");
+	assert.match(kontainerSource, /button\.setAttribute\("aria-haspopup", "true"\)\;/, "a parent says it has more");
+	assert.match(kontainerSource, /button\.append\(el\("span", "k-ctx-arrow", "▸"\)\);/, "and shows the arrow");
+	assert.match(kontainerSource, /button\.addEventListener\("mouseenter", \(\) => ctxSubOpen\(item, button\)\);/, "hover opens it");
+	assert.match(kontainerSource, /event\.key === "ArrowRight"/, "the right arrow opens it from the keyboard");
+	assert.match(kontainerSource, /event\.key === "ArrowLeft" && root === ctxSub/, "and the left arrow steps back");
+	assert.match(kontainerSource, /const child = one\.children\?\.find\(\(c\) => c\.id === id\);/, "leaf ids are found inside families");
+	assert.match(kontainerSource, /if \(!item \|\| item\.disabled \|\| !item\.run\) return;/, "a parent row itself never runs");
+	assert.match(kontainerSource, /if \(item\.hint\) button\.title = item\.hint;/, "every row carries its tooltip");
+	assert.match(kontainerSource, /let ctxSubSkipFocus = false;/, "returning from a level does not reopen it");
+	assert.match(kontainerSource, /button\.addEventListener\("focus", \(\) => ctxSubClose\(\)\);/, "moving to a plain row puts the level away");
+	assert.match(kontainerSource, /five ways to stop this stack/, "the down tooltip counts its children");
+	assert.match(kontainerCss, /#kontainerDrawer, #kCtxMenu, \.k-ctx-sub \{/, "the second level carries the drawer's palette");
+	assert.match(kontainerCss, /\.k-ctx-sub \{ position:fixed;/, "the second level is positioned like the menu");
 });
 
 test("the image menu runs a disposable shell in the terminal drawer", () => {

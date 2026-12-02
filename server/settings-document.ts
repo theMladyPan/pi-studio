@@ -15,9 +15,10 @@ import { CARD_AUDIENCE, CARD_DEFAULTS, CARD_LEVELS, CARD_VERBOSITY } from "./car
 import { PATH_NAMES, PROMPT_FOLDERS, promptFiles } from "./child/modes.ts";
 import { AGENTS_FILE, STUDIO_FILE } from "./workspace-prompt.ts";
 import { CHILD_INTEGRATION, INTEGRATION_DEFAULT } from "./integration.ts";
-import { NAME_MODEL, THINKING_LEVELS } from "./models.ts";
+import { THINKING_LEVELS } from "./models.ts";
 import { programOnPath } from "./paths.ts";
 import { LOOPBACK, localAddresses } from "./listen.ts";
+import type { AudioSettings } from "./dictation.ts";
 
 /**
  * The picker a leaf opens. A `select` says a value is one of a list, not what the list means, so the panel
@@ -44,18 +45,20 @@ export type SettingsPick =
  *
  * `write` is how a change goes back: the route, and a body written as a template. `@value` is the
  * control's value, `@head` and `@rest` are the two halves of `String(value).split(split)` taken at the
- * first occurrence only (`klotilda/deepseek-ai/…` is a provider and a model, and the model keeps its
+ * first occurrence only (`provider/family/model` is a provider and a model, and the model keeps its
  * slash), and any other string in the body is a literal. One client function sends every leaf because of
  * that.
  */
 export type SettingsField = {
 	id: string;
 	label: string;
-	type: "combo" | "select" | "toggle" | "list" | "prompt" | "prose" | "multi" | "button";
+	type: "combo" | "select" | "toggle" | "list" | "prompt" | "prose" | "multi" | "button" | "credential";
 	value: string | boolean | string[];
 	pick?: SettingsPick;
 	/** The ids a picker offers, where the daemon already knows them. */
 	options?: string[];
+	/** Keep a dropdown even when there are few options. */
+	nativeSelect?: boolean;
 	/** The words a picker shows beside those ids, where an id alone says too little. */
 	labels?: string[];
 	/** A route the field reads from instead: the model catalogue, this machine's tools, a prompt's file. */
@@ -77,6 +80,8 @@ export type SettingsField = {
 	browse?: string;
 	help?: string;
 	placeholder?: string;
+	/** Masked suffix preview for a credential; never a value to prefill the input. */
+	credentialHint?: string;
 	write?: { route: string; method?: "POST"; body: Record<string, string> };
 };
 
@@ -130,6 +135,9 @@ type SettingsValues = Partial<{
 	showCharts: string;
 	showReferences: string;
 	publish?: { hosts: string[]; allowPlainHttp: boolean };
+	audio?: AudioSettings;
+	transcriptionModelOptions?: string[];
+	openAiKeyHint?: string;
 }>;
 
 /**
@@ -331,11 +339,45 @@ function generalGroup(values: SettingsValues): SettingsGroup {
 	};
 }
 
+function audioGroup({ audio, transcriptionModelOptions: models = [] }: SettingsValues): SettingsGroup {
+	return {
+		id: "audio",
+		label: "audio",
+		help: "OpenAI only · manage the credential under API keys",
+		fields: [{
+			id: "transcriptionModel",
+			label: "transcription model",
+			type: "select",
+			pick: "options",
+			nativeSelect: true,
+			value: audio?.transcriptionModel ?? "",
+			options: ["", ...models],
+			labels: ["Off", ...models],
+			help: "Choose an OpenAI live transcription model, or Off to disable dictation.",
+			write: { route: "/settings/audio", body: { transcriptionModel: "@value" } },
+		}],
+	};
+}
+
+function apiKeysGroup({ audio, openAiKeyHint }: SettingsValues): SettingsGroup {
+	return {
+		id: "apiKeys",
+		label: "API keys",
+		fields: [{
+			id: "openAiKey",
+			label: "OpenAI dictation key",
+			type: "credential",
+			value: audio?.keyConfigured ?? false,
+			credentialHint: audio?.keyConfigured ? openAiKeyHint : undefined,
+			help: "Used by Studio for dictation only. The saved key is never displayed.",
+			write: { route: "/settings/api-keys/openai", body: { key: "@value" } },
+		}],
+	};
+}
+
 export function settingsDocument({ scope, values, title, subtitle, foot }: SettingsInput): SettingsDocument {
 	const write = (id: string) => writeFor(scope, id);
-	// The helper model's own default, split at the first slash the way a chosen value is.
-	const [nameProvider, ...nameRest] = NAME_MODEL.split("/");
-	const nameId = nameRest.join("/");
+	const modelValue = (provider?: string, model?: string) => provider && model ? `${provider}/${model}` : "";
 	return {
 		version: 1,
 		scope,
@@ -343,7 +385,7 @@ export function settingsDocument({ scope, values, title, subtitle, foot }: Setti
 		subtitle,
 		foot,
 		groups: [
-			...(scope === "defaults" ? [generalGroup(values)] : []),
+			...(scope === "defaults" ? [generalGroup(values), apiKeysGroup(values), audioGroup(values)] : []),
 			{
 				id: "thread",
 				label: "thread",
@@ -357,7 +399,8 @@ export function settingsDocument({ scope, values, title, subtitle, foot }: Setti
 						pick: "model",
 						source: "/models",
 						split: "/",
-						value: `${values.provider ?? ""}/${values.model ?? ""}`,
+						value: modelValue(values.provider, values.model),
+						placeholder: "choose a model",
 						write: write("model"),
 					},
 					{
@@ -367,12 +410,8 @@ export function settingsDocument({ scope, values, title, subtitle, foot }: Setti
 						pick: "model",
 						source: "/models",
 						split: "/",
-						// No naming model at all (an empty NAME_MODEL and no choice): an empty control, not a bogus "/".
-						value: (() => {
-							const hp = values.helperProvider || nameProvider;
-							const hm = values.helperModel || nameId;
-							return hp && hm ? `${hp}/${hm}` : "";
-						})(),
+						value: modelValue(values.helperProvider, values.helperModel),
+						placeholder: "not assigned",
 						help: "the model that names a thread and drafts a commit message",
 						write: write("helperModel"),
 					},
@@ -511,7 +550,7 @@ export function settingsDocument({ scope, values, title, subtitle, foot }: Setti
 						// carries no route to write and the page answers what it is doing. It still arrives as a
 						// leaf, so the row is the same switch as `dim others` beside it.
 						value: true,
-						help: "the small map of the whole board, with the window you are looking through on it (m)",
+						help: "the small map of the whole board, with the window you are looking through on it",
 					},
 				],
 			},

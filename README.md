@@ -56,6 +56,11 @@ without reading the English. `--json` prints the same report as data. The three 
 shell would start the command with, git for the repository features, and the pi install a thread is
 started from. The graph needs none of them to be found: its page and its client are part of the app.
 
+In the home screen’s **Settings**, choose a **model** for threads on new boards. On an existing board,
+use the board’s Settings for new threads or the model chip to change a specific thread. Studio does
+not ship a model assignment. The **helper model** is optional: without one, threads use their opening
+words as a title, and model-assisted Git actions are unavailable.
+
 ### From a checkout
 
 ```bash
@@ -181,6 +186,82 @@ version folders stay on disk, and a running daemon keeps running on the old one 
 `uninstall` refuses while a managed copy is running and removes only what it installed: the version
 folders and the launcher. Boards, sessions, prompt edits, the cloned source, Node and `pi` all stay
 where they are. None of this uses `sudo` and none of it edits `PATH`.
+
+## Dictate into a thread draft
+
+Dictation is **Off** by default and currently implemented only for OpenAI. It is unreleased; a
+paid OpenAI session and real-device mobile tests are still pending. Dictation does not change the
+thread's model.
+
+**Before you enable it:** Studio relays microphone audio to OpenAI while you record, before you
+press **Send**. OpenAI may bill your API project separately from any chat subscription and may
+retain audio under its [API data controls](https://developers.openai.com/api/docs/guides/your-data).
+Not sending the draft does not undo the audio already relayed.
+The Logs panel shows dictation session outcomes, timings, and failure categories, not audio, draft
+transcripts, credentials, or raw provider errors.
+
+1. In **Crossroads → Settings → API keys**, add a dedicated OpenAI key. Use Studio's own HTTPS
+   listener or a signed-in tab on local loopback; a TLS-terminating reverse proxy is not accepted for
+   key changes. You can replace or remove the key there without restarting. **Configured** means Studio
+   can read the key locally; it does not verify your OpenAI key or model. On the same secure
+   connection, the API keys section shows a recognized prefix and the last four characters for
+   keys long enough to mask safely; the rest of the key is never shown.
+
+   For shell provisioning instead, run on the Studio host as the daemon's user. The
+   daemon reads `audio/openai.key` in its global state directory, not Pi's credentials or the service
+   environment. The default is `~/.local/state/pi-studio/audio/openai.key`; use the daemon's actual
+   state directory if it uses an absolute `XDG_STATE_HOME` (with the `pi-studio` subdirectory),
+   `--state`, or `PI_STUDIO_STATE`. The state directory must belong to the daemon user and must not
+   be writable by group or others. The `audio` directory must be private, and `openai.key` must be a
+   regular file owned by the daemon user, with mode `0600` and no links.
+
+   In Bash on Linux, paste the key at the hidden prompt, not into a command or shell history:
+
+   ```bash
+   (
+     set +x
+     set +a
+     set -e
+     umask 077
+     state_dir="$HOME/.local/state/pi-studio"  # Change this if your daemon uses another state directory.
+     audio_dir="$state_dir/audio"
+     [[ ! -L "$audio_dir" ]]
+     install -d -m 700 -- "$audio_dir"
+     tmp=$(mktemp "$audio_dir/.openai.key.XXXXXX")
+     trap 'rm -f -- "$tmp"' EXIT
+     unset audio_key
+     IFS= read -rsp 'OpenAI API key: ' audio_key
+     printf '\n' >&2
+     [[ -n "$audio_key" ]]
+     printf '%s\n' "$audio_key" > "$tmp"
+     unset audio_key
+     mv -fT -- "$tmp" "$audio_dir/openai.key"
+   )
+   ```
+
+2. In **Crossroads → Settings → Audio → Transcription model**, select the bundled OpenAI live
+   transcription model. Studio lists it out of the box and never selects it for you. Choose **Off**
+   to disable dictation. No model list file is required.
+
+   To offer additional [compatible Realtime models](https://developers.openai.com/api/docs/guides/realtime-transcription),
+   the daemon user can add a JSON array of `openai/<model-id>` strings to `audio/models.json` in
+   Studio's state directory. Use a private `audio` directory (mode `0700`) and a file that group and
+   other users cannot write. Reopen Settings to pick up changes. An existing model outside the list
+   stays selected until you change it.
+3. Open or reload the board in a browser with microphone support. Plain HTTP works on loopback
+   (`localhost` or `127.0.0.1`) in the browser running on the daemon machine. From another device,
+   use HTTPS with a certificate the browser trusts; plain LAN HTTP cannot capture the microphone.
+   If you use a reverse proxy, it must forward WebSocket upgrades.
+
+On desktop, click the mic in the thread composer to start and click again to stop. Or activate a
+thread card and hold bare `m` while no editor has focus; release it to stop. On mobile, hold the
+44 × 44 CSS-pixel mic button and release to stop, even if your finger has moved off it. Allow
+microphone access when prompted and wait for the **recording** status before speaking.
+
+The final transcript is appended to the current editable draft, including any text you typed while
+recording. Review it and press **Send** yourself; stopping never sends a message to the thread.
+Bare `m` no longer toggles the minimap, even with dictation off. The map is still under
+**Board settings → Canvas → Overview map**.
 
 ## What lives where
 
@@ -358,6 +439,11 @@ release before publishing it as the latest. The notes it publishes are the dated
 for that version: a version without one, or whose notes still carry a thread marker such as
 `[t-c70e4c65]`, is refused rather than published with a placeholder. A published version is never
 replaced: a broken release is repaired with a new version.
+
+## FAQ
+
+**Settings says "could not read the settings document from the daemon: forbidden" — and `/workspaces` and `/events` return 403 too?**
+The browser has no session cookie for that hostname. The token link trades the token for a 30-day cookie per hostname; opening the board without it, or on a different host or port than the one you signed in on, leaves the data routes with nothing to check against and they answer 403. Open the token link (printed at boot, also kept in `daemon.json`) through the exact address you will keep using, once per address.
 
 ## Layout
 
