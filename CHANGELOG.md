@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+- feat: Switch Source Control between a flat list and a folder tree, select files across staged and unstaged changes, and act on the selection or the whole checkout. Discard previews exactly what will be restored or deleted before making changes; the Logs drawer records each command and its result. [t-808925a5]
+
 ## [0.12.0] - 2026-12-02
 
 - feat: Make the file editor panel resizable — a corner grip drags the source/preview modal to any size, double-click returns it to the size it opened with, and the text surface and previews follow the panel because they already flex to fill it.

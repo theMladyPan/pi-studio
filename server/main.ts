@@ -45,7 +45,7 @@ import { onGitInit, onGitMsg, onGitPage } from "./routes/gitgraph.ts";
 import { onPluginRegistry, onPluginReload, onVisualFile, onVisualPanels, onVisualRequest, VISUAL_PREFIX } from "./routes/plugins.ts";
 import { onKontainerAction, onKontainerDetail, onKontainerDf, onKontainerEvents, onKontainerState, onKontainerStats } from "./routes/kontainer.ts";
 import { onCommand } from "./routes/board/command.ts";
-import { onSourceControlCommit, onSourceControlConflict, onSourceControlContinue, onSourceControlDiff, onSourceControlDiscard, onSourceControlFileAtHead, onSourceControlIgnore, onSourceControlMessage, onSourceControlResolve, onSourceControlStage, onSourceControlStatus, onSourceControlUnstage } from "./routes/board/source-control.ts";
+import { onSourceControlCommit, onSourceControlConflict, onSourceControlContinue, onSourceControlDiff, onSourceControlDiscard, onSourceControlDiscardPreview, onSourceControlFileAtHead, onSourceControlIgnore, onSourceControlMessage, onSourceControlResolve, onSourceControlStage, onSourceControlStatus, onSourceControlUnstage } from "./routes/board/source-control.ts";
 import { attachTerminal, stopAllTerminals, terminalSize } from "./terminal.ts";
 import { logPluginLine, tapDaemon } from "./logs.ts";
 import { onLog, onLogs, onLogsStream } from "./routes/logs.ts";
@@ -1070,7 +1070,7 @@ function requestHandler(req, res) {
 				// One message from the Git Graph page, answered with the replies it earned. Not in THREAD_ROUTES:
 				// this route runs git in the human's checkouts, and a child reports in its last message instead.
 				"/git/msg": onGitMsg,
-				// The source control drawer's four changes. None is in THREAD_ROUTES: a child reports in
+				// Source control actions are not in THREAD_ROUTES: a child reports in
 				// its last message instead of staging or committing in the human's checkout.
 				"/source-control/stage": onSourceControlStage,
 				"/source-control/unstage": onSourceControlUnstage,
@@ -1078,6 +1078,7 @@ function requestHandler(req, res) {
 				"/source-control/message": onSourceControlMessage,
 				"/source-control/resolve": onSourceControlResolve,
 				"/source-control/continue": onSourceControlContinue,
+				"/source-control/discard/preview": onSourceControlDiscardPreview,
 				"/source-control/discard": onSourceControlDiscard,
 				"/source-control/ignore": onSourceControlIgnore,
 				// The kontainer drawer's one change: compose, build, tag, push, pull and prune. None is in

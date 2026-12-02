@@ -151,12 +151,34 @@
       </div>
       <p class="sc-note" id="scNote" role="status"></p>
     </div>
-    <div class="sc-group" id="scMergeHead" hidden><span>Merge Changes</span><b id="scMergeCount"></b></div>
-    <div class="sc-list" id="scMerge"></div>
-    <div class="sc-group" id="scStagedHead"><span>Staged Changes</span><b id="scStagedCount"></b><button type="button" id="scUnstageAll" title="unstage every staged file">− all</button></div>
-    <div class="sc-list" id="scStaged"></div>
-    <div class="sc-group"><span>Changes</span><b id="scChangesCount"></b><button type="button" id="scStageAll" title="stage every changed file">+ all</button></div>
-    <div class="sc-list" id="scChanges"></div>
+    <div class="sc-tools">
+      <span class="sc-views" role="group" aria-label="Source control view">
+        <button type="button" class="studio-control" id="scFlat" aria-pressed="true">Flat</button>
+        <button type="button" class="studio-control" id="scTree" aria-pressed="false">Tree</button>
+      </span>
+      <button type="button" class="studio-control" id="scLogs" title="Open the Logs drawer for source control results">Logs</button>
+    </div>
+    <div class="sc-tools">
+      <button type="button" class="studio-control" id="scSelectAll" title="Select staged and unstaged files, including collapsed folders">Select all</button>
+      <button type="button" class="studio-control" id="scClear" disabled>Clear</button>
+      <span id="scPicked" role="status">0 selected</span>
+    </div>
+    <div class="sc-tools sc-selection" id="scSelectedActions" hidden>
+      <button type="button" class="studio-control" id="scStageSelected">Stage selected</button>
+      <button type="button" class="studio-control" id="scUnstageSelected">Unstage selected</button>
+      <button type="button" class="studio-control sc-danger" id="scDiscardSelected">Discard selected…</button>
+    </div>
+    <div class="sc-tools sc-destructive">
+      <button type="button" class="studio-control sc-danger" id="scDiscardAll" title="Preview discarding all staged and unstaged changes in the checkout">Discard all…</button>
+    </div>
+    <div class="sc-files">
+      <div class="sc-group" id="scMergeHead" hidden><span>Merge Changes</span><b id="scMergeCount"></b></div>
+      <div class="sc-list" id="scMerge"></div>
+      <div class="sc-group" id="scStagedHead"><span>Staged Changes</span><b id="scStagedCount"></b><button type="button" id="scUnstageAll" title="Unstage every staged file in the checkout">Unstage all</button></div>
+      <div class="sc-list" id="scStaged"></div>
+      <div class="sc-group"><span>Changes</span><b id="scChangesCount"></b><button type="button" id="scStageAll" title="Stage every unstaged file in the checkout">Stage all</button></div>
+      <div class="sc-list" id="scChanges"></div>
+    </div>
   </section>
   <section class="drawer" id="drawerSearch" aria-label="search" tabindex="-1">
     <div id="searchPane">

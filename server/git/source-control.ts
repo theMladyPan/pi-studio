@@ -22,12 +22,12 @@
  * Writes in this file are serialised per repository by a small guard: one git change at a time, and
  * a second press while one is in flight is refused with a reason rather than queued behind it.
  */
-import { createHash } from "node:crypto";
-import { existsSync, lstatSync, readFileSync, realpathSync, statSync } from "node:fs";
-import { chmod, rm, writeFile, rename } from "node:fs/promises";
+import { createHash, randomUUID } from "node:crypto";
+import { constants, lstatSync, readFileSync, realpathSync, statSync } from "node:fs";
+import { chmod, open, rm, writeFile, rename } from "node:fs/promises";
+import type { Stats } from "node:fs";
 import { fileAtHead, sourceDiff } from "./gitgraph/view.ts";
-import { join } from "node:path";
-import { randomUUID } from "node:crypto";
+import { isAbsolute, join, relative, sep } from "node:path";
 import { runGit } from "./exec.ts";
 import { piCli } from "../child/argv.ts";
 import { runOneShot } from "../child/one-shot.ts";
@@ -46,6 +46,10 @@ export type ScStatus = {
 	prefix: string;
 	branch: string;
 	detached: boolean;
+	checkoutId: string;
+	head: string | null;
+	stagedSnapshot: string;
+	changesSnapshot: string;
 	staged: ScFile[];
 	changes: ScFile[];
 	conflicts: ScConflict[];
@@ -55,6 +59,9 @@ export type ScStatus = {
 
 /** A call that can fail in a sentence a human can act on. */
 export type ScOutcome = { ok: true; status: ScStatus } | { ok: false; error: string };
+export type ScBatchResult =
+	| { ok: true; count: number; status: ScStatus }
+	| { ok: false; error: string; state: "refused" | "incomplete" | "refresh-failed"; status?: ScStatus; count?: number; completed?: string[]; uncertain?: string[]; unattempted?: string[] };
 export type ScCommitOutcome = { ok: true; message: string } | { ok: false; error: string };
 export type ScConflictRead = { ok: true; path: string; mergeId: string; content: string; version: string } | { ok: false; error: string };
 
@@ -62,16 +69,20 @@ export type ScConflictRead = { ok: true; path: string; mergeId: string; content:
 const DRAFT_DIFF_CHARS = 4000;
 /** How many files a draft may name before it starts naming folders instead. */
 const DRAFT_FILE_NAMES = 40;
-/** One request may move this many paths. Beyond it the request is a script, not a press. */
-const MAX_BATCH = 500;
+/** Bound the input, preview, and work, not the operating system's command line. */
+const MAX_BATCH = 10_000;
+const MAX_PATH_BYTES = 512 * 1024;
+const MAX_DISCARD_BYTES = 8 * 1024 ** 3;
+const DISCARD_CHECK_MS = 30_000;
+const DISCARD_TTL_MS = 5 * 60_000;
+const MAX_DISCARD_PLANS = 32;
+const PATHS_FROM_STDIN = ["--pathspec-from-file=-", "--pathspec-file-nul"];
 /** A draft that takes longer than this is not a draft, it is a wait. */
 const DRAFT_TIMEOUT_MS = 60_000;
 /** A draft's answer is one line; anything past this is not one line. */
 const DRAFT_BYTES = 64 * 1024;
 /** The editor ceiling a resolved file must fit under, the same one the files editor holds. */
 const MAX_FILE_BYTES = 512 * 1024;
-/** The empty tree, which un-staging from an unborn HEAD restores from: there is no HEAD to restore from. */
-const EMPTY_TREE = "4b825dc642cb6eb9a060e54bf8d69288fbee4904";
 
 /** Repositories with a git change in flight in this process, keyed by their root. */
 const inFlight = new Set<string>();
@@ -83,10 +94,15 @@ function holdWrite(root: string): { ok: true } | { ok: false; error: string } {
 	return { ok: true };
 }
 
+function probe(root: string, args: string[], expectedExit?: number) {
+	return runGit(root, args, { kind: "read", probe: { expectedExit } });
+}
+
 /** The repository root for a folder, or null when the folder is not in one. */
 async function toplevel(folder: string): Promise<string | null> {
-	const found = await runGit(folder, ["rev-parse", "--show-toplevel"], { kind: "read" });
-	return found.ok && found.stdout.toString().trim() ? found.stdout.toString().trim() : null;
+	const found = await probe(folder, ["rev-parse", "--show-toplevel"]);
+	if (!found.ok) return null;
+	try { return realpathSync(found.stdout.toString().replace(/\r?\n$/, "")); } catch { return null; }
 }
 
 /**
@@ -98,23 +114,21 @@ export function cleanPaths(input: unknown): { ok: true; paths: string[] } | { ok
 	if (!Array.isArray(input)) return { ok: false, error: "a list of files is needed" };
 	if (!input.length) return { ok: false, error: "no files were picked" };
 	if (input.length > MAX_BATCH) return { ok: false, error: `too many files in one press: ${MAX_BATCH} at most` };
-	const paths: string[] = [];
-	for (const one of input) {
-		if (typeof one !== "string" || !one.trim()) return { ok: false, error: "a file name is not a name" };
-		const path = one;
+	const paths = new Set<string>();
+	let bytes = 0;
+	for (const path of input) {
+		if (typeof path !== "string" || !path.trim()) return { ok: false, error: "a file name is not a name" };
 		const segments = path.split("/");
-		if (/[\0-\x1f\x7f]/.test(path) || path.startsWith("/") || /^[A-Za-z]:/.test(path) || segments.some((part) => part === ".." || part === ".git" || part === "")) {
+		if (/[\0-\x1f\x7f]/.test(path) || isAbsolute(path) || /^[A-Za-z]:/.test(path) || (sep !== "/" && path.includes(sep)) || segments.some((part) => part === ".." || part === "." || part === ".git" || part === "")) {
 			return { ok: false, error: `that is not a file in this repository: ${path}` };
 		}
-		if (!paths.includes(path)) paths.push(path);
+		if (!paths.has(path)) {
+			bytes += Buffer.byteLength(path) + 1;
+			if (bytes > MAX_PATH_BYTES) return { ok: false, error: "file paths exceed the batch size limit" };
+			paths.add(path);
+		}
 	}
-	return { ok: true, paths };
-}
-
-/** The letter a porcelain row wears, with an untracked file named the way the panel names it. */
-function kindOf(x: string, y: string): string {
-	if (x === "?" || y === "?") return "U";
-	return x !== " " && x !== "?" ? x : y;
+	return { ok: true, paths: [...paths] };
 }
 
 /** Whether a porcelain row is an unmerged one: a `U` anywhere, or both sides added/deleted it. */
@@ -124,13 +138,13 @@ function unmergedOf(x: string, y: string): boolean {
 
 /** The conflicts as the index holds them: one entry per unmerged path, stages 1 (base), 2, 3. */
 async function conflictsOf(root: string): Promise<{ ok: true; conflicts: ScConflict[] } | { ok: false; error: string }> {
-	const listed = await runGit(root, ["ls-files", "-u", "-z"], { kind: "read" });
-	if (!listed.ok) return { ok: false, error: listed.stderr || "git could not read the conflicts" };
+	const listed = await probe(root, ["ls-files", "-u", "-z"]);
+	const rows = listed.ok ? nulRecords(listed.stdout) : null;
+	if (!rows) return { ok: false, error: listed.stderr || "git could not read the conflicts" };
 	const byPath = new Map<string, ScConflict>();
-	for (const entry of listed.stdout.toString().split("\0")) {
-		if (!entry) continue;
+	for (const entry of rows) {
 		const tab = entry.indexOf("\t");
-		if (tab < 0) continue;
+		if (tab < 0) return { ok: false, error: "git returned an unreadable conflict entry" };
 		const [mode, oid, stage] = entry.slice(0, tab).split(" ");
 		const path = entry.slice(tab + 1);
 		let conflict = byPath.get(path);
@@ -146,82 +160,112 @@ async function conflictsOf(root: string): Promise<{ ok: true; conflicts: ScConfl
 	return { ok: true, conflicts: [...byPath.values()].sort((a, b) => a.path.localeCompare(b.path)) };
 }
 
-/** Which sequencer in progress owns this checkout, read from the administrative files git names. */
-async function operationOf(root: string): Promise<{ operation: ScStatus["operation"]; merge: ScStatus["merge"] }> {
-	const gitPath = async (name: string): Promise<string | null> => {
-		const found = await runGit(root, ["rev-parse", "--path-format=absolute", "--git-path", name], { kind: "read" });
-		return found.ok && found.stdout.toString().trim() ? found.stdout.toString().trim() : null;
+function missing(error: unknown): boolean {
+	return (error as NodeJS.ErrnoException)?.code === "ENOENT";
+}
+
+/** Never mistake a failed repository read for an idle checkout. */
+async function operationOf(root: string): Promise<{ operation: ScStatus["operation"]; merge: ScStatus["merge"]; error?: string }> {
+	const names = ["MERGE_HEAD", "MERGE_MSG", "rebase-merge", "rebase-apply", "CHERRY_PICK_HEAD", "REVERT_HEAD", "sequencer"];
+	const there = (path: string) => {
+		try { return Boolean(lstatSync(path)); } catch (error) { if (missing(error)) return false; throw error; }
 	};
-	const read = (path: string | null): string => {
-		if (!path) return "";
-		try {
-			return readFileSync(path, "utf8").trim();
-		} catch {
-			return "";
+	try {
+		const found = await probe(root, ["rev-parse", "--path-format=absolute", ...names.flatMap((name) => ["--git-path", name])]);
+		const paths = found.stdout.toString().replace(/\r?\n$/, "").split(/\r?\n/);
+		if (!found.ok || paths.length !== names.length || paths.some((path) => !isAbsolute(path))) throw new Error(found.stderr || "git could not check for an operation in progress");
+		const [mergeHead, mergeMsg, rebaseMerge, rebaseApply, cherryPick, revert, sequencer] = paths;
+		if (there(mergeHead)) {
+			const head = readFileSync(mergeHead, "utf8").trim();
+			const message = there(mergeMsg) ? readFileSync(mergeMsg, "utf8").trim() : "";
+			return { operation: "merge", merge: { id: createHash("sha256").update(head).digest("hex").slice(0, 16), message } };
 		}
-	};
-	const [mergeHead, rebaseMerge, rebaseApply, cherryPick, revert] = await Promise.all([
-		gitPath("MERGE_HEAD"),
-		gitPath("rebase-merge"),
-		gitPath("rebase-apply"),
-		gitPath("CHERRY_PICK_HEAD"),
-		gitPath("REVERT_HEAD"),
-	]);
-	if (mergeHead && read(mergeHead)) {
-		const message = read(await gitPath("MERGE_MSG"));
-		const head = read(mergeHead);
-		return { operation: "merge", merge: { id: createHash("sha256").update(head).digest("hex").slice(0, 16), message } };
+		if (there(rebaseMerge) || there(rebaseApply)) return { operation: there(join(rebaseApply, "applying")) ? "am" : "rebase", merge: null };
+		if (there(revert)) return { operation: "revert", merge: null };
+		if (there(cherryPick) || there(sequencer)) return { operation: "cherry-pick", merge: null };
+		return { operation: null, merge: null };
+	} catch (error) {
+		return { operation: null, merge: null, error: (error as Error).message };
 	}
-	// `git rev-parse --git-path` prints the path whether or not the file exists, so existence is
-	// the `existsSync` question, never the path's truthiness.
-	if ((rebaseMerge && existsSync(rebaseMerge)) || (rebaseApply && existsSync(rebaseApply)))
-		return { operation: rebaseApply && existsSync(join(rebaseApply, "applying")) ? "am" : "rebase", merge: null };
-	if (cherryPick && existsSync(cherryPick)) return { operation: "cherry-pick", merge: null };
-	if (revert && existsSync(revert)) return { operation: "revert", merge: null };
-	return { operation: null, merge: null };
+}
+
+async function checkoutHead(root: string) {
+	const [ref, commit] = await Promise.all([
+		probe(root, ["symbolic-ref", "--quiet", "HEAD"], 1),
+		probe(root, ["rev-parse", "--verify", "--quiet", "HEAD^{commit}"], 1),
+	]);
+	const name = ref.ok ? ref.stdout.toString().trim() : "";
+	if ((name.startsWith("refs/") || ref.code === 1) && commit.ok) {
+		return { head: commit.stdout.toString().trim(), branch: name ? name.replace(/^refs\/heads\//, "") : "HEAD", ref: name };
+	}
+	if (name.startsWith("refs/heads/") && commit.code === 1 && !commit.timedOut && !commit.truncated) {
+		const found = await probe(root, ["show-ref", "--verify", "--quiet", name], 1);
+		if (found.code === 1 && !found.timedOut && !found.truncated) return { head: null, branch: name.slice(11), ref: name };
+	}
+	return null;
+}
+
+function digest(value: unknown): string {
+	return createHash("sha256").update(JSON.stringify(value)).digest("hex");
+}
+
+/** Git emits raw path bytes with -z. Refuse an undecodable path rather than mutate another name. */
+function nulRecords(bytes: Buffer): string[] | null {
+	const text = bytes.toString("utf8");
+	return Buffer.from(text).equals(bytes) && (!text || text.endsWith("\0")) ? text.split("\0").slice(0, -1) : null;
 }
 
 /** Read the two lists, the conflicts, the branch, and any merge in flight. */
 export async function sourceControlStatus(folder: string): Promise<ScOutcome> {
 	const root = await toplevel(folder);
 	if (!root) return { ok: false, error: "this folder is not a git repository" };
-	const [porcelain, branch, conflicts, operation] = await Promise.all([
-		runGit(root, ["status", "--porcelain=v1", "-z", "--untracked-files=all"], { kind: "read" }),
-		runGit(root, ["rev-parse", "--abbrev-ref", "HEAD"], { kind: "read" }),
+	return statusAt(folder, root);
+}
+
+async function statusAt(folder: string, root: string): Promise<ScOutcome> {
+	const [porcelain, head, conflicts, operation] = await Promise.all([
+		probe(root, ["status", "--porcelain=v1", "-z", "--untracked-files=all"]),
+		checkoutHead(root),
 		conflictsOf(root),
 		operationOf(root),
 	]);
 	if (!porcelain.ok) return { ok: false, error: porcelain.stderr || "git could not read this repository" };
 	if (!conflicts.ok) return conflicts;
+	if (operation.error) return { ok: false, error: operation.error };
+	if (!head) return { ok: false, error: "git could not verify HEAD" };
 	const conflicted = new Set(conflicts.conflicts.map((one) => one.path));
 	const staged: ScFile[] = [];
 	const changes: ScFile[] = [];
-	const rows = porcelain.stdout.toString().split("\0");
+	const rows = nulRecords(porcelain.stdout);
+	if (!rows) return { ok: false, error: "git status contains a file name that cannot be read as UTF-8" };
 	for (let i = 0; i < rows.length; i++) {
 		const row = rows[i];
 		if (!row) continue;
 		const x = row[0] ?? " ";
 		const y = row[1] ?? " ";
-		let path = row.slice(3);
-		let oldPath: string | undefined;
-		if ((x === "R" || x === "C" || y === "R" || y === "C") && rows[i + 1]) {
-			// Porcelain -z names the destination first and the source second; the panel lists the
-			// file by the name it has now, and the source is kept so unstaging can undo both halves.
-			oldPath = rows[i + 1];
-			i += 1;
-		}
+		const path = row.slice(3);
+		const renamed = (kind: string) => kind === "R" || kind === "C";
+		const oldPath = renamed(x) || renamed(y) ? rows[++i] : undefined;
 		if (unmergedOf(x, y) || conflicted.has(path)) continue;
-		if (x !== " " && x !== "?") staged.push({ path, kind: kindOf(x, y), ...(oldPath ? { oldPath } : {}) });
-		if (y !== " " || x === "?") changes.push({ path, kind: kindOf(x, y) });
+		// With a worktree rename, the index still names the source. For a worktree copy, it
+		// likewise owns only the source; the copy's destination is new in the worktree.
+		if (x !== " " && x !== "?") staged.push({ path: oldPath && renamed(y) && !renamed(x) ? oldPath : path, kind: x, ...(oldPath && renamed(x) ? { oldPath } : {}) });
+		if (y !== " " || x === "?") changes.push({ path, kind: x === "?" ? "U" : y, ...(oldPath && renamed(y) ? { oldPath } : {}) });
 	}
-	const head = branch.ok ? branch.stdout.toString().trim() : "";
-	const prefix = folder === root ? "" : folder.startsWith(root + "/") ? folder.slice(root.length + 1) : "";
+	let prefix: string;
+	try { prefix = relative(root, realpathSync(folder)).split(sep).join("/"); }
+	catch { return { ok: false, error: "the board folder could not be read" }; }
+	const snapshot = (rows: ScFile[]) => digest([root, head, rows.map((row) => JSON.stringify(row)).sort()]);
 	return {
 		ok: true,
 		status: {
 			prefix,
-			branch: head,
-			detached: head === "HEAD",
+			branch: head.branch,
+			detached: !head.ref,
+			checkoutId: digest(root),
+			head: head.head,
+			stagedSnapshot: snapshot(staged),
+			changesSnapshot: snapshot(changes),
 			staged,
 			changes,
 			conflicts: conflicts.conflicts,
@@ -231,38 +275,155 @@ export async function sourceControlStatus(folder: string): Promise<ScOutcome> {
 	};
 }
 
-/** Stage or unstage a list of files, and answer with the lists as they now stand. */
-export async function sourceControlStage(folder: string, input: unknown, stage: boolean): Promise<ScOutcome> {
-	const root = await toplevel(folder);
-	if (!root) return { ok: false, error: "this folder is not a git repository" };
-	const cleaned = cleanPaths(input);
-	if (!cleaned.ok) return cleaned;
-	const conflicts = await conflictsOf(root);
-	if (!conflicts.ok) return conflicts;
-	const blocked = cleaned.paths.find((path) => conflicts.conflicts.some((one) => one.path === path));
-	if (blocked) return { ok: false, error: `a conflicted file is resolved in the merge editor, not staged: ${blocked}` };
-	const operation = await operationOf(root);
-	if (operation.operation === "merge") return { ok: false, error: "during a merge the index changes in the merge editor: resolve a file or press Continue" };
-	const held = holdWrite(root);
-	if (!held.ok) return held;
-	try {
-		let args: string[];
-		if (stage) {
-			args = ["--literal-pathspecs", "add", "--", ...cleaned.paths];
-		} else {
-			// Unstaging a rename must undo both halves: the destination and the source it came from.
-			const standing = await sourceControlStatus(folder);
-			const sources = standing.ok ? standing.status.staged.filter((one) => one.oldPath && cleaned.paths.includes(one.path)).map((one) => one.oldPath as string) : [];
-			const writePaths = [...cleaned.paths, ...sources];
-			const head = await runGit(root, ["rev-parse", "--verify", "--quiet", "HEAD"], { kind: "read" });
-			// An unborn HEAD has nothing to restore from; the empty tree is the index as it began.
-			args = head.ok
-				? ["--literal-pathspecs", "restore", "--staged", "--", ...writePaths]
-				: ["--literal-pathspecs", "restore", "--staged", `--source=${EMPTY_TREE}`, "--", ...writePaths];
+type Selector = { paths: string[] } | { all: true };
+type BatchRefusal = Extract<ScBatchResult, { ok: false }>;
+
+function refused(error: string, status?: ScStatus): BatchRefusal {
+	return { ok: false, state: "refused", error, ...(status ? { status } : {}) };
+}
+
+function selectorOf(input: unknown): Selector {
+	// The internal stage caller also accepts the existing array form.
+	if (Array.isArray(input)) input = { paths: input };
+	if (!input || typeof input !== "object") throw new Error("pick files or ask for all files");
+	const body = input as { paths?: unknown; all?: unknown };
+	if (Object.hasOwn(body, "all")) {
+		if (body.all !== true || Object.hasOwn(body, "paths")) throw new Error("pick files or ask for all, not both");
+		return { all: true };
+	}
+	return { paths: checkedPaths(body.paths) };
+}
+
+function checkedPaths(input: unknown): string[] {
+	const result = cleanPaths(input);
+	if (!result.ok) throw new Error(result.error);
+	return result.paths;
+}
+
+function rowsFor(selector: Selector, rows: ScFile[]): ScFile[] {
+	const byPath = new Map<string, ScFile[]>();
+	for (const row of rows) {
+		const entries = byPath.get(row.path);
+		if (entries) entries.push(row);
+		else byPath.set(row.path, [row]);
+	}
+	const paths = "all" in selector ? checkedPaths([...byPath.keys()]) : selector.paths;
+	return paths.flatMap((path) => {
+		const found = byPath.get(path);
+		if (!found) throw new Error(`that file is no longer in the applicable changes: ${path}`);
+		return found;
+	});
+}
+
+function batchBlocked(status: ScStatus): string {
+	if (status.operation === "merge") return "during a merge the index changes in the merge editor: resolve a file or press Continue";
+	if (status.operation) return `finish the ${status.operation} before changing files here`;
+	if (status.conflicts.length) return "resolve the conflicted files before changing files here";
+	return "";
+}
+
+function renameSource(row: ScFile): string[] {
+	return row.kind === "R" && row.oldPath ? [row.oldPath] : [];
+}
+
+/** A literal pathspec can still mean a directory. Check both Git layers for that case. */
+async function checkoutEntries(root: string, head: string | null) {
+	const [index, tree] = await Promise.all([
+		probe(root, ["ls-files", "--stage", "-z"]),
+		head ? probe(root, ["ls-tree", "-r", "--full-tree", "-z", head]) : null,
+	]);
+	const parse = (result: typeof index | null, kind: string) => {
+		const rows = result?.ok ? nulRecords(result.stdout) : result ? null : [];
+		if (!rows) throw new Error(result?.stderr || `git could not read the ${kind}`);
+		const entries = new Map<string, string>();
+		for (const row of rows) {
+			const tab = row.indexOf("\t");
+			if (tab < 0) throw new Error(`git returned an unreadable ${kind} entry`);
+			const path = row.slice(tab + 1);
+			if (entries.has(path)) throw new Error("the index has unmerged files");
+			entries.set(path, row.slice(0, tab));
 		}
-		const written = await runGit(root, args, { kind: "write" });
-		if (!written.ok) return { ok: false, error: written.stderr || "git could not change the staged files" };
-		return await sourceControlStatus(folder);
+		return entries;
+	};
+	const indexed = parse(index, "index");
+	const committed = parse(tree, "committed tree");
+	const dirs = new Set<string>();
+	for (const paths of [indexed.keys(), committed.keys()]) for (const path of paths) {
+		for (let slash = path.lastIndexOf("/"); slash > 0; slash = path.lastIndexOf("/", slash - 1)) {
+			const parent = path.slice(0, slash);
+			if (dirs.has(parent)) break;
+			dirs.add(parent);
+		}
+	}
+	return { indexed, committed, dirs };
+}
+
+type CheckoutEntries = Awaited<ReturnType<typeof checkoutEntries>>;
+
+function exactLeaf(root: string, path: string, entries: CheckoutEntries, discard = false): Stats | null {
+	const mode = (entry?: string) => entry?.split(" ", 1)[0];
+	if (entries.dirs.has(path)) throw new Error(`that path also names a directory in Git: ${path}`);
+	for (const layer of [entries.indexed, entries.committed]) {
+		const kind = mode(layer.get(path));
+		if (kind && kind !== "100644" && kind !== "100755" && (discard || kind !== "120000")) throw new Error(`unsupported Git file type: ${path}`);
+	}
+	const parts = path.split("/");
+	let abs = root;
+	let key = "";
+	for (let i = 0; i < parts.length; i++) {
+		abs = join(abs, parts[i]);
+		key = key ? `${key}/${parts[i]}` : parts[i];
+		if (i < parts.length - 1 && (entries.indexed.has(key) || entries.committed.has(key))) throw new Error(`a parent is not a directory in Git: ${path}`);
+		let leaf: Stats;
+		try { leaf = lstatSync(abs); } catch (error) { if (missing(error)) continue; throw error; }
+		if (i === parts.length - 1 && (leaf.isFile() || (!discard && leaf.isSymbolicLink()))) return leaf;
+		if (i === parts.length - 1 || !leaf.isDirectory()) throw new Error(`not a safe file path: ${path}`);
+	}
+	return null;
+}
+
+function writeExact(root: string, args: string[], paths: string[]) {
+	return runGit(root, ["--literal-pathspecs", ...args, ...PATHS_FROM_STDIN], { kind: "write", input: Buffer.from(paths.join("\0") + "\0") });
+}
+
+async function refreshed(folder: string, root: string, completed: string[], error?: string, uncertain: string[] = [], unattempted: string[] = []): Promise<ScBatchResult> {
+	const read = await statusAt(folder, root);
+	if (error) return { ok: false, state: "incomplete", error, count: completed.length, completed, uncertain, unattempted, ...(read.ok ? { status: read.status } : {}) };
+	if (!read.ok) return { ok: false, state: "refresh-failed", error: `files changed, but status could not refresh: ${read.error}`, count: completed.length, completed };
+	return { ...read, count: completed.length };
+}
+
+/** Stage or unstage exact members of one section. All uses the section the human saw. */
+export async function sourceControlStage(folder: string, input: unknown, stage: boolean): Promise<ScBatchResult> {
+	const root = await toplevel(folder);
+	if (!root) return refused("this folder is not a git repository");
+	const held = holdWrite(root);
+	if (!held.ok) return refused(held.error);
+	try {
+		const selector = selectorOf(input);
+		const read = await statusAt(folder, root);
+		if (!read.ok) return refused(read.error);
+		const status = read.status;
+		const blocked = batchBlocked(status);
+		if (blocked) return refused(blocked, status);
+		const snapshot = (input as { snapshot?: unknown }).snapshot;
+		if (("all" in selector || snapshot !== undefined) && snapshot !== (stage ? status.changesSnapshot : status.stagedSnapshot)) {
+			return refused("the changes shown have changed; review the refreshed list and try again", status);
+		}
+		let paths: string[];
+		let writePaths: string[];
+		try {
+			const rows = rowsFor(selector, stage ? status.changes : status.staged);
+			paths = [...new Set(rows.map((one) => one.path))];
+			writePaths = checkedPaths([...new Set(rows.flatMap((one) => [one.path, ...renameSource(one)]))]);
+			const entries = await checkoutEntries(root, status.head);
+			for (const path of writePaths) exactLeaf(root, path, entries);
+		} catch (error) { return refused((error as Error).message, status); }
+		const args = stage ? ["add"] : status.head ? ["restore", "--staged", `--source=${status.head}`] : ["rm", "--cached", "--force"];
+		const wrote = await writeExact(root, args, writePaths);
+		return wrote.ok ? await refreshed(folder, root, paths) : await refreshed(folder, root, [], wrote.stderr || "git could not change the staged files", writePaths);
+	} catch (error) {
+		return refused((error as Error).message);
 	} finally {
 		inFlight.delete(root);
 	}
@@ -276,6 +437,7 @@ export async function sourceControlCommit(folder: string, message: unknown): Pro
 	const root = await toplevel(folder);
 	if (!root) return { ok: false, error: "this folder is not a git repository" };
 	const operation = await operationOf(root);
+	if (operation.error) return { ok: false, error: operation.error };
 	if (operation.operation === "merge") return { ok: false, error: "a merge is in flight: resolve its conflicts and press Continue" };
 	const staged = await runGit(root, ["diff", "--cached", "--name-only", "-z"], { kind: "read" });
 	if (!staged.ok) return { ok: false, error: staged.stderr || "git could not read the staged files" };
@@ -515,58 +677,155 @@ export async function sourceControlDiff(folder: string, path: unknown, scope: un
 	};
 }
 
-/**
- * Discard one file's changes: the file goes back to HEAD, staged and unstaged alike, and an
- * untracked file is removed. One file per call, because a discard is a decision about one file,
- * and it refuses a conflicted file, a link, and anything outside the repository.
- */
-export async function sourceControlDiscard(folder: string, path: unknown): Promise<ScOutcome> {
-	const cleaned = cleanPaths([path]);
-	if (!cleaned.ok) return cleaned;
-	const file = cleaned.paths[0];
-	const root = await toplevel(folder);
-	if (!root) return { ok: false, error: "this folder is not a git repository" };
-	const conflicts = await conflictsOf(root);
-	if (!conflicts.ok) return conflicts;
-	if (conflicts.conflicts.some((one) => one.path === file)) return { ok: false, error: "a conflicted file is resolved in the merge editor, not discarded" };
-	const operation = await operationOf(root);
-	if (operation.operation === "merge") return { ok: false, error: "during a merge a file is resolved, not discarded" };
-	const held = holdWrite(root);
-	if (!held.ok) return held;
+type DiscardTarget = { path: string; effect: "restore" | "remove-added" | "delete-untracked" };
+type DiscardPlan = { board: string; root: string; selector: Selector; fingerprint: string; expires: number };
+const discardPlans = new Map<string, DiscardPlan>();
+type DiscardPreview = { ok: true; planId: string; count: number; targets: DiscardTarget[] } | BatchRefusal;
+
+function fileStamp(stat: Stats | null) {
+	return stat ? [stat.dev, stat.ino, stat.mode, stat.size, stat.mtimeMs, stat.ctimeMs].join(":") : null;
+}
+
+/** Hash the bytes, not just status letters or mtimes. Check identity before and after the read. */
+async function fileDigest(root: string, path: string, stamp: string, budget: { remaining: number; deadline: number }) {
+	const file = await open(join(root, path), constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
 	try {
-		const status = await sourceControlStatus(folder);
-		if (!status.ok) return status;
-		// Only a file the lists actually name may be discarded: a directory or the repository
-		// root itself is not a file, and `git restore -- .` would discard everything at once.
-		const entry = [...status.status.staged, ...status.status.changes].find((one) => one.path === file);
-		if (!entry) return { ok: false, error: `that file has no changes to discard: ${file}` };
-		const untracked = entry.kind === "U";
-		if (untracked) {
-			const safe = safeFile(root, file);
-			if (!safe.ok) return safe;
-			await rm(safe.abs);
-			return await sourceControlStatus(folder);
+		const before = await file.stat();
+		if (!before.isFile() || fileStamp(before) !== stamp) throw new Error(`file changed while reading it: ${path}`);
+		if (before.size > budget.remaining) throw new Error("too much file data to verify in one discard; pick a smaller batch");
+		const hash = createHash("sha256");
+		const buffer = Buffer.allocUnsafe(Math.min(before.size || 1, 256 * 1024));
+		let size = 0;
+		while (true) {
+			if (Date.now() > budget.deadline) throw new Error("checking the files took too long; pick a smaller batch");
+			const { bytesRead } = await file.read(buffer);
+			if (!bytesRead) break;
+			size += bytesRead;
+			if (size > before.size) throw new Error(`file grew while reading it: ${path}`);
+			hash.update(buffer.subarray(0, bytesRead));
 		}
-		const head = await runGit(root, ["rev-parse", "--verify", "--quiet", "HEAD"], { kind: "read" });
-		if (!head.ok) {
-			// No HEAD yet: discarding means the file was never added, so it leaves the index and the disk.
-			// Forced, because the working file may have moved on since it was staged; checked, so a
-			// failure here never deletes a file that is still staged.
-			const removed = await runGit(root, ["--literal-pathspecs", "rm", "--cached", "--force", "--ignore-unmatch", "--", file], { kind: "write" });
-			if (!removed.ok) return { ok: false, error: removed.stderr || "git could not remove the file from the index" };
-			const safe = safeFile(root, file);
-			if (safe.ok) await rm(safe.abs);
-			return await sourceControlStatus(folder);
+		if (size !== before.size || fileStamp(await file.stat()) !== stamp) throw new Error(`file changed while reading it: ${path}`);
+		budget.remaining -= size;
+		return hash.digest("hex");
+	} finally { await file.close(); }
+}
+
+async function planDiscard(root: string, status: ScStatus, selector: Selector) {
+	const rows = rowsFor(selector, [...status.staged, ...status.changes]);
+	const sources = new Set(rows.flatMap(renameSource));
+	const paths = checkedPaths([...new Set([...rows.map((row) => row.path), ...sources])].sort());
+	const untracked = new Set(status.changes.filter((row) => row.kind === "U").map((row) => row.path));
+	const entries = await checkoutEntries(root, status.head);
+	const budget = { remaining: MAX_DISCARD_BYTES, deadline: Date.now() + DISCARD_CHECK_MS };
+	const targets = [];
+	for (const path of paths) {
+		if (Date.now() > budget.deadline) throw new Error("checking the files took too long; pick a smaller batch");
+		const leaf = exactLeaf(root, path, entries, true);
+		const indexed = entries.indexed.get(path);
+		const committed = entries.committed.get(path);
+		// A recreated staged deletion may be ignored and therefore absent from status's U rows.
+		if ((leaf && (sources.has(path) || committed && !indexed)) || (untracked.has(path) && (indexed || committed))) {
+			throw new Error(`ambiguous file replacement; keep or move it before discarding: ${path}`);
 		}
-		// A rename has two names in the index; restoring only the destination would leave the
-		// source staged for deletion, so both go back.
-		const restorePaths = entry.oldPath ? [file, entry.oldPath] : [file];
-		const restored = await runGit(root, ["--literal-pathspecs", "restore", "--source=HEAD", "--staged", "--worktree", "--", ...restorePaths], { kind: "write" });
-		if (!restored.ok) return { ok: false, error: restored.stderr || "git could not discard the changes" };
-		return await sourceControlStatus(folder);
-	} finally {
-		inFlight.delete(root);
+		const effect: DiscardTarget["effect"] = committed ? "restore" : indexed ? "remove-added" : "delete-untracked";
+		if (!leaf && !indexed && !committed) throw new Error(`the file is no longer there: ${path}`);
+		const stamp = fileStamp(leaf);
+		targets.push({ path, effect, indexed, committed, stamp, hash: stamp ? await fileDigest(root, path, stamp, budget) : null });
 	}
+	return { entries, targets, fingerprint: digest([root, status.head, status.branch, status.detached, targets]) };
+}
+
+/** Preparing a discard never writes. Only the exact preview, from the same board, can be applied. */
+export async function sourceControlDiscardPreview(folder: string, board: string, input: unknown): Promise<DiscardPreview> {
+	const root = await toplevel(folder);
+	if (!root) return refused("this folder is not a git repository");
+	const held = holdWrite(root);
+	if (!held.ok) return refused(held.error);
+	try {
+		const selector = selectorOf(input);
+		const read = await statusAt(folder, root);
+		if (!read.ok) return refused(read.error);
+		const blocked = batchBlocked(read.status);
+		if (blocked) return refused(blocked, read.status);
+		const { stagedSnapshot, changesSnapshot } = input as { stagedSnapshot?: unknown; changesSnapshot?: unknown };
+		if (("all" in selector || stagedSnapshot !== undefined || changesSnapshot !== undefined) && (stagedSnapshot !== read.status.stagedSnapshot || changesSnapshot !== read.status.changesSnapshot)) {
+			return refused("the changes shown have changed; review the refreshed list and try again", read.status);
+		}
+		const plan = await planDiscard(root, read.status, selector);
+		const now = Date.now();
+		for (const [id, pending] of discardPlans) if (pending.expires <= now) discardPlans.delete(id);
+		while (discardPlans.size >= MAX_DISCARD_PLANS) discardPlans.delete(discardPlans.keys().next().value!);
+		const planId = randomUUID();
+		discardPlans.set(planId, { board, root, selector, fingerprint: plan.fingerprint, expires: now + DISCARD_TTL_MS });
+		return { ok: true, planId, count: plan.targets.length, targets: plan.targets.map(({ path, effect }) => ({ path, effect })) };
+	} catch (error) {
+		return refused((error as Error).message);
+	} finally { inFlight.delete(root); }
+}
+
+export async function sourceControlDiscard(folder: string, board: string, planId: unknown): Promise<ScBatchResult> {
+	if (typeof planId !== "string") return refused("preview the discard before confirming");
+	const pending = discardPlans.get(planId);
+	if (!pending || pending.board !== board || pending.expires <= Date.now()) return refused("the discard preview has expired or is no longer available; preview again");
+	const root = await toplevel(folder);
+	if (!root || root !== pending.root) return refused("the checkout changed; preview the discard again");
+	const held = holdWrite(root);
+	if (!held.ok) return refused(held.error);
+	try {
+		if (discardPlans.get(planId) !== pending || pending.expires <= Date.now()) return refused("the discard preview is no longer available; preview again");
+		discardPlans.delete(planId);
+		const read = await statusAt(folder, root);
+		if (!read.ok) return refused(read.error);
+		const status = read.status;
+		const blocked = batchBlocked(status);
+		if (blocked) return refused(blocked, status);
+		let plan: Awaited<ReturnType<typeof planDiscard>>;
+		try {
+			plan = await planDiscard(root, status, pending.selector);
+			if (plan.fingerprint !== pending.fingerprint) return refused("the discard targets changed; preview again", status);
+			// Recheck the index, checkout and file identities after the potentially long content scan.
+			const [latest, entries] = await Promise.all([statusAt(folder, root), checkoutEntries(root, status.head)]);
+			if (!latest.ok) return refused(latest.error);
+			if (batchBlocked(latest.status) || latest.status.changesSnapshot !== status.changesSnapshot || latest.status.stagedSnapshot !== status.stagedSnapshot || plan.targets.some((target) =>
+				entries.indexed.get(target.path) !== target.indexed || fileStamp(exactLeaf(root, target.path, entries, true)) !== target.stamp)) {
+				return refused("the discard targets or checkout changed; preview again", latest.status);
+			}
+		} catch (error) { return refused(`could not verify the discard; preview again: ${(error as Error).message}`, status); }
+
+		const tracked = plan.targets.filter((one) => one.indexed || one.committed).map((one) => one.path);
+		const remove = plan.targets.filter((one) => one.stamp && (one.effect === "delete-untracked" || !status.head));
+		const completed: string[] = [];
+		const trackedSet = new Set(tracked);
+		if (tracked.length) {
+			const args = status.head ? ["restore", `--source=${status.head}`, "--staged", "--worktree"] : ["rm", "--cached", "--force"];
+			const wrote = await writeExact(root, args, tracked);
+			if (!wrote.ok) return await refreshed(folder, root, completed, wrote.stderr || "git could not discard the tracked changes", tracked, remove.map((one) => one.path).filter((path) => !trackedSet.has(path)));
+			const toRemove = new Set(remove.map((one) => one.path));
+			completed.push(...tracked.filter((path) => !toRemove.has(path)));
+		}
+		const removeFailure = (error: unknown, from: number, failed: string[] = []) => {
+			const remaining = remove.slice(from).map((one) => one.path);
+			return refreshed(folder, root, completed, (error as Error).message, [...failed, ...remaining.filter((path) => trackedSet.has(path))], remaining.filter((path) => !trackedSet.has(path)));
+		};
+		let entries = plan.entries;
+		if (tracked.length && remove.length) {
+			try {
+				// Git or a filter may have changed the index while restoring the tracked paths.
+				entries = await checkoutEntries(root, status.head);
+			} catch (error) { return await removeFailure(error, 0); }
+		}
+		for (let i = 0; i < remove.length; i++) {
+			const one = remove[i];
+			try {
+				if (entries.indexed.has(one.path) || fileStamp(exactLeaf(root, one.path, entries, true)) !== one.stamp) throw new Error(`file changed before it could be removed: ${one.path}`);
+				await rm(join(root, one.path));
+				completed.push(one.path);
+			} catch (error) {
+				return await removeFailure(error, i + 1, [one.path]);
+			}
+		}
+		return await refreshed(folder, root, completed);
+	} finally { inFlight.delete(root); }
 }
 
 // ---------- file at HEAD and .gitignore ----------

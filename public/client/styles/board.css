@@ -674,8 +674,20 @@
   .sc-actions .sc-commit { flex: 1; background: #1f6f3b; border-color: #1f6f3b; color: #fff; }
   .sc-note { margin: 0; color: var(--muted); font: 11px var(--mono); min-height: 14px; }
   .sc-note:empty { display: none; }
+  .sc-note { overflow-wrap: anywhere; }
+  .sc-tools { display: flex; flex: none; flex-wrap: wrap; align-items: center; gap: var(--studio-space-xs);
+    padding: var(--studio-space-xs) var(--studio-space-s); }
+  .sc-tools[hidden] { display: none; }
+  .sc-views { display: flex; gap: var(--studio-space-xs); }
+  .sc-tools .studio-control { padding: 2px var(--studio-space-xs); font: inherit; }
+  .sc-tools button[aria-pressed="true"] { background: var(--studio-color-accent-subtle); color: var(--studio-color-accent); }
+  #scLogs, .sc-destructive button { margin-left: auto; }
+  #scPicked { color: var(--studio-color-text-muted); }
+  .sc-tools .sc-danger { color: var(--studio-color-danger-text); }
+  .sc-destructive { border-bottom: var(--studio-border-width) solid var(--studio-color-divider); padding-bottom: var(--studio-space-s); }
+  .sc-files { min-height: 0; flex: 1; overflow: auto; }
   .sc-group { padding: 6px 10px 2px; color: var(--muted); font-size: 11px; text-transform: uppercase;
-    letter-spacing: .6px; display: flex; gap: 6px; align-items: center; }
+    letter-spacing: .6px; display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
   .sc-group[hidden] { display: none; }
   .sc-group b { color: var(--accent); font-weight: 600; }
   .sc-group button { margin-left: auto; background: none; border: 1px solid var(--border-bright);
@@ -683,14 +695,23 @@
   .sc-group button:hover { color: var(--text); }
   .sc-list { padding: 2px 6px 10px; display: flex; flex-direction: column; }
   .sc-list:empty { display: none; }
-  .sc-row { display: flex; gap: 6px; align-items: baseline; padding: 2px 4px; border-radius: 3px; }
-  .sc-row:hover { background: #131a24; }
-  .sc-name { color: var(--text); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  .sc-dir { color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  .sc-badge { margin-left: auto; color: #e3b341; font-weight: 600; }
-  .sc-row button { background: none; border: none; color: var(--muted); cursor: pointer;
+  .sc-row, .sc-folder { padding: 2px var(--studio-space-xs); border-radius: var(--studio-radius-small);
+    padding-inline-start: calc(var(--studio-space-xs) + min(calc(var(--sc-depth, 0) * var(--studio-space-m)), 36%)); }
+  .sc-row { display: flex; gap: var(--studio-space-xs); align-items: center; }
+  .sc-row:hover, .sc-folder:hover { background: var(--studio-color-surface-hover); }
+  .sc-row.sc-picked { background: var(--studio-color-accent-subtle); }
+  .sc-check { flex: none; margin: 0; accent-color: var(--studio-color-accent); cursor: pointer; }
+  .sc-folder, .sc-name, .sc-dir { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .sc-folder { background: none; border: none; color: var(--studio-color-text-muted); cursor: pointer;
+    font: inherit; text-align: start; }
+  .sc-name { color: var(--text); }
+  .sc-row:has(.sc-check) .sc-name { cursor: pointer; }
+  .sc-dir { color: var(--muted); flex: 0 1 43%; }
+  .sc-badge { flex: none; margin-left: auto; color: var(--studio-color-warning); font-weight: 600; }
+  .sc-row button { flex: none; background: none; border: none; color: var(--muted); cursor: pointer;
     font: 13px var(--mono); padding: 0 2px; line-height: 1; }
   .sc-row button:hover { color: var(--text); }
+  .sc-group button:disabled, .sc-row button:disabled { opacity: var(--studio-disabled-opacity); cursor: default; }
   /* The merge editor's bar: one row per conflict hunk, then the resolve press. */
   #exConflictBar[hidden] { display: none; }
   #exConflictBar { flex: none; padding: 6px 10px; border-bottom: 1px solid var(--border);

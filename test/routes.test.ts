@@ -1877,6 +1877,10 @@ describe("routes", { concurrency: 8 }, () => {
 			const layout = await postAs(daemon, child.token, board.id, "/layout", { id: board.id, view: { x: 1, y: 1, k: 1 } });
 			assert.equal(layout.status, 403);
 			assert.equal(layout.body, "a thread may not use that");
+			for (const path of ["/source-control/stage", "/source-control/unstage", "/source-control/discard/preview", "/source-control/discard"]) {
+				const refused = await postAs(daemon, child.token, board.id, path, { all: true });
+				assert.equal(refused.status, 403, path);
+			}
 			const audio = await postAs(daemon, child.token, board.id, "/settings/audio", { transcriptionModel: "openai/example-transcriber" });
 			assert.equal(audio.status, 403);
 			assert.equal(audio.body, "a thread may not use that");
@@ -3825,6 +3829,50 @@ describe("routes", { concurrency: 8 }, () => {
 			const refused = await postTo(daemon, board.id, "/source-control/commit", { message: "feat: nothing staged" });
 			assert.equal(refused.status, 409);
 			assert.match(JSON.parse(refused.body).error, /nothing is staged/);
+		} finally {
+			daemon.child.kill();
+			for (const gone of [stateHome, folder]) await removeTree(gone);
+		}
+	});
+
+	test("source control batches enforce preview and write action outcomes to Logs", async () => {
+		const stateHome = mkdtempSync(join(tmpdir(), "pi-studio-source-batch-state-"));
+		const folder = mkdtempSync(join(tmpdir(), "pi-studio-source-batch-work-"));
+		execFileSync("git", ["init", "-qb", "dev", folder]);
+		const daemon = await boot(stateHome);
+		try {
+			const board = JSON.parse((await post(daemon, "/workspace", { folder })).body).board;
+			const status = async () => JSON.parse((await get(daemon, `/source-control/status?token=${daemon.token}&workspace=${board.id}`)).body);
+			const action = (path: string, body: Record<string, unknown>) => postTo(daemon, board.id, `/source-control/${path}`, body);
+			writeFileSync(join(folder, "a.txt"), "first");
+			writeFileSync(join(folder, "b.txt"), "second");
+			const { changesSnapshot } = await status();
+			const mixed = JSON.parse((await action("stage", { all: true, paths: ["a.txt"], snapshot: changesSnapshot })).body);
+			assert.equal(mixed.state, "refused");
+			const staged = JSON.parse((await action("stage", { all: true, snapshot: changesSnapshot })).body);
+			assert.equal(staged.count, 2);
+			const unstaged = JSON.parse((await action("unstage", { all: true, snapshot: staged.stagedSnapshot })).body);
+			assert.equal(unstaged.count, 2);
+			assert.equal((await action("discard", { path: "a.txt" })).status, 409, "an unconfirmed path is not a discard");
+
+			const all = { all: true, stagedSnapshot: unstaged.stagedSnapshot, changesSnapshot: unstaged.changesSnapshot };
+			const first = JSON.parse((await action("discard/preview", all)).body);
+			assert.equal(first.count, 2);
+			writeFileSync(join(folder, "a.txt"), "changed since preview");
+			const stale = await action("discard", { planId: first.planId });
+			assert.equal(stale.status, 409);
+			assert.equal(JSON.parse(stale.body).state, "refused");
+			assert.equal(readFileSync(join(folder, "a.txt"), "utf8"), "changed since preview");
+			const second = JSON.parse((await action("discard/preview", all)).body);
+			assert.equal(JSON.parse((await action("discard", { planId: second.planId })).body).count, 2);
+			assert.equal((await status()).changes.length, 0);
+			const logs = JSON.parse((await get(daemon, `/logs?token=${daemon.token}`)).body).entries;
+			const outcomes = logs.filter((entry: { source: string }) => entry.source === "source-control").map((entry: { meta: { action: string; state: string; count?: number } }) => [entry.meta.action, entry.meta.state, entry.meta.count]);
+			assert.deepEqual(outcomes, [
+				["Stage all", "refused", undefined], ["Stage all", "done", 2], ["Unstage all", "done", 2],
+				["Discard", "refused", undefined], ["Preview discard all", "done", 2], ["Discard", "refused", undefined],
+				["Preview discard all", "done", 2], ["Discard", "done", 2],
+			]);
 		} finally {
 			daemon.child.kill();
 			for (const gone of [stateHome, folder]) await removeTree(gone);

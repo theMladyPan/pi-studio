@@ -27,6 +27,10 @@ export type GitExecOptions = {
 	signal?: AbortSignal;
 	/** Extra variables for this one command, merged over the inherited environment. */
 	env?: Record<string, string>;
+	/** Optional, caller-bounded input, e.g. a NUL-delimited list of literal pathspecs. */
+	input?: Buffer;
+	/** Routine probes are visible in debug; real errors still reach the normal log. */
+	probe?: { expectedExit?: number };
 };
 
 /** What one command said and whether it may be trusted: a cut or killed run never is. */
@@ -102,6 +106,7 @@ export function runGit(cwd: string, args: readonly string[], options: GitExecOpt
 		let stdoutBytes = 0;
 		let stderrBytes = 0;
 		let truncated = false;
+		let inputError = "";
 		let timedOut = false;
 		let settled = false;
 
@@ -115,7 +120,8 @@ export function runGit(cwd: string, args: readonly string[], options: GitExecOpt
 			// still succeeded is a warning, because that is usually the interesting one.
 			const said = stderrText.trim().split("\n")[0]?.slice(0, 300) ?? "";
 			const answered = [decode(stdout, stdoutBytes).trimEnd(), stderrText.trimEnd()].filter((part) => part.trim());
-			log(ok ? (said ? "warning" : "info") : "error", "git", `${command}${said ? ` · ${said}` : ""}`, {
+			const routine = options.probe && (ok && !said || !timedOut && !truncated && !said && code === options.probe.expectedExit);
+			log(routine ? "debug" : ok ? (said ? "warning" : "info") : "error", "git", `${command}${said ? ` · ${said}` : ""}`, {
 				cmd: command,
 				cwd,
 				exit: code ?? (timedOut ? "timed out" : "no code"),
@@ -127,7 +133,7 @@ export function runGit(cwd: string, args: readonly string[], options: GitExecOpt
 		const child = spawn("git", ["-c", "core.quotepath=false", "-c", "color.ui=false", ...args], {
 			cwd,
 			env: environmentFor(options.kind, options.env),
-			stdio: ["ignore", "pipe", "pipe"],
+			stdio: [options.input ? "pipe" : "ignore", "pipe", "pipe"],
 			// A process group of its own, so a kill reaches what git started: an alias, a hook or a
 			// credential helper holds the pipes git handed it, and a git killed on its own would leave
 			// the answer waiting for the child it spawned.
@@ -187,6 +193,8 @@ export function runGit(cwd: string, args: readonly string[], options: GitExecOpt
 		// would take the daemon down over output it was already told to drop.
 		child.stdout?.on("error", () => {});
 		child.stderr?.on("error", () => {});
+		child.stdin?.on("error", (error) => { inputError = error.message; });
+		if (options.input) child.stdin?.end(options.input);
 
 		// A git that is not installed, or a folder that has gone, reports itself here rather than by
 		// throwing: the route that asked has a reply to send either way.
@@ -195,7 +203,7 @@ export function runGit(cwd: string, args: readonly string[], options: GitExecOpt
 		});
 
 		child.on("close", (code: number | null) => {
-			answer(code === 0 && !timedOut && !truncated, code, decode(stderr, stderrBytes));
+			answer(code === 0 && !timedOut && !truncated && !inputError, code, decode(stderr, stderrBytes) || inputError);
 		});
 	});
 }

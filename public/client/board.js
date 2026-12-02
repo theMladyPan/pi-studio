@@ -14,6 +14,7 @@ import { createKontainerDrawer } from "./kontainer-drawer.js";
 // The logs drawer is the fourth of its kind: the daemon's own log, in a strip on the right edge, from a
 // stream the daemon publishes. It owns no keyboard of its own — `l` and Escape are answered here.
 import { createLogsDrawer } from "./logs-drawer.js";
+import { sourcePicks, sourceRows } from "./source-control-model.js";
 // The tokenizer and the text surface are shared with the git graph's reader, so both pages colour a
 // file the same way: one implementation, imported by each.
 import { createTextPreview, escapeHtml, highlight } from "./text-preview.js";
@@ -6957,8 +6958,27 @@ const scMergeCount = document.getElementById("scMergeCount");
 const scMerge = document.getElementById("scMerge");
 const scStageAll = document.getElementById("scStageAll");
 const scUnstageAll = document.getElementById("scUnstageAll");
+const scDiscardAll = document.getElementById("scDiscardAll");
+const scFlatBtn = document.getElementById("scFlat");
+const scTreeBtn = document.getElementById("scTree");
+const scSelectAll = document.getElementById("scSelectAll");
+const scClear = document.getElementById("scClear");
+const scPicked = document.getElementById("scPicked");
+const scSelectedActions = document.getElementById("scSelectedActions");
+const scStageSelected = document.getElementById("scStageSelected");
+const scUnstageSelected = document.getElementById("scUnstageSelected");
+const scDiscardSelected = document.getElementById("scDiscardSelected");
+const scSections = { staged: scStaged, changes: scChanges, merge: scMerge };
+const scSelection = { staged: explorerCore.selection(), changes: explorerCore.selection() };
+const scCollapsed = { staged: new Set(), changes: new Set(), merge: new Set() };
+const scVisible = { staged: [], changes: [] };
+const SC_MODE_KEY = "board.sourceControlView";
+let scMode = "flat";
+try { if (localStorage.getItem(SC_MODE_KEY) === "tree") scMode = "tree"; } catch {}
 let scState = { staged: [], changes: [], conflicts: [], merge: null, prefix: "" };
 let scBusy = false;
+let scReady = false;
+let scRead = 0;
 /** The merge the message field was prefilled for, so a refresh never overwrites typed text. */
 let scMergeSeen = "";
 
@@ -6972,96 +6992,136 @@ async function scPost(path, body) {
   try {
     data = await res.json();
   } catch {}
-  if (!res.ok || !data || !data.ok) throw new Error((data && data.error) || `the daemon answered ${res.status}`);
+  if (!res.ok || !data?.ok) throw Object.assign(new Error(data?.error || `the daemon answered ${res.status}`), { outcome: data });
   return data;
 }
 
-/** One row: the file's name, its folder, its letter, and the button that moves it across. */
-function scRow(file, scope) {
+function scBlocked() {
+  return !scReady || Boolean(scState.operation) || Boolean(scState.conflicts.length);
+}
+
+/** Both views share the file row. Its checkbox selects; its name still opens the diff. */
+function scRow(file, scope, depth) {
   const stage = scope === "changes";
+  const conflict = scope === "merge";
   const row = el("div", "sc-row");
+  row.dataset.path = file.path;
+  row.style.setProperty("--sc-depth", String(Math.min(depth, 8)));
+  if (!conflict) {
+    const check = el("input", "sc-check");
+    const selected = scSelection[scope];
+    check.type = "checkbox";
+    check.title = `Select ${file.path}${file.oldPath ? ` (from ${file.oldPath})` : ""}`;
+    check.setAttribute("aria-label", check.title);
+    check.addEventListener("click", (event) => {
+      if (event.shiftKey && scVisible[scope].includes(selected.anchor)) explorerCore.selectRange(selected, scVisible[scope], file.path);
+      else explorerCore.selectToggle(selected, file.path);
+      scPaintPicks();
+    });
+    row.append(check);
+  }
   const slash = file.path.lastIndexOf("/");
   const name = el("span", "sc-name");
-  name.textContent = slash >= 0 ? file.path.slice(slash + 1) : file.path;
-  name.title = file.path;
+  name.textContent = file.path.slice(slash + 1);
+  name.title = `${file.oldPath ? `${file.oldPath} → ` : ""}${file.path}${conflict ? "" : " — view diff"}`;
+  if (!conflict) name.addEventListener("click", () => void scOpenDiff(file, scope));
   row.append(name);
-  if (slash >= 0) {
+  if (scMode === "flat" && slash >= 0) {
     const dir = el("span", "sc-dir");
     dir.textContent = file.path.slice(0, slash + 1);
+    dir.title = file.path;
     row.append(dir);
   }
   const badge = el("span", "sc-badge");
-  badge.textContent = file.kind || "M";
+  badge.textContent = conflict ? "!" : file.kind || "M";
   row.append(badge);
-  // Clicking the name reads the diff before anything is committed; the +/− button beside it
-  // still only moves the file, because its own press never reaches the row.
-  name.style.cursor = "pointer";
-  name.title = `${file.path} — view diff`;
-  name.addEventListener("click", () => void scOpenDiff(file, scope));
+  const move = el("button", conflict ? "" : "sc-move");
+  move.type = "button";
+  move.textContent = conflict ? "open" : stage ? "+" : "−";
+  move.title = conflict ? `resolve ${file.path} in the merge editor` : `${stage ? "stage" : "unstage"} ${file.path}`;
+  move.addEventListener("click", () => void (conflict ? scOpenConflict(file.path) : scMove({ paths: [file.path] }, stage)));
+  row.append(move);
   row.addEventListener("contextmenu", (event) => {
     event.preventDefault();
     scOpenMenu(event, file, scope);
   });
-  const move = el("button");
-  move.type = "button";
-  move.disabled = Boolean(scState.merge);
-  move.textContent = stage ? "+" : "−";
-  move.title = stage ? `stage ${file.path}` : `unstage ${file.path}`;
-  move.addEventListener("click", () => void scMove([file.path], stage));
-  row.append(move);
   return row;
 }
 
-// A conflicted file opens in the merge editor; there is no +/− press for it, because staging a
-// file with markers in it would stage the markers.
-function scConflictRow(file) {
-  const row = el("div", "sc-row");
-  const slash = file.path.lastIndexOf("/");
-  const name = el("span", "sc-name");
-  name.textContent = slash >= 0 ? file.path.slice(slash + 1) : file.path;
-  name.title = file.path;
-  row.append(name);
-  if (slash >= 0) {
-    const dir = el("span", "sc-dir");
-    dir.textContent = file.path.slice(0, slash + 1);
-    row.append(dir);
+function scPaintSection(scope) {
+  const host = scSections[scope];
+  const fragment = document.createDocumentFragment();
+  const files = scope === "merge" ? scState.conflicts : scState[scope];
+  const rows = sourceRows(files, scMode, scCollapsed[scope]);
+  if (scope !== "merge") scVisible[scope] = rows.flatMap(({ file }) => file ? [file.path] : []);
+  for (const { file, folder, depth } of rows) {
+    if (file) {
+      fragment.append(scRow(file, scope, depth));
+    } else {
+      const button = el("button", "sc-folder");
+      button.type = "button";
+      button.dataset.folder = folder.path;
+      button.style.setProperty("--sc-depth", String(Math.min(depth, 8)));
+      button.setAttribute("aria-expanded", String(folder.open));
+      button.textContent = `${folder.open ? "▾" : "▸"} ${folder.name}`;
+      button.title = folder.path;
+      button.addEventListener("click", () => {
+        if (folder.open) scCollapsed[scope].add(folder.path);
+        else scCollapsed[scope].delete(folder.path);
+        scPaintSection(scope);
+        scPaintPicks();
+        host.querySelector(`[data-folder="${CSS.escape(folder.path)}"]`)?.focus({ preventScroll: true });
+      });
+      fragment.append(button);
+    }
   }
-  const badge = el("span", "sc-badge");
-  badge.textContent = "!";
-  row.append(badge);
-  const open = el("button");
-  open.type = "button";
-  open.textContent = "open";
-  open.title = `resolve ${file.path} in the merge editor`;
-  open.addEventListener("click", () => void scOpenConflict(file.path));
-  row.append(open);
-  row.addEventListener("contextmenu", (event) => {
-    event.preventDefault();
-    scOpenMenu(event, file, "merge");
-  });
-  return row;
+  host.replaceChildren(fragment);
 }
 
-/** Paint both lists, the counts, and whether Commit may be pressed. */
+function scPaintPicks() {
+  const picked = sourcePicks(scSelection);
+  const locked = scBusy || scBlocked();
+  for (const scope of ["staged", "changes"]) {
+    for (const row of scSections[scope].children) {
+      if (!row.dataset.path) continue;
+      const selected = scSelection[scope].paths.has(row.dataset.path);
+      row.classList.toggle("sc-picked", selected);
+      const check = row.querySelector(".sc-check");
+      check.checked = selected;
+      check.disabled = scBusy || !scReady;
+      row.querySelector(".sc-move").disabled = locked;
+    }
+  }
+  scPicked.textContent = `${picked.count} selected`;
+  scSelectedActions.hidden = !picked.count;
+  scSelectAll.disabled = scBusy || !scReady || !scState.staged.length && !scState.changes.length;
+  scClear.disabled = scBusy || !picked.count;
+  scStageSelected.disabled = locked || !picked.changes.length;
+  scUnstageSelected.disabled = locked || !picked.staged.length;
+  scDiscardSelected.disabled = locked || !picked.paths.length;
+  scStageAll.disabled = locked || !scState.changes.length;
+  scUnstageAll.disabled = locked || !scState.staged.length;
+  scDiscardAll.disabled = locked || !scState.staged.length && !scState.changes.length;
+}
+
+function scPaintCommit() {
+  scDraftBtn.disabled = !scReady || !scState.staged.length || scBusy || Boolean(scState.merge);
+  scCommitBtn.textContent = scState.merge ? "✓ Continue" : "✓ Commit";
+  scCommitBtn.disabled = !scReady || scBusy || !scMessage.value.trim() || (scState.merge ? scState.conflicts.length > 0 : !scState.staged.length);
+  scMessage.disabled = scBusy;
+}
+
 function scPaint() {
-  scStaged.replaceChildren(...scState.staged.map((file) => scRow(file, "staged")));
-  scChanges.replaceChildren(...scState.changes.map((file) => scRow(file, "changes")));
-  scMerge.replaceChildren(...scState.conflicts.map((file) => scConflictRow(file)));
+  for (const scope of Object.keys(scSections)) scPaintSection(scope);
   scStagedCount.textContent = scState.staged.length ? String(scState.staged.length) : "";
   scChangesCount.textContent = scState.changes.length ? String(scState.changes.length) : "";
   scMergeCount.textContent = scState.conflicts.length ? String(scState.conflicts.length) : "";
   scMergeHead.hidden = !scState.conflicts.length;
   scStagedHead.hidden = !scState.staged.length;
-  scStageAll.disabled = !scState.changes.length || scBusy || Boolean(scState.merge);
-  scUnstageAll.disabled = !scState.staged.length || scBusy || Boolean(scState.merge);
-  scDraftBtn.disabled = !scState.staged.length || scBusy || Boolean(scState.merge);
-  // During a merge the green press concludes it, and it needs no staged file of its own: the
-  // index as it stands is what Continue commits, once no conflict remains.
-  scCommitBtn.textContent = scState.merge ? "✓ Continue" : "✓ Commit";
-  scCommitBtn.disabled = scBusy || !scMessage.value.trim() || (scState.merge ? scState.conflicts.length > 0 : !scState.staged.length);
-  // The field is locked while a request is in flight, so a draft that lands late cannot
-  // overwrite text typed after the press.
-  scMessage.disabled = scBusy;
+  scFlatBtn.setAttribute("aria-pressed", String(scMode === "flat"));
+  scTreeBtn.setAttribute("aria-pressed", String(scMode === "tree"));
+  scPaintPicks();
+  scPaintCommit();
 }
 
 /**
@@ -7074,77 +7134,109 @@ function scRel(path) {
   return path.startsWith(head) ? path.slice(head.length) : null;
 }
 
-async function scLoad() {
-  if (!workspace) {
-    scSay("this board has no folder of its own, so there is nothing to commit");
-    return;
+function scApply(data) {
+  scRead++;
+  const switched = scState.checkoutId !== data.checkoutId || scState.branch !== data.branch || scState.detached !== data.detached || (data.detached && scState.head !== data.head);
+  scState = data;
+  scReady = true;
+  for (const scope of ["staged", "changes"]) {
+    if (switched) explorerCore.select(scSelection[scope], "");
+    else explorerCore.selectKeep(scSelection[scope], new Set(scState[scope].map((file) => file.path)));
   }
-  let data;
-  try {
-    const res = await fetch(`/source-control/status?${auth}`);
-    data = await res.json();
-  } catch {
-    scSay("the daemon did not answer");
-    return;
-  }
-  if (!data.ok) {
-    scSay(data.error || "git could not read this folder");
-    return;
-  }
-  scState = { staged: data.staged ?? [], changes: data.changes ?? [], conflicts: data.conflicts ?? [], merge: data.merge ?? null, prefix: data.prefix ?? "" };
+  if (switched) for (const folders of Object.values(scCollapsed)) folders.clear();
   // A new merge brings its own message; a merge already seen keeps whatever the field holds.
   if (scState.merge && scState.merge.id !== scMergeSeen) {
     scMergeSeen = scState.merge.id;
     scMessage.value = scState.merge.message ?? "";
   }
   if (!scState.merge) scMergeSeen = "";
-  scSay("");
   scPaint();
 }
 
-/** The first read on open: the drawer always opens on the repository as it stands now. */
-function scPrime() {
-  void scLoad();
-}
-
-async function scMove(paths, stage) {
-  if (scBusy || !paths.length) return;
-  scBusy = true;
-  scPaint();
-  try {
-    const data = await scPost(stage ? `/source-control/stage?${auth}` : `/source-control/unstage?${auth}`, { paths });
-    scState = { staged: data.staged ?? [], changes: data.changes ?? [], conflicts: data.conflicts ?? [], merge: data.merge ?? null, prefix: data.prefix ?? "" };
-    scSay("");
-  } catch (error) {
-    scSay(error.message);
+async function scLoad() {
+  const check = ++scRead;
+  scReady = false;
+  scPaintPicks();
+  scPaintCommit();
+  if (!workspace) {
+    scSay("this board has no folder of its own, so there is nothing to commit");
+    return false;
   }
-  scBusy = false;
-  scPaint();
+  try {
+    const res = await fetch(`/source-control/status?${auth}`);
+    const data = await res.json();
+    if (check !== scRead) return false;
+    if (!data.ok) throw new Error(data.error || "git could not read this folder");
+    scApply(data);
+    scSay("");
+    return true;
+  } catch (error) {
+    if (check === scRead) scSay(error.message);
+    return false;
+  }
+}
+
+/** Re-opening reads current status unless the pending action already owns the refresh. */
+function scPrime() {
+  if (!scBusy) void scLoad();
+}
+
+function scLock(busy) {
+  scBusy = busy;
+  scPaintCommit();
+  scPaintPicks();
+}
+
+async function scBatchFailed(error, confirmationSent = true) {
+  const outcome = error.outcome;
+  if (outcome?.status) scApply(outcome.status);
+  else await scLoad();
+  let detail = "";
+  if (outcome?.state === "incomplete") {
+    detail = `${outcome.completed?.length ?? 0} completed, ${outcome.uncertain?.length ?? 0} uncertain, ${outcome.unattempted?.length ?? 0} not attempted. `;
+  } else if (!outcome?.state && confirmationSent) {
+    detail = "The outcome could not be verified. ";
+  }
+  const reason = error.message.split("\n", 1)[0].slice(0, 240);
+  scSay(`${detail}${reason}. See Logs for details.`);
+}
+
+async function scMove(selector, stage) {
+  if (scBusy || scBlocked() || (!selector.all && !selector.paths.length)) return;
+  const verb = stage ? "Staged" : "Unstaged";
+  scLock(true);
+  scSay(stage ? "Staging…" : "Unstaging…");
+  try {
+    const data = await scPost(stage ? `/source-control/stage?${auth}` : `/source-control/unstage?${auth}`, {
+      ...selector, snapshot: stage ? scState.changesSnapshot : scState.stagedSnapshot,
+    });
+    scApply(data);
+    scSay(`${verb} ${data.count} ${data.count === 1 ? "file" : "files"}.`);
+  } catch (error) {
+    await scBatchFailed(error);
+  } finally { scLock(false); }
 }
 
 async function scCommit() {
   const message = scMessage.value.trim();
   const merging = Boolean(scState.merge);
-  if (scBusy || !message || (merging ? scState.conflicts.length > 0 : !scState.staged.length)) return;
-  scBusy = true;
-  scPaint();
+  if (scBusy || !scReady || !message || (merging ? scState.conflicts.length > 0 : !scState.staged.length)) return;
+  scLock(true);
   try {
     if (merging) {
       const data = await scPost(`/source-control/continue?${auth}`, { message, mergeId: scState.merge.id });
-      scState = { staged: data.staged ?? [], changes: data.changes ?? [], conflicts: data.conflicts ?? [], merge: data.merge ?? null, prefix: data.prefix ?? "" };
+      scApply(data);
       scMessage.value = "";
       scSay("merge concluded");
     } else {
       await scPost(`/source-control/commit?${auth}`, { message });
       scMessage.value = "";
-      scSay("committed");
-      await scLoad();
+      const updated = await scLoad();
+      scSay(updated ? "Committed." : "Committed, but status could not refresh. See Logs.");
     }
   } catch (error) {
     scSay(error.message);
-  }
-  scBusy = false;
-  scPaint();
+  } finally { scLock(false); }
 }
 
 // ---------- the file menu -------------------------------------------------
@@ -7186,9 +7278,11 @@ function scOpenMenu(event, file, scope) {
     if (rel && file.kind !== "D") items.push(scMenuItem("Open File", () => exEditOpen(rel)));
     // An addition has no HEAD to read; a rename reads at the name it had there.
     if (scope === "staged" && file.kind !== "A") items.push(scMenuItem("Open File (HEAD)", () => scOpenHead(file)));
-    items.push(scMenuItem(scope === "staged" ? "Unstage Changes" : "Stage Changes", () => scMove([file.path], scope === "changes")));
-    items.push(scMenuItem("Discard Changes", () => scDiscard(file), true));
-    if (scope === "changes" && file.kind === "U") items.push(scMenuItem("Add to .gitignore", () => scIgnore(file)));
+    if (!scBusy && !scBlocked()) {
+      items.push(scMenuItem(scope === "staged" ? "Unstage Changes" : "Stage Changes", () => scMove({ paths: [file.path] }, scope === "changes")));
+      items.push(scMenuItem("Discard Changes…", () => scDiscard({ paths: [file.path] }), true));
+      if (scope === "changes" && file.kind === "U") items.push(scMenuItem("Add to .gitignore", () => scIgnore(file)));
+    }
     if (rel) items.push(scMenuItem("Reveal in Explorer", () => scReveal(file)));
   } else {
     items.push(scMenuItem("Open in Merge Editor", () => scOpenConflict(file.path)));
@@ -7228,14 +7322,15 @@ document.addEventListener(
 
 /** One untracked file into the repository's .gitignore, then the lists re-read. */
 async function scIgnore(file) {
+  if (scBusy || scBlocked()) return;
+  scLock(true);
   try {
     const data = await scPost(`/source-control/ignore?${auth}`, { path: file.path });
-    scState = { staged: data.staged ?? [], changes: data.changes ?? [], conflicts: data.conflicts ?? [], merge: data.merge ?? null, prefix: data.prefix ?? "" };
+    scApply(data);
     scSay(`${file.path} added to .gitignore`);
   } catch (error) {
-    scSay(error.message);
-  }
-  scPaint();
+    scSay(`${error.message}. See Logs for details.`);
+  } finally { scLock(false); }
 }
 
 /** The files drawer, opened on the folder that holds this file, every folder above it open. */
@@ -7400,85 +7495,83 @@ document.addEventListener(
   true,
 );
 
-/** The discard question, on the confirm modal the permanent delete uses. */
-function scAskDiscard(file) {
-  return new Promise((resolve) => {
-    const prior = document.activeElement;
-    const yesLabel = exConfirmYes.textContent;
-    const noLabel = exConfirmNo.textContent;
-    exConfirmTitle.textContent = "discard changes";
-    const note = el("p", "act-note");
-    note.textContent = file.kind === "U"
-      ? "this file is not tracked, so discarding removes it. Anything in it may not be recoverable."
-      : "the file goes back to its committed state, staged and unstaged alike. The changes may not be recoverable.";
-    const list = el("div", "cut");
-    list.textContent = file.path;
-    exConfirmBody.replaceChildren(note, list);
-    exConfirmYes.textContent = "discard";
-    exConfirmNo.textContent = "keep changes";
-    exConfirmEl.hidden = false;
-    exConfirmYes.focus();
-    const trap = (event) => {
-      if (event.key !== "Tab") return;
-      const stops = [...exConfirmEl.querySelectorAll("button:not([disabled])")];
-      if (!stops.length) return;
-      event.preventDefault();
-      const at = stops.indexOf(document.activeElement);
-      const step = event.shiftKey ? -1 : 1;
-      stops[(at + step + stops.length) % stops.length].focus();
-    };
-    exConfirmEl.addEventListener("keydown", trap);
-    const done = (answer) => {
-      exConfirmEl.removeEventListener("keydown", trap);
-      exConfirmEl.hidden = true;
-      exConfirmYes.onclick = null;
-      exConfirmNo.onclick = null;
-      exConfirmYes.textContent = yesLabel;
-      exConfirmNo.textContent = noLabel;
-      if (prior instanceof HTMLElement && document.contains(prior)) prior.focus();
-      resolve(answer);
-    };
-    exConfirmYes.onclick = () => done(true);
-    exConfirmNo.onclick = () => done(false);
-  });
+/** The confirmation lists the exact paths and effects returned by the daemon. */
+function scAskDiscard(preview, all) {
+  const labels = { restore: "Restore from last commit", "remove-added": "Remove added file", "delete-untracked": "Delete untracked file" };
+  const counts = { restore: 0, "remove-added": 0, "delete-untracked": 0 };
+  for (const { effect } of preview.targets) counts[effect]++;
+  const note = el("p", "act-note");
+  note.textContent = `${all ? "This applies to the whole Git checkout, including changes outside the board folder. " : ""}Discard resets both staged and unstaged changes for these paths. Deleted files and edits may not be recoverable.`;
+  const summary = el("p", "act-note");
+  summary.textContent = Object.entries(counts).filter(([, count]) => count).map(([effect, count]) => `${labels[effect]}: ${count}`).join(" · ");
+  const list = el("div", "cut");
+  list.textContent = preview.targets.map(({ path, effect }) => `${labels[effect]} — ${path}`).join("\n");
+  return exAskConfirm({ title: `Discard ${preview.count} ${preview.count === 1 ? "path" : "paths"}?`, body: [note, summary, list], yes: "Discard", no: "Keep changes", keepFocus: true, fallback: scMode === "tree" ? scTreeBtn : scFlatBtn });
 }
 
-/** Right-click a file: ask, then discard exactly it and re-read the lists. */
-async function scDiscard(file) {
-  if (scBusy) return;
-  if (!(await scAskDiscard(file))) return;
-  scBusy = true;
-  scPaint();
+async function scDiscard(selector) {
+  if (scBusy || scBlocked() || (!selector.all && !selector.paths.length)) return;
+  scLock(true);
+  scSay("Checking what would be discarded…");
+  let confirmed = false;
   try {
-    const data = await scPost(`/source-control/discard?${auth}`, { path: file.path });
-    scState = { staged: data.staged ?? [], changes: data.changes ?? [], conflicts: data.conflicts ?? [], merge: data.merge ?? null, prefix: data.prefix ?? "" };
-    scSay(`${file.path} discarded`);
+    const preview = await scPost(`/source-control/discard/preview?${auth}`, {
+      ...selector, stagedSnapshot: scState.stagedSnapshot, changesSnapshot: scState.changesSnapshot,
+    });
+    if (drawerState.open !== "source" || !(await scAskDiscard(preview, selector.all))) {
+      scSay("");
+      return;
+    }
+    confirmed = true;
+    scSay("Discarding…");
+    const data = await scPost(`/source-control/discard?${auth}`, { planId: preview.planId });
+    scApply(data);
+    scSay(`Discarded ${data.count} ${data.count === 1 ? "path" : "paths"}.`);
   } catch (error) {
-    scSay(error.message);
-  }
-  scBusy = false;
-  scPaint();
+    await scBatchFailed(error, confirmed);
+  } finally { scLock(false); }
 }
-
 
 async function scDraft() {
-  if (scBusy || !scState.staged.length) return;
-  scBusy = true;
-  scPaint();
-  scSay("drafting…");
+  if (scBusy || !scReady || !scState.staged.length) return;
+  scLock(true);
+  scSay("Drafting…");
   try {
     const data = await scPost(`/source-control/message?${auth}`, {});
     scMessage.value = data.message ?? "";
     scSay("");
   } catch (error) {
-    scSay(error.message);
-  }
-  scBusy = false;
+    scSay(`${error.message}. See Logs for details.`);
+  } finally { scLock(false); }
+}
+
+function scView(mode) {
+  if (scMode === mode) return;
+  scMode = mode;
+  try { localStorage.setItem(SC_MODE_KEY, mode); } catch {}
   scPaint();
 }
 
-scStageAll.addEventListener("click", () => void scMove(scState.changes.map((file) => file.path), true));
-scUnstageAll.addEventListener("click", () => void scMove(scState.staged.map((file) => file.path), false));
+scFlatBtn.addEventListener("click", () => scView("flat"));
+scTreeBtn.addEventListener("click", () => scView("tree"));
+document.getElementById("scLogs").addEventListener("click", () => {
+  closeDocks("right");
+  logsDrawer.open();
+});
+scSelectAll.addEventListener("click", () => {
+  for (const scope of ["staged", "changes"]) explorerCore.selectAll(scSelection[scope], scState[scope].map((file) => file.path));
+  scPaintPicks();
+});
+scClear.addEventListener("click", () => {
+  for (const selected of Object.values(scSelection)) explorerCore.select(selected, "");
+  scPaintPicks();
+});
+scStageSelected.addEventListener("click", () => void scMove({ paths: sourcePicks(scSelection).changes }, true));
+scUnstageSelected.addEventListener("click", () => void scMove({ paths: sourcePicks(scSelection).staged }, false));
+scDiscardSelected.addEventListener("click", () => void scDiscard({ paths: sourcePicks(scSelection).paths }));
+scStageAll.addEventListener("click", () => void scMove({ all: true }, true));
+scUnstageAll.addEventListener("click", () => void scMove({ all: true }, false));
+scDiscardAll.addEventListener("click", () => void scDiscard({ all: true }));
 scCommitBtn.addEventListener("click", () => void scCommit());
 scDraftBtn.addEventListener("click", () => void scDraft());
 // The message field is a field: while it holds the keyboard a `d` is a letter in it, not the
@@ -7490,7 +7583,7 @@ scMessage.addEventListener("keydown", (event) => {
     void scCommit();
   }
 });
-scMessage.addEventListener("input", () => scPaint());
+scMessage.addEventListener("input", scPaintCommit);
 scPaint();
 
 // ---------- the conversation behind a thread ------------------------------
@@ -13054,24 +13147,20 @@ async function exDelete(paths) {
   else footNote(`${permanent.length} ${permanent.length === 1 ? "path" : "paths"} deleted for good`);
 }
 
-/**
- * The question a permanent delete asks, in words a human can weigh. While it stands it holds the keyboard:
- * Tab moves between its own two buttons and nothing else, in either direction, and the focus the human had
- * before it was asked is handed back to them afterwards. Escape is the drawer's own: the modal is the first
- * name in its escape order, and cancelling is what that press does.
- */
-function exAskPermanent(paths) {
+/** Shared confirmation surface. Escape clicks No; a second caller cannot replace an open question. */
+function exAskConfirm({ title, body, yes, no, keepFocus = false, fallback }) {
+  if (!exConfirmEl.hidden) return Promise.resolve(false);
   return new Promise((resolve) => {
     const prior = document.activeElement;
-    exConfirmTitle.textContent = "delete for good";
-    const note = el("p", "act-note");
-    note.textContent =
-      "the trash bin refused these names, so they can only be removed outright. Anything Git has not committed may not be recoverable.";
-    const list = el("div", "cut");
-    list.textContent = paths.join("\n");
-    exConfirmBody.replaceChildren(note, list);
+    const yesLabel = exConfirmYes.textContent;
+    const noLabel = exConfirmNo.textContent;
+    exConfirmTitle.textContent = title;
+    exConfirmBody.replaceChildren(...body);
+    exConfirmBody.scrollTop = 0;
+    if (yes) exConfirmYes.textContent = yes;
+    if (no) exConfirmNo.textContent = no;
     exConfirmEl.hidden = false;
-    exConfirmYes.focus();
+    (keepFocus ? exConfirmNo : exConfirmYes).focus();
     // One press of Tab inside the question stays inside it: everything behind it is out of reach.
     const trap = (event) => {
       if (event.key !== "Tab") return;
@@ -13088,13 +13177,23 @@ function exAskPermanent(paths) {
       exConfirmEl.hidden = true;
       exConfirmYes.onclick = null;
       exConfirmNo.onclick = null;
-      if (prior instanceof HTMLElement && document.contains(prior)) prior.focus();
-      else exTreeEl.focus();
+      exConfirmYes.textContent = yesLabel;
+      exConfirmNo.textContent = noLabel;
+      if (prior instanceof HTMLElement && prior !== document.body && document.contains(prior) && !prior.matches(":disabled")) prior.focus();
+      else fallback?.focus();
       resolve(answer);
     };
     exConfirmYes.onclick = () => done(true);
     exConfirmNo.onclick = () => done(false);
   });
+}
+
+function exAskPermanent(paths) {
+  const note = el("p", "act-note");
+  note.textContent = "the trash bin refused these names, so they can only be removed outright. Anything Git has not committed may not be recoverable.";
+  const list = el("div", "cut");
+  list.textContent = paths.join("\n");
+  return exAskConfirm({ title: "delete for good", body: [note, list], fallback: exTreeEl });
 }
 
 // ---------- the text editor ----------------------------------------------
@@ -14139,50 +14238,17 @@ async function srOpenFile(file, line) {
 
 /** The question a batch replace asks, on the confirm sheet the permanent delete uses. */
 function srAskReplace(targets, matches) {
-  return new Promise((resolve) => {
-    const prior = document.activeElement;
-    const yesLabel = exConfirmYes.textContent;
-    const noLabel = exConfirmNo.textContent;
-    exConfirmTitle.textContent = `replace in ${targets.length} file${targets.length === 1 ? "" : "s"}`;
-    const note = el("p", "act-note");
-    const capped = srState.truncated || srState.scanTruncated ? " Only the files shown will be changed: the search was capped." : "";
-    note.textContent = `Replace ${matches} match${matches === 1 ? "" : "es"} of “${srQueryEl.value}” with “${srReplaceEl.value || "(nothing — the matches are deleted)"}” across ${targets.length} file${targets.length === 1 ? "" : "s"}.${capped}`;
-    const undo = el("p", "act-note");
-    undo.textContent = srState.repo
-      ? "There is no undo in the drawer. This workspace is a git repository, so tracked files can be reverted in Source Control or with git checkout."
-      : "There is no undo. This folder is not a git repository, so replaced files cannot be reverted automatically.";
-    const list = el("div", "cut");
-    const shown = targets.slice(0, 50).map((file) => `${file.path} (${file.count})`);
-    list.textContent = shown.join("\n") + (targets.length > 50 ? `\n…and ${targets.length - 50} more` : "");
-    exConfirmBody.replaceChildren(note, undo, list);
-    exConfirmYes.textContent = `replace ${matches} match${matches === 1 ? "" : "es"}`;
-    exConfirmNo.textContent = "cancel";
-    exConfirmEl.hidden = false;
-    exConfirmYes.focus();
-    const trap = (event) => {
-      if (event.key !== "Tab") return;
-      const stops = [...exConfirmEl.querySelectorAll("button:not([disabled])")];
-      if (!stops.length) return;
-      event.preventDefault();
-      const at = stops.indexOf(document.activeElement);
-      const step = event.shiftKey ? -1 : 1;
-      stops[(at + step + stops.length) % stops.length].focus();
-    };
-    exConfirmEl.addEventListener("keydown", trap);
-    const done = (answer) => {
-      exConfirmEl.removeEventListener("keydown", trap);
-      exConfirmEl.hidden = true;
-      exConfirmYes.onclick = null;
-      exConfirmNo.onclick = null;
-      exConfirmYes.textContent = yesLabel;
-      exConfirmNo.textContent = noLabel;
-      if (prior instanceof HTMLElement && document.contains(prior)) prior.focus();
-      else srQueryEl.focus();
-      resolve(answer);
-    };
-    exConfirmYes.onclick = () => done(true);
-    exConfirmNo.onclick = () => done(false);
-  });
+  const note = el("p", "act-note");
+  const capped = srState.truncated || srState.scanTruncated ? " Only the files shown will be changed: the search was capped." : "";
+  note.textContent = `Replace ${matches} match${matches === 1 ? "" : "es"} of “${srQueryEl.value}” with “${srReplaceEl.value || "(nothing — the matches are deleted)"}” across ${targets.length} file${targets.length === 1 ? "" : "s"}.${capped}`;
+  const undo = el("p", "act-note");
+  undo.textContent = srState.repo
+    ? "There is no undo in the drawer. This workspace is a git repository, so tracked files can be reverted in Source Control or with git checkout."
+    : "There is no undo. This folder is not a git repository, so replaced files cannot be reverted automatically.";
+  const list = el("div", "cut");
+  const shown = targets.slice(0, 50).map((file) => `${file.path} (${file.count})`);
+  list.textContent = shown.join("\n") + (targets.length > 50 ? `\n…and ${targets.length - 50} more` : "");
+  return exAskConfirm({ title: `replace in ${targets.length} file${targets.length === 1 ? "" : "s"}`, body: [note, undo, list], yes: `replace ${matches} match${matches === 1 ? "" : "es"}`, no: "cancel", fallback: srQueryEl });
 }
 
 /** The replace, confirmed: write the targets, say what landed and what did not, search again. */
