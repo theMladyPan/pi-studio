@@ -30,7 +30,7 @@ type MobileCore = {
 	snippet(data: Record<string, unknown>): string;
 	groups(entries: Card[], exists: (key: string) => boolean): Group[];
 	step(group: Group | null, currentId: string, delta: number): string | null;
-	status(entry: unknown, stateOf: (entry: unknown) => State): State;
+	status(entry: unknown, stateOf: (entry: unknown) => State): { text: string; wants: boolean; dot: string; tooltip: string };
 	BOARD_GROUP: string;
 };
 
@@ -222,9 +222,21 @@ test("snippet: the newest words the card says, plain and short", () => {
 	assert.ok(cut.endsWith("…"));
 });
 
-test("status: the tile carries the state word the card owns", () => {
-	const asked = { text: "answer needed", wants: true, updated: false };
-	assert.deepEqual(core.status({ id: "q1" }, () => asked), asked);
+test("status: sent and answered use the Crossroads running and idle dots", () => {
+	for (const [text, dot] of [["sent", "running"], ["answered", "idle"]]) {
+		assert.deepEqual(core.status({}, () => ({ text, wants: false, updated: false })), {
+			text: "", wants: false, dot, tooltip: text,
+		});
+	}
+});
+
+test("status: other statuses and their attention styling stay unchanged", () => {
+	for (const text of ["answer needed", "expired", "updated", "queued", "failed", "3h"]) {
+		const wants = text === "answer needed";
+		assert.deepEqual(core.status({}, () => ({ text, wants, updated: text === "updated" })), {
+			text, wants, dot: "", tooltip: "",
+		});
+	}
 });
 
 test("structural: the picker is scoped to the narrow presentation and the desktop path is shared", () => {

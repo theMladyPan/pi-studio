@@ -410,7 +410,8 @@ import { groupPath, settingsWriteBody } from "./client/settings-tree.js";
     if (workspace.missing) row.classList.add("is-missing");
     if (workspace.scratch) row.classList.add("is-scratch");
 
-    const dot = el("span", `status-dot ${workspace.missing ? "missing" : workspace.running ? "running" : "idle"}`);
+    const dot = el("span", "studio-status-dot");
+    dot.dataset.state = workspace.missing ? "missing" : workspace.running ? "running" : "idle";
     dot.title = workspace.missing
       ? "folder missing from disk"
       : workspace.running

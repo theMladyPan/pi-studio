@@ -5110,7 +5110,9 @@ function mobileStep(group, currentId, delta) {
  * state the caller hands in so the tile and the rail row cannot disagree.
  */
 function mobileStatus(entry, stateOf) {
-  return stateOf(entry);
+  const { text, wants } = stateOf(entry);
+  const dot = text === "sent" ? "running" : text === "answered" ? "idle" : "";
+  return { text: dot ? "" : text, wants, dot, tooltip: dot ? text : "" };
 }
 
 /** The decisions block, handed to the test as one core, the way the explorer's is. */
@@ -5201,7 +5203,13 @@ function paintMobileTile(held, entry) {
  * ages, so it is re-read and written only when it changed.
  */
 function paintMobileTileStatus(held, entry) {
-  const { text, wants } = mobileCore.status(entry, railState);
+  const { text, wants, dot, tooltip } = mobileCore.status(entry, railState);
+  if ((held.status.dataset.state || "") !== dot) {
+    if (dot) held.status.dataset.state = dot;
+    else delete held.status.dataset.state;
+    held.status.classList.toggle("studio-status-dot", Boolean(dot));
+    held.status.title = tooltip;
+  }
   if (held.status.textContent !== text) held.status.textContent = text;
   held.node.classList.toggle("wants", wants);
 }

@@ -79,6 +79,7 @@ const EXPECTED_TOKENS: Record<string, string> = {
 	"--studio-disabled-opacity": ".45",
 	"--studio-shadow-card": "0 8px 24px rgb(1 4 9 / .5)",
 	"--studio-shadow-popover": "0 18px 40px rgb(0 0 0 / .55)",
+	"--studio-shadow-status-running": "0 0 0 3px color-mix(in srgb, var(--studio-color-warning) 16%, transparent)",
 	"--studio-radius-small": "4px",
 	"--studio-radius-control": "6px",
 	"--studio-radius-panel": "10px",
@@ -131,10 +132,10 @@ test("primitives.css is opt-in only and draws every value from the tokens", () =
 	for (const selector of selectors(primitives)) {
 		assert.doesNotMatch(selector, /:root|@font-face/, `primitives.css must not declare tokens or faces: ${selector}`);
 		for (const part of selector.split(",").map((piece) => piece.trim())) {
-			assert.match(part, /^\.studio-(control|panel|badge|focus)\b/, `every selector must open with an opt-in class, saw: ${part}`);
+			assert.match(part, /^\.studio-(control|panel|badge|focus|status-dot)\b/, `every selector must open with an opt-in class, saw: ${part}`);
 		}
 	}
-	for (const name of ["studio-control", "studio-panel", "studio-badge", "studio-focus"]) {
+	for (const name of ["studio-control", "studio-panel", "studio-badge", "studio-focus", "studio-status-dot"]) {
 		assert.ok(primitives.includes(`.${name}`), `primitives.css must define .${name}`);
 	}
 	assert.doesNotMatch(stripComments(primitives), /#[0-9a-fA-F]{3,8}\b/, "primitives must not carry raw hex; every color comes from a token");

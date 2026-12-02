@@ -42,6 +42,7 @@
   /* Shadows: card and popover. */
   --studio-shadow-card: 0 8px 24px rgb(1 4 9 / .5);
   --studio-shadow-popover: 0 18px 40px rgb(0 0 0 / .55);
+  --studio-shadow-status-running: 0 0 0 3px color-mix(in srgb, var(--studio-color-warning) 16%, transparent);
   /* Corners: inline, control, panel, pill. */
   --studio-radius-small: 4px;
   --studio-radius-control: 6px;

@@ -45,6 +45,25 @@
   white-space: nowrap;
 }
 
+/* Status dot: running (yellow), idle (green) or missing (red). */
+.studio-status-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: var(--studio-radius-pill);
+  background: var(--studio-color-divider-emphasis);
+  flex: none;
+}
+.studio-status-dot[data-state="running"] {
+  background: var(--studio-color-warning);
+  box-shadow: var(--studio-shadow-status-running);
+}
+.studio-status-dot[data-state="idle"] {
+  background: var(--studio-color-success);
+}
+.studio-status-dot[data-state="missing"] {
+  background: var(--studio-color-danger-strong);
+}
+
 /* Focus: add .studio-focus to any interactive element, or put .studio-control on
    a native control, to get the shared ring. Offset is outside the element. */
 .studio-focus:focus-visible,

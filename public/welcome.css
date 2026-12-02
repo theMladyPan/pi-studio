@@ -1155,26 +1155,8 @@ body[data-view="settings"] #settingsView {
   flex: 1;
 }
 
-.status-dot {
-  width: 7px;
-  height: 7px;
-  border-radius: 50%;
-  background: var(--border-2);
-  flex: none;
+.ws-left > .studio-status-dot {
   align-self: center;
-}
-
-.status-dot.running {
-  background: var(--warn);
-  box-shadow: 0 0 0 3px rgba(227, 179, 65, 0.16);
-}
-
-.status-dot.idle {
-  background: var(--ok);
-}
-
-.status-dot.missing {
-  background: var(--bad);
 }
 
 .ws-name {
