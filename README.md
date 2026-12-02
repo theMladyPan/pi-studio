@@ -237,15 +237,15 @@ Not sending the draft does not undo the audio already relayed.
    )
    ```
 
-2. On the daemon host, create `audio/models.json` in Studio's state directory as the daemon user.
-   If `audio` does not exist yet, create it with mode `0700`. Do not make the file group- or
-   world-writable. Put the compatible
-   `openai/<model-id>` assignments your API project can use in a JSON array, using model IDs from
-   [OpenAI's Realtime transcription guide](https://developers.openai.com/api/docs/guides/realtime-transcription).
-   This is a local allowlist, not a model assignment. Reopen **Crossroads → Settings → Audio →
-   Transcription model** and choose a model, or select **Off**. Studio ships no model IDs. An
-   existing selection outside the list keeps working until you change it, but cannot be selected again
-   unless you add it to the allowlist. The list is read without a daemon restart.
+2. In **Crossroads → Settings → Audio → Transcription model**, select the bundled OpenAI live
+   transcription model. Studio lists it out of the box and never selects it for you. Choose **Off**
+   to disable dictation. No model list file is required.
+
+   To offer additional [compatible Realtime models](https://developers.openai.com/api/docs/guides/realtime-transcription),
+   the daemon user can add a JSON array of `openai/<model-id>` strings to `audio/models.json` in
+   Studio's state directory. Use a private `audio` directory (mode `0700`) and a file that group and
+   other users cannot write. Reopen Settings to pick up changes. An existing model outside the list
+   stays selected until you change it.
 3. Open or reload the board in a browser with microphone support. Plain HTTP works on loopback
    (`localhost` or `127.0.0.1`) in the browser running on the daemon machine. From another device,
    use HTTPS with a certificate the browser trusts; plain LAN HTTP cannot capture the microphone.

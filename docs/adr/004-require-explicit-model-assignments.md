@@ -12,7 +12,7 @@ Studio does not ship a model assignment. Home Settings supply the starting assig
 
 An unassigned thread can be created, but Studio refuses to prompt it or start an unassigned child until a model is selected. The studio-wide helper assignment is optional. Without it, a thread takes its title from the opening request, commit-message drafting reports that it needs a helper, and Git error explanations skip the model call.
 
-Concrete model IDs in agent instructions belong in `~/.agents/AGENTS.md`, which Studio does not parse for assignments. Repository instructions and code refer to model roles or settings variables. Examples and tests use fictional IDs. This does not prevent Studio from accepting, displaying, or persisting real IDs at runtime.
+Concrete model IDs in agent instructions belong in `~/.agents/AGENTS.md`, which Studio does not parse for assignments. Repository instructions and assignment logic refer to model roles or settings variables. Examples and test fixtures use fictional IDs. A provider adapter may list documented model IDs as compatible picker options when the general catalogue cannot identify them. An option is not an assignment: it must never be selected automatically or used as a fallback.
 
 ## Rationale and consequences
 

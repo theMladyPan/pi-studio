@@ -74,8 +74,11 @@ function modelOf(assignment: unknown): string | undefined {
 	if (/^[a-zA-Z0-9][a-zA-Z0-9_.:-]*(?:\/[a-zA-Z0-9][a-zA-Z0-9_.:-]*)*$/.test(model)) return model;
 }
 
-// A daemon operator explicitly lists compatible IDs; Pi's chat catalogue has no Realtime STT capability flag.
-export function transcriptionModelOptions(): string[] {
+// Compatibility choices for the manual-commit Realtime protocol, not an assignment.
+// https://developers.openai.com/api/docs/guides/realtime-transcription
+const OPENAI_LIVE_TRANSCRIPTION_MODELS = ["openai/gpt-live-transcribe"];
+
+function localTranscriptionModelOptions(): string[] {
 	const uid = process.getuid?.();
 	if (uid === undefined) return [];
 	const path = join(KEY_DIR, "models.json");
@@ -85,12 +88,16 @@ export function transcriptionModelOptions(): string[] {
 		if (!file.isFile() || file.uid !== uid || (file.mode & 0o022) !== 0 || file.size > 16 * 1024) return [];
 		const entries = readJsonFile<unknown>(path, null);
 		if (Array.isArray(entries)) {
-			return [...new Set(entries.filter((entry): entry is string => typeof entry === "string" && Boolean(modelOf(entry))))];
+			return entries.filter((entry): entry is string => typeof entry === "string" && Boolean(modelOf(entry)));
 		}
 	} catch {
-		// Missing or unsafe allowlists offer no new assignments.
+		// Missing or unsafe files add no choices.
 	}
 	return [];
+}
+
+export function transcriptionModelOptions(): string[] {
+	return [...new Set([...OPENAI_LIVE_TRANSCRIPTION_MODELS, ...localTranscriptionModelOptions()])];
 }
 
 function transcriptionModel(): string {

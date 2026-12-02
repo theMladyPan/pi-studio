@@ -353,8 +353,7 @@ function audioGroup({ audio, transcriptionModelOptions: models = [] }: SettingsV
 			value: audio?.transcriptionModel ?? "",
 			options: ["", ...models],
 			labels: ["Off", ...models],
-			help: models.length ? "Choose a model from the local allowlist, or Off to disable dictation."
-				: "No models on the local allowlist. Add compatible models to audio/models.json in Studio’s state directory.",
+			help: "Choose an OpenAI live transcription model, or Off to disable dictation.",
 			write: { route: "/settings/audio", body: { transcriptionModel: "@value" } },
 		}],
 	};

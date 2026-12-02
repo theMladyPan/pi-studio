@@ -301,7 +301,7 @@ export async function onSettingsAudio(req: IncomingMessage, res: ServerResponse)
 	}
 	if (!body || typeof body !== "object" || Object.keys(body).length !== 1) return void fail(res, 400, "expected one transcriptionModel field");
 	const result = saveTranscriptionModel(body.transcriptionModel);
-	if (result === "invalid") return void fail(res, 400, "choose Off or a transcription model from the local allowlist");
+	if (result === "invalid") return void fail(res, 400, "choose Off or a listed transcription model");
 	if (result === "failed") return void fail(res, 500, "audio settings could not be saved");
 	answer(res, 200, { audio: audioSettings() });
 }

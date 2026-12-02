@@ -316,35 +316,44 @@ test("audio settings are opt-in, authenticated, validated and preserved across d
 	assert.deepEqual(daemon.dials(), [], "settings and availability probes do not dial the provider");
 });
 
-test("transcription dropdown is Off by default and only allows models from the local list", async (t) => {
+test("transcription dropdown offers a bundled choice without a file and starts Off", async (t) => {
 	const f = fixture(t);
-	f.installKey();
 	const daemon = await f.boot();
 	const field = async () => (await audioGroup(daemon)).fields?.[0];
-	assert.deepEqual((await field())?.options, [""]);
-	assert.equal((await daemon.post({ transcriptionModel: model })).status, 400);
-	f.installModels([model, "gemini/unsupported", model, 42, "openai/invalid assignment", nextModel]);
-	assert.deepEqual((await field())?.options, ["", model, nextModel]);
-	assert.equal((await field())?.value, "", "adding choices must not assign one");
-	assert.equal((await daemon.post({ transcriptionModel: "openai/not-on-list" })).status, 400);
+	assert.equal(existsSync(f.keyDir), false, "first run has no audio directory");
+	const options = (await field())?.options ?? [];
+	const [off, bundled] = options;
+	assert.equal(off, "");
+	assert.ok(bundled?.startsWith("openai/"));
+	assert.equal((await field())?.value, "", "available options must not assign one");
 	assert.equal(await available(daemon), false);
+	await daemon.save(bundled, false);
+	assert.equal((await field())?.value, bundled);
+	f.installKey();
+	assert.equal(await available(daemon), true);
+
+	assert.equal((await daemon.post({ transcriptionModel: model })).status, 400);
+	f.installModels([model, "gemini/unsupported", bundled, model, 42, "openai/invalid assignment", nextModel]);
+	assert.deepEqual((await field())?.options, [...options, model, nextModel]);
+	assert.equal((await daemon.post({ transcriptionModel: "openai/not-on-list" })).status, 400);
 	await daemon.save(model, true);
 
 	f.installModels([nextModel]);
 	assert.equal((await field())?.value, model, "an existing assignment is preserved");
-	assert.deepEqual((await field())?.options, ["", nextModel]);
+	assert.deepEqual((await field())?.options, [...options, nextModel]);
 	assert.equal(await available(daemon), true);
 	await daemon.save("", true);
 	assert.equal((await daemon.post({ transcriptionModel: model })).status, 400);
 	await daemon.save(nextModel, true);
 
 	chmodSync(f.modelFile, 0o666);
-	assert.deepEqual((await field())?.options, [""]);
+	assert.deepEqual((await field())?.options, options);
 	assert.equal((await daemon.post({ transcriptionModel: nextModel })).status, 400);
 	chmodSync(f.modelFile, 0o600);
 	writeFileSync(f.modelFile, "{invalid json");
-	assert.deepEqual((await field())?.options, [""]);
+	assert.deepEqual((await field())?.options, options);
 	await daemon.save("", true);
+	assert.equal(await available(daemon), false);
 	assert.deepEqual(daemon.dials(), []);
 });
 

@@ -335,7 +335,7 @@ test("fresh settings distinguish unassigned models from built-in non-model defau
 	assert.equal(freshById.showCodeFragments.value, "some");
 });
 
-test("the defaults-only transcription dropdown starts Off with no built-in models", () => {
+test("the defaults-only transcription dropdown starts Off and renders supplied model choices", () => {
 	const field = byId.transcriptionModel;
 	assert.equal(field.type, "select");
 	assert.equal(field.pick, "options");
