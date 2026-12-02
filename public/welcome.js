@@ -916,7 +916,7 @@ import { groupPath, settingsWriteBody } from "./client/settings-tree.js";
     // A prompt's value is a whole file, so a folded group names the file and says nothing about its text.
     if (field.type === "prompt") return field.label;
     const value = String(field.value ?? "");
-    if (!value) return `${field.label}: none`;
+    if (!value) return `${field.label}: ${field.labels?.[field.options?.indexOf("")] || "none"}`;
     const parts = value.split("/");
     return `${field.label}: ${parts.length > 2 ? `${parts[0]}/…/${parts[parts.length - 1]}` : value}`;
   }
@@ -1297,22 +1297,28 @@ import { groupPath, settingsWriteBody } from "./client/settings-tree.js";
       // A leaf that names a browse route gets the button: the daemon asks the machine's own dialog,
       // because a browser cannot read a path, and the answer goes in through the change path above.
       if (field.browse) line.append(browsePick(field, entry, input));
-    } else if (field.type === "select" && options.length > 6) {
-      // Too many levels to read as a segmented row: a plain select keeps the row one line tall.
+    } else if (field.type === "select" && (field.nativeSelect || options.length > 6)) {
       const select = el("select", "cfg-select");
       select.id = `field-${field.id}`;
-      select.disabled = disabled;
-      for (const option of options) {
-        const item = document.createElement("option");
-        item.value = String(option);
-        item.textContent = String(option);
-        item.selected = field.value === option;
-        select.append(item);
+      function paint(value) {
+        const choices = options.map((option, i) => new Option(field.labels?.[i] ?? option, option));
+        if (!options.includes(value)) {
+          const current = new Option(`${value} (current, not allowlisted)`, value);
+          current.disabled = true;
+          choices.push(current);
+        }
+        select.replaceChildren(...choices);
+        select.value = value;
       }
-      select.addEventListener("change", () => void commitWrite(entry, select.value));
-      entry.set = (value) => {
-        select.value = String(value ?? "");
-      };
+      select.disabled = disabled;
+      paint(String(field.value ?? ""));
+      select.addEventListener("change", async () => {
+        select.disabled = true;
+        await commitWrite(entry, select.value);
+        paint(String(entry.lastGood ?? ""));
+        select.disabled = disabled;
+      });
+      entry.set = (value) => paint(String(value ?? ""));
       line.append(select);
     } else if (field.type === "select" || field.type === "toggle") {
       const labels = Array.isArray(field.labels) ? field.labels : ["off", "on"];

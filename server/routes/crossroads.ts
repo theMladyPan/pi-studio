@@ -4,7 +4,7 @@
  * pickers.
  */
 import { answer, fail, readBody, readJson } from "../http.ts";
-import { audioSettings, MAX_KEY_BYTES, openAiKeyStatus, saveOpenAiKey, saveTranscriptionModel } from "../dictation.ts";
+import { audioSettings, MAX_KEY_BYTES, openAiKeyStatus, saveOpenAiKey, saveTranscriptionModel, transcriptionModelOptions } from "../dictation.ts";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { CONTROL_CHARS, MAX_EDITOR_CHARS, SCRATCH_SETTLE_MS } from "../limits.ts";
 import { join, resolve } from "node:path";
@@ -301,7 +301,7 @@ export async function onSettingsAudio(req: IncomingMessage, res: ServerResponse)
 	}
 	if (!body || typeof body !== "object" || Object.keys(body).length !== 1) return void fail(res, 400, "expected one transcriptionModel field");
 	const result = saveTranscriptionModel(body.transcriptionModel);
-	if (result === "invalid") return void fail(res, 400, "enter an OpenAI transcription assignment as openai/model, or clear it to turn dictation off");
+	if (result === "invalid") return void fail(res, 400, "choose Off or a transcription model from the local allowlist");
 	if (result === "failed") return void fail(res, 500, "audio settings could not be saved");
 	answer(res, 200, { audio: audioSettings() });
 }
@@ -326,6 +326,7 @@ export async function onSettingsDefaults(res, includeKeyHint: boolean) {
 				...activeHomeDefaults(),
 				publish: { hosts: effective, allowPlainHttp: publish.allowPlainHttp },
 				audio: audioSettings(),
+				transcriptionModelOptions: transcriptionModelOptions(),
 				openAiKeyHint: includeKeyHint ? openAiKeyStatus().hint : undefined,
 			},
 			title: "every new board",

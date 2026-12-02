@@ -57,6 +57,8 @@ export type SettingsField = {
 	pick?: SettingsPick;
 	/** The ids a picker offers, where the daemon already knows them. */
 	options?: string[];
+	/** Keep a dropdown even when there are few options. */
+	nativeSelect?: boolean;
 	/** The words a picker shows beside those ids, where an id alone says too little. */
 	labels?: string[];
 	/** A route the field reads from instead: the model catalogue, this machine's tools, a prompt's file. */
@@ -134,6 +136,7 @@ type SettingsValues = Partial<{
 	showReferences: string;
 	publish?: { hosts: string[]; allowPlainHttp: boolean };
 	audio?: AudioSettings;
+	transcriptionModelOptions?: string[];
 	openAiKeyHint?: string;
 }>;
 
@@ -336,7 +339,7 @@ function generalGroup(values: SettingsValues): SettingsGroup {
 	};
 }
 
-function audioGroup(audio?: AudioSettings): SettingsGroup {
+function audioGroup({ audio, transcriptionModelOptions: models = [] }: SettingsValues): SettingsGroup {
 	return {
 		id: "audio",
 		label: "audio",
@@ -344,10 +347,14 @@ function audioGroup(audio?: AudioSettings): SettingsGroup {
 		fields: [{
 			id: "transcriptionModel",
 			label: "transcription model",
-			type: "combo",
+			type: "select",
+			pick: "options",
+			nativeSelect: true,
 			value: audio?.transcriptionModel ?? "",
-			placeholder: "Off",
-			help: "Enter an OpenAI live transcription assignment as openai/model. Clear the field to turn dictation off.",
+			options: ["", ...models],
+			labels: ["Off", ...models],
+			help: models.length ? "Choose a model from the local allowlist, or Off to disable dictation."
+				: "No models on the local allowlist. Add compatible models to audio/models.json in Studio’s state directory.",
 			write: { route: "/settings/audio", body: { transcriptionModel: "@value" } },
 		}],
 	};
@@ -379,7 +386,7 @@ export function settingsDocument({ scope, values, title, subtitle, foot }: Setti
 		subtitle,
 		foot,
 		groups: [
-			...(scope === "defaults" ? [generalGroup(values), apiKeysGroup(values), audioGroup(values.audio)] : []),
+			...(scope === "defaults" ? [generalGroup(values), apiKeysGroup(values), audioGroup(values)] : []),
 			{
 				id: "thread",
 				label: "thread",

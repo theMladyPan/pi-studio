@@ -193,8 +193,8 @@ test("the defaults leaves write to /defaults or their dedicated daemon route", (
 		assert.ok(field.write, `${field.id} has no write`);
 		const expected = field.id === "openAiKey" ? "/settings/api-keys/openai" : field.id === "transcriptionModel" ? "/settings/audio" : field.id === "tlsGenerate" ? "/settings/tls/generate" : field.id === "publishAddress" || field.id === "publishAllowPlainHttp" ? "/settings/general" : "/defaults";
 		assert.equal(field.write.route, expected, `${field.id} writes to ${field.write.route}`);
-		// Audio is typed without a picker. The editor also accepts typing, with a file dialog (`browse`).
-		if (field.type === "toggle" || field.type === "credential" || field.type === "button" || field.browse || field.id === "transcriptionModel") continue;
+		// The editor accepts typing, with a file dialog (`browse`).
+		if (field.type === "toggle" || field.type === "credential" || field.type === "button" || field.browse) continue;
 		assert.ok(
 			["model", "thinking", "path", "childIntegration", "tools", "verbosity", "audience", "code", "math", "charts", "refs", "options"].includes(
 				field.pick,
@@ -335,16 +335,19 @@ test("fresh settings distinguish unassigned models from built-in non-model defau
 	assert.equal(freshById.showCodeFragments.value, "some");
 });
 
-test("the defaults-only transcription field starts Off and takes a typed assignment without a catalogue", () => {
+test("the defaults-only transcription dropdown starts Off with no built-in models", () => {
 	const field = byId.transcriptionModel;
-	assert.equal(field.type, "combo");
+	assert.equal(field.type, "select");
+	assert.equal(field.pick, "options");
+	assert.equal(field.nativeSelect, true);
 	assert.equal(field.value, "");
-	assert.equal(field.placeholder, "Off");
-	for (const key of ["pick", "source", "options", "split"]) assert.equal(field[key], undefined, key);
+	assert.deepEqual(field.options, [""]);
+	assert.deepEqual(field.labels, ["Off"]);
+	assert.equal(field.source, undefined);
 	assert.deepEqual(field.write, { route: "/settings/audio", body: { transcriptionModel: "@value" } });
 	const transcriptionModel = "openai/example-family/example-transcriber";
 	const audio = { transcriptionModel, keyConfigured: true, dictationAvailable: true };
-	const configured = settingsDocument({ scope: "defaults", values: { audio, openAiKeyHint: "sk-proj-••••abcd" }, ...LINES });
+	const configured = settingsDocument({ scope: "defaults", values: { audio, openAiKeyHint: "sk-proj-••••abcd", transcriptionModelOptions: [transcriptionModel] }, ...LINES });
 	const group = configured.groups.find((one) => one.id === "audio");
 	assert.match(group?.help ?? "", /API keys/);
 	assert.equal(byId.openAiKey.value, false);
@@ -353,6 +356,7 @@ test("the defaults-only transcription field starts Off and takes a typed assignm
 	assert.equal(credential?.value, true);
 	assert.equal(credential?.credentialHint, "sk-proj-••••abcd");
 	assert.equal(group?.fields?.[0].value, transcriptionModel);
+	assert.deepEqual(group?.fields?.[0].options, ["", transcriptionModel]);
 	const board = settingsDocument({ scope: "board", values: { audio }, ...LINES });
 	assert.equal(board.groups.some((one) => one.id === "audio" || one.id === "apiKeys"), false);
 });

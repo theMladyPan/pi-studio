@@ -21,6 +21,7 @@ import { removeTree } from "../test-support/temp.ts";
 
 const repo = fileURLToPath(new URL("../", import.meta.url));
 const model = "openai/example-family/example-transcriber";
+const nextModel = "openai/example-next-transcriber";
 const key = "fixture-not-an-api-key";
 const rate = 24_000;
 const ready = { type: "ready", sampleRate: rate };
@@ -69,6 +70,12 @@ function fixture(t: TestContext) {
 	const installKey = () => {
 		mkdirSync(keyDir, { recursive: true, mode: 0o700 });
 		writeFileSync(keyFile, `${key}\n`, { mode: 0o600 });
+	};
+
+	const modelFile = join(keyDir, "models.json");
+	const installModels = (entries: unknown = [model, nextModel]) => {
+		mkdirSync(keyDir, { recursive: true, mode: 0o700 });
+		writeFileSync(modelFile, JSON.stringify(entries), { mode: 0o600 });
 	};
 
 	async function boot(loopback?: string) {
@@ -142,7 +149,7 @@ function fixture(t: TestContext) {
 		const committed = (id: number) => until(`provider ${id} commit`, () => frames(id).find((frame) => frame.type === commit.type));
 		return { base, token, headers, workspace, path, get, post, save, connect, stop, dials, frames, select, provider, emit, open, closed, committed, noise };
 	}
-	return { state, file, keyDir, keyFile, installKey, boot };
+	return { state, file, keyDir, keyFile, modelFile, installKey, installModels, boot };
 }
 
 function browserSocket(base: string, path: string, headers: Record<string, string>) {
@@ -230,6 +237,7 @@ function rawSocket(t: TestContext, daemon: DictationDaemon, head: Buffer = Buffe
 async function configured(t: TestContext, loopback?: string) {
 	const f = fixture(t);
 	f.installKey();
+	f.installModels();
 	const daemon = await f.boot(loopback);
 	await daemon.save(model, true);
 	return daemon;
@@ -266,6 +274,7 @@ test("audio settings are opt-in, authenticated, validated and preserved across d
 
 	const previous = JSON.parse(readFileSync(f.file, "utf8"));
 	assert.equal(previous.audio, undefined);
+	f.installModels();
 	await daemon.save(model, false);
 	assert.equal((await audioGroup(daemon)).fields?.[0].value, model);
 	assert.equal(await available(daemon), false);
@@ -307,10 +316,42 @@ test("audio settings are opt-in, authenticated, validated and preserved across d
 	assert.deepEqual(daemon.dials(), [], "settings and availability probes do not dial the provider");
 });
 
+test("transcription dropdown is Off by default and only allows models from the local list", async (t) => {
+	const f = fixture(t);
+	f.installKey();
+	const daemon = await f.boot();
+	const field = async () => (await audioGroup(daemon)).fields?.[0];
+	assert.deepEqual((await field())?.options, [""]);
+	assert.equal((await daemon.post({ transcriptionModel: model })).status, 400);
+	f.installModels([model, "gemini/unsupported", model, 42, "openai/invalid assignment", nextModel]);
+	assert.deepEqual((await field())?.options, ["", model, nextModel]);
+	assert.equal((await field())?.value, "", "adding choices must not assign one");
+	assert.equal((await daemon.post({ transcriptionModel: "openai/not-on-list" })).status, 400);
+	assert.equal(await available(daemon), false);
+	await daemon.save(model, true);
+
+	f.installModels([nextModel]);
+	assert.equal((await field())?.value, model, "an existing assignment is preserved");
+	assert.deepEqual((await field())?.options, ["", nextModel]);
+	assert.equal(await available(daemon), true);
+	await daemon.save("", true);
+	assert.equal((await daemon.post({ transcriptionModel: model })).status, 400);
+	await daemon.save(nextModel, true);
+
+	chmodSync(f.modelFile, 0o666);
+	assert.deepEqual((await field())?.options, [""]);
+	assert.equal((await daemon.post({ transcriptionModel: nextModel })).status, 400);
+	chmodSync(f.modelFile, 0o600);
+	writeFileSync(f.modelFile, "{invalid json");
+	assert.deepEqual((await field())?.options, [""]);
+	await daemon.save("", true);
+	assert.deepEqual(daemon.dials(), []);
+});
+
 test("key management requires a same-origin cookie on a safe transport and never returns the secret", async (t) => {
 	const f = fixture(t);
+	writeFileSync(f.file, JSON.stringify({ audio: { transcriptionModel: model } }));
 	const daemon = await f.boot();
-	await daemon.save(model, false);
 	const path = "/settings/api-keys/openai";
 	const post = (body: unknown, headers = daemon.headers, query = "", type = "application/json") => fetch(daemon.base + path + query, {
 		method: "POST",
@@ -369,7 +410,9 @@ test("key management requires a same-origin cookie on a safe transport and never
 });
 
 test("the key hint shows only a recognized prefix and four trailing characters on the key settings surface", async (t) => {
-	const daemon = await fixture(t).boot();
+	const f = fixture(t);
+	f.installModels();
+	const daemon = await f.boot();
 	const route = "/settings/api-keys/openai";
 	const first = "sk-proj-middle-private-A1b2";
 	const second = "sk-svcacct-another-private-Z9y0";
@@ -490,6 +533,7 @@ test("dictation compares strict browser and proxy origins using the effective sc
 test("unsafe key files leave dictation unavailable without dialing", async (t) => {
 	const f = fixture(t);
 	f.installKey();
+	f.installModels();
 	const daemon = await f.boot();
 	await daemon.save(model, true);
 	const unavailable = async () => {
@@ -515,7 +559,7 @@ test("finish forwards the tail before one commit and matches exactly one final t
 	const daemon = await configured(t);
 	const client = daemon.connect();
 	await daemon.select(1, "connect");
-	const next = "openai/example-next-transcriber";
+	const next = nextModel;
 	await daemon.save(next, true);
 	await daemon.open(1);
 	await client.expectReady();

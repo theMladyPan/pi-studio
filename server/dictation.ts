@@ -74,6 +74,25 @@ function modelOf(assignment: unknown): string | undefined {
 	if (/^[a-zA-Z0-9][a-zA-Z0-9_.:-]*(?:\/[a-zA-Z0-9][a-zA-Z0-9_.:-]*)*$/.test(model)) return model;
 }
 
+// A daemon operator explicitly lists compatible IDs; Pi's chat catalogue has no Realtime STT capability flag.
+export function transcriptionModelOptions(): string[] {
+	const uid = process.getuid?.();
+	if (uid === undefined) return [];
+	const path = join(KEY_DIR, "models.json");
+	try {
+		if (!privateStateRoot(uid) || !privateKeyDirectory(uid)) return [];
+		const file = lstatSync(path);
+		if (!file.isFile() || file.uid !== uid || (file.mode & 0o022) !== 0 || file.size > 16 * 1024) return [];
+		const entries = readJsonFile<unknown>(path, null);
+		if (Array.isArray(entries)) {
+			return [...new Set(entries.filter((entry): entry is string => typeof entry === "string" && Boolean(modelOf(entry))))];
+		}
+	} catch {
+		// Missing or unsafe allowlists offer no new assignments.
+	}
+	return [];
+}
+
 function transcriptionModel(): string {
 	const saved = readJsonFile<unknown>(STATE_FILE, null);
 	const assigned = recordOf(recordOf(saved)?.audio)?.transcriptionModel;
@@ -81,7 +100,7 @@ function transcriptionModel(): string {
 }
 
 export function saveTranscriptionModel(value: unknown): "saved" | "invalid" | "failed" {
-	if (typeof value !== "string" || (value !== "" && !modelOf(value))) return "invalid";
+	if (typeof value !== "string" || (value !== "" && !transcriptionModelOptions().includes(value))) return "invalid";
 	let saved: Record<string, unknown> | undefined;
 	try {
 		saved = recordOf(JSON.parse(readFileSync(STATE_FILE, "utf8")));
