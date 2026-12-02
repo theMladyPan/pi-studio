@@ -24,7 +24,7 @@
  */
 import { createHash, randomUUID } from "node:crypto";
 import { constants, lstatSync, readFileSync, realpathSync, statSync } from "node:fs";
-import { chmod, open, rm, writeFile, rename } from "node:fs/promises";
+import { chmod, open, unlink, writeFile, rename } from "node:fs/promises";
 import type { Stats } from "node:fs";
 import { fileAtHead, sourceDiff } from "./gitgraph/view.ts";
 import { isAbsolute, join, relative, sep } from "node:path";
@@ -60,7 +60,7 @@ export type ScStatus = {
 /** A call that can fail in a sentence a human can act on. */
 export type ScOutcome = { ok: true; status: ScStatus } | { ok: false; error: string };
 export type ScBatchResult =
-	| { ok: true; count: number; status: ScStatus }
+	| { ok: true; count: number; status: ScStatus; paths: string[] }
 	| { ok: false; error: string; state: "refused" | "incomplete" | "refresh-failed"; status?: ScStatus; count?: number; completed?: string[]; uncertain?: string[]; unattempted?: string[] };
 export type ScCommitOutcome = { ok: true; message: string } | { ok: false; error: string };
 export type ScConflictRead = { ok: true; path: string; mergeId: string; content: string; version: string } | { ok: false; error: string };
@@ -74,6 +74,7 @@ const MAX_BATCH = 10_000;
 const MAX_PATH_BYTES = 512 * 1024;
 const MAX_DISCARD_BYTES = 8 * 1024 ** 3;
 const DISCARD_CHECK_MS = 30_000;
+const DISCARD_WRITE_MS = 60_000;
 const DISCARD_TTL_MS = 5 * 60_000;
 const MAX_DISCARD_PLANS = 32;
 const PATHS_FROM_STDIN = ["--pathspec-from-file=-", "--pathspec-file-nul"];
@@ -382,15 +383,15 @@ function exactLeaf(root: string, path: string, entries: CheckoutEntries, discard
 	return null;
 }
 
-function writeExact(root: string, args: string[], paths: string[]) {
-	return runGit(root, ["--literal-pathspecs", ...args, ...PATHS_FROM_STDIN], { kind: "write", input: Buffer.from(paths.join("\0") + "\0") });
+function writeExact(root: string, args: string[], paths: string[], timeoutMs?: number) {
+	return runGit(root, ["--literal-pathspecs", ...args, ...PATHS_FROM_STDIN], { kind: "write", timeoutMs, input: Buffer.from(paths.join("\0") + "\0") });
 }
 
 async function refreshed(folder: string, root: string, completed: string[], error?: string, uncertain: string[] = [], unattempted: string[] = []): Promise<ScBatchResult> {
 	const read = await statusAt(folder, root);
 	if (error) return { ok: false, state: "incomplete", error, count: completed.length, completed, uncertain, unattempted, ...(read.ok ? { status: read.status } : {}) };
 	if (!read.ok) return { ok: false, state: "refresh-failed", error: `files changed, but status could not refresh: ${read.error}`, count: completed.length, completed };
-	return { ...read, count: completed.length };
+	return { ...read, count: completed.length, paths: completed };
 }
 
 /** Stage or unstage exact members of one section. All uses the section the human saw. */
@@ -792,20 +793,48 @@ export async function sourceControlDiscard(folder: string, board: string, planId
 			}
 		} catch (error) { return refused(`could not verify the discard; preview again: ${(error as Error).message}`, status); }
 
-		const tracked = plan.targets.filter((one) => one.indexed || one.committed).map((one) => one.path);
+		const trackedTargets = plan.targets.filter((one) => one.indexed || one.committed);
+		const tracked = trackedTargets.map((one) => one.path);
 		const remove = plan.targets.filter((one) => one.stamp && (one.effect === "delete-untracked" || !status.head));
 		const completed: string[] = [];
-		const trackedSet = new Set(tracked);
-		if (tracked.length) {
-			const args = status.head ? ["restore", `--source=${status.head}`, "--staged", "--worktree"] : ["rm", "--cached", "--force"];
-			const wrote = await writeExact(root, args, tracked);
-			if (!wrote.ok) return await refreshed(folder, root, completed, wrote.stderr || "git could not discard the tracked changes", tracked, remove.map((one) => one.path).filter((path) => !trackedSet.has(path)));
-			const toRemove = new Set(remove.map((one) => one.path));
-			completed.push(...tracked.filter((path) => !toRemove.has(path)));
+		const deadline = Date.now() + DISCARD_WRITE_MS;
+		const checkWorking = (one: (typeof plan.targets)[number], entries: CheckoutEntries) => {
+			if (Date.now() >= deadline) throw new Error("the discard reached its time limit; review the remaining changes");
+			if (fileStamp(exactLeaf(root, one.path, entries, true)) !== one.stamp) throw new Error(`file changed after confirmation: ${one.path}`);
+		};
+		const removePaths = remove.map((one) => one.path);
+		const inIndexOnly = new Set<string>();
+		if (status.head) {
+			// Check each file just before Git overwrites it: a save during an earlier restore is
+			// not covered by the preview. Neither this nor the lock can exclude external writers.
+			const args = ["restore", `--source=${status.head}`, "--staged", "--worktree"];
+			for (const [i, one] of trackedTargets.entries()) {
+				try { checkWorking(one, plan.entries); }
+				catch (error) {
+					const reason = (error as Error).message;
+					if (!completed.length) {
+						const current = await statusAt(folder, root);
+						return refused(reason, current.ok ? current.status : undefined);
+					}
+					return await refreshed(folder, root, completed, reason, [], [...tracked.slice(i), ...removePaths]);
+				}
+				const wrote = await writeExact(root, args, [one.path], Math.max(1, Math.min(30_000, deadline - Date.now())));
+				if (!wrote.ok) return await refreshed(folder, root, completed, wrote.stderr || `git could not discard ${one.path}`, [one.path], [...tracked.slice(i + 1), ...removePaths]);
+				completed.push(one.path);
+			}
+		} else if (tracked.length) {
+			const wrote = await writeExact(root, ["rm", "--cached", "--force"], tracked);
+			const trackedSet = new Set(tracked);
+			if (!wrote.ok) return await refreshed(folder, root, completed, wrote.stderr || "git could not remove staged additions", tracked, removePaths.filter((path) => !trackedSet.has(path)));
+			const toRemove = new Set(removePaths);
+			for (const path of tracked) {
+				if (toRemove.has(path)) inIndexOnly.add(path);
+				else completed.push(path);
+			}
 		}
 		const removeFailure = (error: unknown, from: number, failed: string[] = []) => {
-			const remaining = remove.slice(from).map((one) => one.path);
-			return refreshed(folder, root, completed, (error as Error).message, [...failed, ...remaining.filter((path) => trackedSet.has(path))], remaining.filter((path) => !trackedSet.has(path)));
+			const remaining = removePaths.slice(from);
+			return refreshed(folder, root, completed, (error as Error).message, [...failed, ...remaining.filter((path) => inIndexOnly.has(path))], remaining.filter((path) => !inIndexOnly.has(path)));
 		};
 		let entries = plan.entries;
 		if (tracked.length && remove.length) {
@@ -817,8 +846,9 @@ export async function sourceControlDiscard(folder: string, board: string, planId
 		for (let i = 0; i < remove.length; i++) {
 			const one = remove[i];
 			try {
-				if (entries.indexed.has(one.path) || fileStamp(exactLeaf(root, one.path, entries, true)) !== one.stamp) throw new Error(`file changed before it could be removed: ${one.path}`);
-				await rm(join(root, one.path));
+				checkWorking(one, entries);
+				if (entries.indexed.has(one.path)) throw new Error(`file was staged after confirmation: ${one.path}`);
+				await unlink(join(root, one.path));
 				completed.push(one.path);
 			} catch (error) {
 				return await removeFailure(error, i + 1, [one.path]);

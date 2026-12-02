@@ -584,6 +584,27 @@ test("discard reports a partial outcome if another file changes during the track
 	assert.equal(file(repo, "c.tmp"), "not attempted\n");
 });
 
+test("discard checks each tracked file again before restoring it", async (t) => {
+	const repo = scratchRepo();
+	t.after(() => rmSync(repo, { recursive: true, force: true }));
+	const original = file(repo, "readme.md");
+	writeFileSync(join(repo, ".gitattributes"), "readme.md filter=simulate\n");
+	writeFileSync(join(repo, "z.txt"), "committed\n");
+	git(repo, "add", ".gitattributes", "z.txt");
+	git(repo, "commit", "-m", "set up tracked restore fixture");
+	git(repo, "config", "filter.simulate.smudge", "printf 'late edit' > z.txt; cat");
+	writeFileSync(join(repo, "readme.md"), "changed\n");
+	writeFileSync(join(repo, "z.txt"), "previewed\n");
+	const after = await discardPaths(repo, "readme.md", "z.txt");
+	assert.ok(!after.ok);
+	assert.equal(after.state, "incomplete");
+	assert.deepEqual(after.completed, ["readme.md"]);
+	assert.deepEqual(after.uncertain, []);
+	assert.deepEqual(after.unattempted, ["z.txt"]);
+	assert.equal(file(repo, "readme.md"), original);
+	assert.equal(file(repo, "z.txt"), "late edit");
+});
+
 test("a successful discard with an unreadable refresh still reports that it wrote", async (t) => {
 	const repo = scratchRepo();
 	t.after(() => rmSync(repo, { recursive: true, force: true }));

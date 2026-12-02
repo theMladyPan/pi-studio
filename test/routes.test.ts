@@ -3867,7 +3867,9 @@ describe("routes", { concurrency: 8 }, () => {
 			assert.equal(JSON.parse((await action("discard", { planId: second.planId })).body).count, 2);
 			assert.equal((await status()).changes.length, 0);
 			const logs = JSON.parse((await get(daemon, `/logs?token=${daemon.token}`)).body).entries;
-			const outcomes = logs.filter((entry: { source: string }) => entry.source === "source-control").map((entry: { meta: { action: string; state: string; count?: number } }) => [entry.meta.action, entry.meta.state, entry.meta.count]);
+			const source = logs.filter((entry: { source: string }) => entry.source === "source-control");
+			assert.deepEqual(source.at(-1).meta.paths, { count: 2, paths: ["a.txt", "b.txt"] });
+			const outcomes = source.map((entry: { meta: { action: string; state: string; count?: number } }) => [entry.meta.action, entry.meta.state, entry.meta.count]);
 			assert.deepEqual(outcomes, [
 				["Stage all", "refused", undefined], ["Stage all", "done", 2], ["Unstage all", "done", 2],
 				["Discard", "refused", undefined], ["Preview discard all", "done", 2], ["Discard", "refused", undefined],

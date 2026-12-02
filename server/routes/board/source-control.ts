@@ -23,7 +23,7 @@ function refuse(res: ServerResponse, error: string): void {
 	answer(res, 409, { ok: false, error });
 }
 
-type ActionOutcome = { ok: true; count?: number } | { ok: false; error: string; state?: string; count?: number; completed?: string[]; uncertain?: string[]; unattempted?: string[] };
+type ActionOutcome = { ok: true; count?: number; paths?: string[] } | { ok: false; error: string; state?: string; count?: number; completed?: string[]; uncertain?: string[]; unattempted?: string[] };
 
 /** An action is one readable Logs entry, in addition to the lower-level Git command traces. */
 async function record<T extends ActionOutcome>(board: BoardFolder, action: string, run: () => Promise<T>): Promise<T> {
@@ -37,7 +37,9 @@ async function record<T extends ActionOutcome>(board: BoardFolder, action: strin
 		const sample = (paths?: string[]) => paths && { count: paths.length, paths: paths.slice(0, 8) };
 		log(outcome.ok ? "info" : state === "refused" ? "warning" : "error", "source-control", `${action}: ${result}`, {
 			...meta, state, dur: Date.now() - started, ...(count === undefined ? {} : { count }),
-			...(!outcome.ok && outcome.state === "incomplete" ? { completed: sample(outcome.completed), uncertain: sample(outcome.uncertain), unattempted: sample(outcome.unattempted) } : {}),
+			...(outcome.ok && outcome.paths ? { paths: sample(outcome.paths) } : {}),
+			...(!outcome.ok && outcome.completed ? { completed: sample(outcome.completed) } : {}),
+			...(!outcome.ok && outcome.state === "incomplete" ? { uncertain: sample(outcome.uncertain), unattempted: sample(outcome.unattempted) } : {}),
 		});
 		return outcome;
 	} catch (error) {
