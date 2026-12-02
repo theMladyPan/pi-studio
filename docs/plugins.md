@@ -207,8 +207,9 @@ staged: it is an example to build from its own source.
   one door per workspace instead of one per plugin.
 - **Declaring what a plugin may do.** The daemon answers all nine methods for every plugin. A row could
   name the ones it wants — read only, notes but no threads — and the daemon would refuse the rest.
-- **Reporting plugins where the other gaps are reported.** `pi-studio doctor` names Node, git and pi. It
-  could list the registered plugins, what each one answers, and the rows that did not start.
+- **Reporting plugins where the other gaps are reported.** `pi-studio doctor` reports required and
+  optional runtime dependencies, but does not check plugins. It could list the registered plugins,
+  what each one answers, and the rows that did not start.
 - **A helper for the registration.** Writing `plugins.json` by hand is the whole install step for a
   bundled plugin. `pi-studio plugins reload` restarts the roster; the command could also list the
   shipped ones and write the row.
