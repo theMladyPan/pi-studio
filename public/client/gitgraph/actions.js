@@ -11,7 +11,7 @@ const pushModes = [["normal", "Normal"], ["force-with-lease", "Force with lease"
 
 // Every write uses the graph's existing command, including its workspace and live-tree checks.
 function ask(ctx, label, title, command, fields = [], payload = () => ({}), danger = false) {
-	modal(title, fields, label, (form) => ctx.write(command, payload(form), null, title.split("? ")[0]), { danger, cancelByDefault: danger || fields.length === 0 });
+	modal(title, fields, label, (form) => ctx.write(command, payload(form), null, title.split("? ")[0]), danger);
 }
 
 function action(ctx, label, title, command, fields, payload, danger = false) {
@@ -213,7 +213,7 @@ async function removeWorktree(ctx, tree, branch = null) {
 		files.length > 0 && elt("ul", { className: "file-warning" }, files.map((file) => elt("li", {}, file))),
 		reply.truncated && elt("p", {}, "Other changed files are not shown."),
 		branch && elt("p", {}, `If removal succeeds, Git will also delete ${branch.branchName}.`),
-	], "Remove worktree", () => ctx.write("removeWorktree", { path: tree.path, force: files.length > 0, unlock: Boolean(tree.locked) }, branch ? ["deleteBranch", branch] : null, `Removing worktree ${tree.path}`), { danger: true });
+	], "Remove worktree", () => ctx.write("removeWorktree", { path: tree.path, force: files.length > 0, unlock: Boolean(tree.locked) }, branch ? ["deleteBranch", branch] : null, `Removing worktree ${tree.path}`), true);
 }
 
 export function refMenu(ctx, ref, row) {

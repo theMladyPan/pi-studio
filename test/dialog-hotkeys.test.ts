@@ -11,6 +11,7 @@ class ElementStub extends EventTarget {
   typing = false;
   clicks = 0;
   dialog: ElementStub;
+  ownerDocument = { defaultView: new EventTarget() };
 
   constructor(dialog?: ElementStub) {
     super();
@@ -80,6 +81,21 @@ test("focus in another dialog, typing, composition and modified keys keep their 
     assert.equal(press("y", options).defaultPrevented, false);
   }
   assert.equal(confirm.clicks, 0);
+});
+
+test("repeats stay consumed after a dialog closes until the original key is released", () => {
+  const { dialog, cancel, press } = fixture();
+  press("n");
+  assert.equal(cancel.clicks, 1);
+  dialog.inactive = true;
+  const inputKey = (type: string, key: string, repeat = false) => {
+    const event = Object.assign(new Event(type, { cancelable: true }), { key, repeat });
+    return dialog.ownerDocument.defaultView.dispatchEvent(event);
+  };
+  assert.equal(inputKey("keydown", "n", true), false);
+  assert.equal(inputKey("keydown", "y", true), true);
+  inputKey("keyup", "n");
+  assert.equal(inputKey("keydown", "n", true), true);
 });
 
 test("a reused dialog uses only its current buttons and can drop its shortcuts", () => {

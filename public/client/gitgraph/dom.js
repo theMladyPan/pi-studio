@@ -78,13 +78,15 @@ export function menuOn(element, options) {
 }
 
 /** A native modal gives forms cancellation and a focus trap even inside the drawer. */
-export function modal(title, children, submitLabel = null, submit = null, { danger = false, cancelByDefault = danger } = {}) {
+export function modal(title, children, submitLabel = null, submit = null, danger = false) {
 	const dialog = $("dialog");
 	const form = elt("form", { method: "dialog" }, elt("h2", { id: "ggDialogTitle" }, title), children);
 	const close = btn(submitLabel ? "Cancel" : "Close", () => dialog.close());
 	const confirm = submitLabel ? elt("button", { type: "submit", className: danger ? "danger confirm" : "primary" }, submitLabel) : null;
+	// With no control to fill before the buttons, Cancel is the first choice.
+	const cancelByDefault = confirm && (danger || !form.querySelector('input, select, textarea, button, a[href], [contenteditable], [tabindex]'));
 	form.append(elt("div", { className: "dialog-actions" }, close, confirm));
-	setConfirmationHotkeys(dialog, cancelByDefault && confirm ? { confirm, cancel: close } : null);
+	setConfirmationHotkeys(dialog, cancelByDefault ? { confirm, cancel: close } : null);
 	form.addEventListener("submit", (event) => {
 		event.preventDefault();
 		const values = new FormData(form);

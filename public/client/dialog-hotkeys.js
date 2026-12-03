@@ -27,5 +27,23 @@ function onConfirmationKey(event) {
   const button = key === "y" ? confirm : cancel;
   event.preventDefault();
   event.stopPropagation();
-  if (!event.repeat && dialog.contains(button) && !button.closest(inactive) && !button.matches(':disabled, [aria-disabled="true"]')) button.click();
+  if (event.repeat || !dialog.contains(button) || button.closest(inactive) || button.matches(':disabled, [aria-disabled="true"]')) return;
+  suppressRepeatsUntilRelease(dialog.ownerDocument.defaultView, event);
+  button.click();
+}
+
+/** A click can close the dialog and hand focus back to a text field or page shortcut. */
+function suppressRepeatsUntilRelease(view, pressed) {
+  const held = pressed.code || pressed.key.toLowerCase();
+  const matches = (event) => (event.code || event.key.toLowerCase()) === held;
+  const hold = new AbortController();
+  const options = { capture: true, signal: hold.signal };
+  view.addEventListener("keydown", (event) => {
+    if (!matches(event)) return;
+    if (!event.repeat) { hold.abort(); return; }
+    event.preventDefault();
+    event.stopPropagation();
+  }, options);
+  view.addEventListener("keyup", (event) => { if (matches(event)) hold.abort(); }, options);
+  view.addEventListener("blur", () => hold.abort(), { signal: hold.signal });
 }

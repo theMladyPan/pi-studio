@@ -10976,7 +10976,7 @@ const SHORTCUTS = [
     group: "confirming an action",
     rows: [
       { keys: "y", does: "confirm when cancel is the safe default" },
-      { keys: "n", does: "cancel when a confirmation is open" },
+      { keys: "n", does: "cancel the same confirmation" },
     ],
   },
   {
@@ -13415,7 +13415,7 @@ function exAskConfirm({ title, body, yes, no, fallback }) {
       event.preventDefault();
       const at = stops.indexOf(document.activeElement);
       const step = event.shiftKey ? -1 : 1;
-      stops[(at + step + stops.length) % stops.length].focus();
+      stops[at < 0 ? (event.shiftKey ? stops.length - 1 : 0) : (at + step + stops.length) % stops.length].focus();
     };
     exConfirmEl.addEventListener("keydown", trap);
     const done = (answer) => {
@@ -16065,8 +16065,6 @@ document.addEventListener("keydown", (event) => {
 // A field the user is typing in keeps its plain letters.
 document.addEventListener("keydown", (event) => {
   if (event.metaKey || event.ctrlKey || event.altKey) return;
-  // A held confirmation key can repeat after the dialog closes. Wait for a fresh press.
-  if (event.repeat && /^[yn]$/i.test(event.key)) return;
   if (typingSomewhere()) return;
   // A surface of the files drawer and the `@` list are their own: a board letter would move what is
   // out of reach.
