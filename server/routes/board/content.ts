@@ -300,7 +300,7 @@ function fileLink(rel) {
  * Reveal a file in the files drawer, and leave a small artefact behind: a note whose one link, when
  * clicked, reveals the file again. The drawer is the board's file viewer; a card never copies it.
  */
-export function revealOnBoard(board, body) {
+function revealOnBoard(board, body) {
 	const wanted = field(body?.path, 400);
 	if (!wanted) {
 		const refused = new Error("path is required");
@@ -318,18 +318,6 @@ export function revealOnBoard(board, body) {
 		threadRoot: body.threadRoot,
 	});
 	return { revealed: true, path: rel, cardId: held.cardId, card: held.card, updated: Boolean(held.updated) };
-}
-
-export async function onReveal(req, res, board) {
-	const body = await readJson(req, res);
-	if (!body) return;
-	let revealed;
-	try {
-		revealed = revealOnBoard(board, body);
-	} catch (error) {
-		return void fail(res, error.status ?? 409, error.message);
-	}
-	answer(res, 200, revealed);
 }
 
 /**

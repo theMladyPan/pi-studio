@@ -127,42 +127,6 @@ const noteTool = defineTool({
 	},
 });
 
-const sourceTool = defineTool({
-	name: "board_source",
-	label: "Board source",
-	description:
-		"Reveal a file from the workspace in the user's files drawer, with its row selected and scrolled into view, so they read the real file rather than a description of it. Use it when the human asks to see a file. It also leaves a small note card on the board whose one markdown link points at the file: clicking that link reveals the file again. No card ever copies the file's text. A path and line number in the thread are enough when only citing evidence." +
-		(RULES ? ` ${RULES}` : ""),
-	parameters: Type.Object({
-		path: Type.String({ description: "File path, relative to the workspace folder." }),
-		title: Type.Optional(Type.String({ description: "Optional card title, defaults to the file name." })),
-		key: Type.Optional(Type.String({ description: "Stable name for the link card. Defaults to the file path." })),
-		size: Type.Optional(
-			Type.Union(["compact", "normal", "wide", "tall"].map((size) => Type.Literal(size)), {
-				description:
-					"Card size for the form, not for emphasis: 'wide' for a chart or table with more than ten columns or points, 'compact' for a three-line note, 'tall' for a long checklist or trace. Leave it out on almost every card.",
-			}),
-		),
-	}),
-	async execute(_id, params) {
-		if (!attached()) return { content: [{ type: "text", text: DETACHED }] };
-		try {
-			const result = await call("/card/reveal", {
-				path: params.path,
-				...(params.title ? { title: params.title } : {}),
-				...(params.key ? { key: params.key } : {}),
-				...(params.size ? { size: params.size } : {}),
-			});
-			return {
-				content: [{ type: "text", text: `Revealed ${result.path ?? params.path} in the files drawer, with a link card for it.` }],
-				details: { cardId: result.cardId },
-			};
-		} catch (error) {
-			return failure(error);
-		}
-	},
-});
-
 const htmlTool = defineTool({
 	name: "board_html",
 	label: "Board html",
@@ -527,7 +491,6 @@ const boardStatusTool = defineTool({
 export default function boardBridge(pi) {
 	if (!attached()) return;
 	pi.registerTool(noteTool);
-	pi.registerTool(sourceTool);
 	pi.registerTool(htmlTool);
 	pi.registerTool(askTool);
 	pi.registerTool(threadTool);
