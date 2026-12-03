@@ -68,7 +68,11 @@ export function createCardLinkControls({ world, boardPoint, updatePreview, write
   remove.addEventListener("click", () => void save(null));
   cancel.addEventListener("click", () => editor.close());
   editor.addEventListener("close", () => { if (!editor.open) editing = null; });
-  // Keep the board's shortcuts out of the editor and leave the browser's dialog keys intact.
+  // The disabled Save button can leave focus on the page body while the dialog is still open.
+  // Block those keys before they reach the board, without preventing native Escape or Tab.
+  window.addEventListener("keydown", (event) => {
+    if (editor.open && !event.composedPath().includes(editor)) event.stopPropagation();
+  }, true);
   editor.addEventListener("keydown", (event) => event.stopPropagation());
 
   function stopDrag() {
