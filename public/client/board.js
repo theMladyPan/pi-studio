@@ -1744,7 +1744,8 @@ const applyView = () => {
       const points = arrowPoints(at, to);
       // A human link can annotate an existing arrow without making its stroke twice as dark.
       if (!agentPairs.has(pairKey(link.from, link.to))) lines.push({ d: arrowPath(points), running: false });
-      hits.push(...linkHitsFor(link, points, manualPairs.has(pairKey(link.to, link.from))));
+      const reverse = pairKey(link.to, link.from);
+      hits.push(...linkHitsFor(link, points, manualPairs.has(reverse) || agentPairs.has(reverse)));
       extend(at, to);
     }
     linkHits.replaceChildren(...hits);

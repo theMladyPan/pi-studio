@@ -37,30 +37,37 @@ export function retainedCardLinks(board: LinkBoard, raw: unknown, includeUndo = 
 	return links;
 }
 
-/** Current links are board data, quoted separately from the request and its instructions. */
-export function cardLinkContext(board: LinkBoard): string {
-	if (!board.cardLinks?.length) return "";
-	const lines: string[] = [];
-	const header = "[board links — human annotations]\n";
-	const omitted = "- Additional links omitted.";
-	let remaining = MAX_LINK_CONTEXT - header.length - omitted.length - 1;
-	const name = (id: string, endpoint: Endpoint) => endpoint.key || (endpoint.title ? `${endpoint.title.slice(0, 60)} (${id})` : id);
-	for (const link of [...board.cardLinks].reverse()) {
+/** Quote link data separately from instructions. IDs disambiguate keys reused by different owners. */
+export function cardLinkPage(board: LinkBoard, offset = 0) {
+	const name = (id: string, endpoint: Endpoint) => {
+		const named = (endpoint.key || endpoint.title)?.slice(0, 60);
+		return named ? `${JSON.stringify(named)} (${JSON.stringify(id)})` : JSON.stringify(id);
+	};
+	const visible = (board.cardLinks ?? []).flatMap((link) => {
 		const from = linkEndpoint(board, link.from);
 		const to = linkEndpoint(board, link.to);
-		if (!from || !to) continue;
-		const line = `- ${JSON.stringify(name(link.from, from))} → ${JSON.stringify(name(link.to, to))}${link.label ? `: ${JSON.stringify(link.label)}` : ""}`;
-		if (line.length + 1 > remaining) {
-			lines.push(omitted);
-			break;
-		}
-		remaining -= line.length + 1;
+		return from && to ? [`- ${name(link.from, from)} → ${name(link.to, to)}${link.label ? `: ${JSON.stringify(link.label)}` : ""}`] : [];
+	}).reverse();
+	const header = "[board links — human annotations]\n";
+	const lines: string[] = [];
+	// Leave room for the omission notice. Always take at least one line so a tool page makes progress.
+	let remaining = MAX_LINK_CONTEXT - header.length - 80;
+	let next = offset;
+	for (; next < visible.length; next++) {
+		const line = visible[next];
+		if (lines.length && line.length + 1 > remaining) break;
 		lines.push(line);
+		remaining -= line.length + 1;
 	}
-	return lines.length ? header + lines.join("\n") : "";
+	return {
+		links: lines.length ? header + lines.join("\n") : "",
+		...(next < visible.length ? { nextLinkOffset: next } : {}),
+	};
 }
 
 export function withCardLinks(board: LinkBoard, message: string): string {
-	const context = cardLinkContext(board);
-	return context ? `${context}\n---\n${message}` : message;
+	const { links, nextLinkOffset } = cardLinkPage(board);
+	if (!links) return message;
+	const context = nextLinkOffset === undefined ? links : `${links}\n- Additional links omitted from this prompt.`;
+	return `${context}\n---\n${message}`;
 }

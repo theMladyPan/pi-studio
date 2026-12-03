@@ -68,10 +68,8 @@ export function createCardLinkControls({ world, boardPoint, updatePreview, write
   remove.addEventListener("click", () => void save(null));
   cancel.addEventListener("click", () => editor.close());
   editor.addEventListener("close", () => { if (!editor.open) editing = null; });
-  // The dialog handles Escape itself; do not also run the board's Escape shortcut.
-  editor.addEventListener("keydown", (event) => {
-    if (event.key === "Escape") event.stopPropagation();
-  });
+  // Keep the board's shortcuts out of the editor and leave the browser's dialog keys intact.
+  editor.addEventListener("keydown", (event) => event.stopPropagation());
 
   function stopDrag() {
     if (!drag) return;

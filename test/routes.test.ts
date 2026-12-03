@@ -2248,15 +2248,34 @@ describe("routes", { concurrency: 8 }, () => {
 			assert.equal((await postTo(daemon, board.id, "/card/link", { from, to })).status, 200);
 			assert.equal((await postTo(daemon, board.id, "/card/link", { from, to, label: "depends on" })).status, 200);
 			const status = await postAs(daemon, caller.token, board.id, "/thread/board-status", {});
-			assert.match(JSON.parse(status.body).links, /"source" → "target": "depends on"/);
+			const annotated = `"source" ("${from}") → "target" ("${to}"): "depends on"`;
+			assert.ok(JSON.parse(status.body).links.includes(annotated));
 			assert.equal((await postTo(daemon, board.id, "/message", { cardId: parent, text: "second turn" })).status, 200);
 			await settledThread(daemon, board.id, parent, 2);
 			const result = await postTo(daemon, board.id, "/thread/spawn", { task: "read the board", parentThread: parent, timeoutSeconds: 30 });
 			assert.equal(result.status, 200, result.body);
 			const [first, second, child] = framesOf(stub).filter((frame: any) => frame.type === "prompt");
 			assert.doesNotMatch(first.message, /\[board links/);
-			assert.match(second.message, /"source" → "target": "depends on"/);
-			assert.match(child.message, /"source" → "target": "depends on"[\s\S]*read the board/);
+			assert.ok(second.message.includes(annotated));
+			assert.ok(child.message.includes(annotated));
+			assert.match(child.message, /read the board$/);
+			for (let index = 0; index < 12; index++) {
+				const other = await note(`another-${index}`);
+				assert.equal((await postTo(daemon, board.id, "/card/link", { from: other, to })).status, 200);
+				assert.equal((await postTo(daemon, board.id, "/card/link", { from: other, to, label: "a".repeat(120) })).status, 200);
+			}
+			let visible = "";
+			let offset: number | undefined = 0;
+			for (let page = 0; offset !== undefined && page < 13; page++) {
+				const response = await postAs(daemon, caller.token, board.id, "/thread/board-status", { linkOffset: offset });
+				assert.equal(response.status, 200);
+				const data = JSON.parse(response.body);
+				visible += data.links;
+				offset = data.nextLinkOffset;
+			}
+			assert.equal(offset, undefined);
+			assert.equal(visible.match(/ → /g)?.length, 13);
+			assert.ok(visible.includes(annotated));
 			assert.equal((await postTo(daemon, board.id, "/close", { cardId: to })).status, 200);
 			assert.equal(JSON.parse((await postAs(daemon, caller.token, board.id, "/thread/board-status", {})).body).links, undefined);
 		} finally {

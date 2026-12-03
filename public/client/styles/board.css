@@ -1226,7 +1226,7 @@
      while it is open. The body is the one scroll container, because a long output or thought is what
      the panel is for. */
   .sheet { position: fixed; inset: 0; z-index: 2200; padding: 40px 24px;
-    background: rgba(1, 4, 9, .66); display: flex; align-items: center; justify-content: center; }
+    background: var(--studio-color-scrim); display: flex; align-items: center; justify-content: center; }
   .sheet[hidden] { display: none; }
   .sheet .panel { display: flex; flex-direction: column; width: min(880px, 100%);
     max-height: 100%; overflow: hidden; background: var(--card);
