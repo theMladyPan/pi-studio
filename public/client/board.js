@@ -1741,6 +1741,44 @@ function inlineMd(text, notes = null) {
   return out;
 }
 
+// Use the drawer's guarded raw route for files. Never insert SVG markup or load remote URLs here.
+function markdownImageSource(source) {
+  if (/^data:image\/(?:svg\+xml|png|jpeg|gif|webp|avif|bmp|x-icon|vnd\.microsoft\.icon);base64,[A-Za-z0-9+/]+={0,2}$/i.test(source)) {
+    return source;
+  }
+  if (!source.startsWith("file:")) return "";
+  let path;
+  try {
+    path = decodeURIComponent(source.slice(5));
+  } catch {
+    return "";
+  }
+  if (/^[\\/]|^[A-Za-z]:|[\\\u0000-\u001f\u007f]/.test(path) || path.split("/").includes("..")) return "";
+  const kind = exPreviewKind(path);
+  return kind === "image" || kind === "svg" ? exRawUrl(path) : "";
+}
+
+/** An image on its own Markdown line; use DOM properties so the label is always just text. */
+function markdownImage(line) {
+  const match = line.trim().match(/^!\[([^\]]*)\]\((.*)\)$/);
+  if (!match) return null;
+  const [, label, source] = match;
+  const wrap = el("p");
+  const unavailable = () => { wrap.textContent = label ? `Image unavailable: ${label}` : "Image unavailable"; };
+  const src = markdownImageSource(source.trim());
+  if (!src) {
+    unavailable();
+  } else {
+    const img = el("img", "markdown-image");
+    img.alt = label;
+    img.draggable = false;
+    img.addEventListener("error", unavailable, { once: true });
+    img.src = src;
+    wrap.appendChild(img);
+  }
+  return wrap;
+}
+
 function sanitizeSvg(svg) {
   return svg
     .replace(/<\s*script[\s\S]*?<\s*\/\s*script\s*>/gi, "")
@@ -2362,6 +2400,11 @@ function renderMarkdown(markdown) {
       }
       list = null;
       if (!line.trim()) continue;
+      const image = markdownImage(line);
+      if (image) {
+        holder.appendChild(image);
+        continue;
+      }
       const heading = line.match(/^(#{1,6})\s+(.*)$/);
       if (heading) {
         // The level is kept up to h3: a deeper heading is as small as a card can show it.

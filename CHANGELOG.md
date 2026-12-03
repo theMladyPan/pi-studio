@@ -6,6 +6,7 @@
 - feat: Tap the mic on mobile to start dictation hands-free, then tap again to stop. Press and hold to record until release as before; both modes add text to the draft without sending. [t-c93e3473]
 - fix: Ring the composer text field and mic together when focused, while keeping a separate keyboard focus indicator on the mic. [t-d79e4a03]
 - feat: `pi-studio doctor` reports optional Docker and Podman sockets, the browser for Markdown PDF figures, and the terminal drawer's PTY helper. Optional gaps explain what will not work without failing the check. [t-5eb057e3]
+- feat: Show SVG, PNG, JPEG, and other supported images in Markdown cards using an embedded base64 image or a file in the board workspace. [t-09ff58db]
 
 ## [0.12.0] - 2026-12-02
 

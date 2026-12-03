@@ -83,7 +83,7 @@ const noteTool = defineTool({
 		"Put a note on the user's board. Use it for artifacts worth revisiting or keeping visible: a chart, a note, reusable commands, a todo list, a flowchart, a reminder, or instructions. One-shot answers belong in the thread. Give the card a meaningful title and enough context to stand alone or a clear relation to the conversation or another card. Write the artifact itself, without wording about your reply. One card holds one kind of thing: a chart and the todo for it are two notes. Markdown is rendered; a fenced mermaid block draws a diagram, so a flow, a state machine, a sequence or a tree is mermaid, and a chart with numbers on an axis is a ```chart block, never a hand-written svg. Pass the same key again to revise that note in place, which is how a checklist grows." +
 		(RULES ? ` ${RULES}` : ""),
 	parameters: Type.Object({
-		markdown: Type.String({ description: "Note body in markdown." }),
+		markdown: Type.String({ description: "Note body in Markdown. Put an image on its own line: ![Description](file:assets/preview.png) uses a path relative to the board workspace (not the thread working directory); ![Description](data:image/svg+xml;base64,...) embeds a small image. For charts, use a fenced chart block instead." }),
 		title: Type.Optional(Type.String({ description: "Short card title, for example the step name." })),
 		key: Type.Optional(
 			Type.String({
