@@ -8,6 +8,7 @@ import { createGitDrawer } from "./git-drawer.js";
 // shell and the vendored terminal screen are a single subject, served by the same one rule.
 import { createTerminalDrawer } from "./terminal-drawer.js";
 import { createDictation } from "./dictation.js";
+import { createCardLinkControls } from "./card-link-controls.js";
 // The kontainer drawer is the third of its kind: the Docker/Podman topology, the stats cadence the
 // human picked and the sheets that act on a container are one subject, behind the same one rule.
 import { createKontainerDrawer } from "./kontainer-drawer.js";
@@ -1544,6 +1545,7 @@ const dotKind = (kind) =>
  * offsets too, hence dividing the pan by the scale.
  */
 const ZOOM_SUPPORTED = typeof CSS !== "undefined" && typeof CSS.supports === "function" && CSS.supports("zoom", "2");
+let arrowZoom;
 const applyView = () => {
   if (ZOOM_SUPPORTED) {
     world.style.zoom = view.k;
@@ -1558,6 +1560,10 @@ const applyView = () => {
   // The board's zoom scales the focus ring drawn inside it too, so the rule in index.html
   // divides the ring by this to keep it the same thickness at every zoom.
   document.documentElement.style.setProperty("--zoom", String(view.k));
+  if (arrowZoom !== view.k) {
+    arrowZoom = view.k;
+    if (manualLinks.length || previewLink) scheduleArrows();
+  }
   // Every pan, zoom and fit comes through here, so the minimap has one place to hear about them.
   scheduleMap();
   // A drawing hung off a chip is part of the board it hangs off: a pan or a zoom carries its chip
@@ -1589,7 +1595,32 @@ const applyView = () => {
   const arrowGroup = document.createElementNS(ARROW_NS, "g");
   arrowGroup.classList.add("links");
   arrows.append(arrowGroup);
+  const linkHits = document.createElementNS(ARROW_NS, "g");
+  linkHits.classList.add("card-link-hits");
+  const linkPreview = document.createElementNS(ARROW_NS, "path");
+  linkPreview.classList.add("card-link-preview");
+  linkPreview.setAttribute("marker-end", "url(#predHead)");
+  arrows.append(linkHits, linkPreview);
   world.insertBefore(arrows, world.firstChild);
+
+  let manualLinks = [];
+  let previewLink = null;
+  const pairKey = (from, to) => JSON.stringify([from, to]);
+  const linkControls = createCardLinkControls({
+    world,
+    boardPoint,
+    updatePreview: (preview) => { previewLink = preview; scheduleArrows(); },
+    cardTitle: (id) => byId.get(id)?.data.title || id,
+    writeLink: async (link) => {
+      const response = await fetch(`/card/link?${auth}`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(link),
+      });
+      await checkResponse(response);
+    },
+    onError: (error) => footNote(`Could not link cards: ${error.message}`, true),
+  });
 
   /** The ids of the cards a card follows from, kept on the element so a redraw reads no map. */
   function setAfter(card, after) {
@@ -1613,7 +1644,7 @@ const applyView = () => {
    * The line from one card to the card that follows it: out of the facing edges, with a slight S so
    * a long hop reads as a route rather than a straight rule.
    */
-  function arrowPath(a, b) {
+  function arrowPoints(a, b) {
     const dx = b.x + b.w / 2 - (a.x + a.w / 2);
     const dy = b.y + b.h / 2 - (a.y + a.h / 2);
     // Mostly under or over: the arrow leaves a bottom edge and lands on a top edge.
@@ -1622,19 +1653,69 @@ const applyView = () => {
       const sx = a.x + a.w / 2;
       const ex = b.x + b.w / 2;
       const my = (sy + ey) / 2;
-      return `M${sx},${sy} C${sx},${my} ${ex},${my} ${ex},${ey}`;
+      return [[sx, sy], [sx, my], [ex, my], [ex, ey]];
     }
     const [sx, ex] = dx > 0 ? [a.x + a.w, b.x] : [a.x, b.x + b.w];
     const sy = a.y + a.h / 2;
     const ey = b.y + b.h / 2;
     const mx = (sx + ex) / 2;
-    return `M${sx},${sy} C${mx},${sy} ${mx},${ey} ${ex},${ey}`;
+    return [[sx, sy], [mx, sy], [mx, ey], [ex, ey]];
   }
 
-  /** Rebuild the group: one path per predecessor that still has a card on the board. */
+  const arrowPath = ([a, b, c, d]) => `M${a} C${b} ${c} ${d}`;
+  const halfway = ([ax, ay], [bx, by]) => [(ax + bx) / 2, (ay + by) / 2];
+
+  /** For two opposite links on the same curve, the half near each arrowhead edits that link. */
+  function linkHitPoints([a, b, c, d]) {
+    const mid = halfway(b, c);
+    const end = halfway(c, d);
+    return [halfway(a, d), halfway(mid, end), end, d];
+  }
+
+  function linkHitsFor(link, points, hasReverse) {
+    const hit = document.createElementNS(ARROW_NS, "path");
+    hit.classList.add("card-link-hit");
+    hit.setAttribute("d", arrowPath(hasReverse ? linkHitPoints(points) : points));
+    const title = document.createElementNS(ARROW_NS, "title");
+    title.textContent = link.label || "Edit link";
+    hit.append(title);
+    const open = (event) => { event.stopPropagation(); linkControls.open(link); };
+    const keepBoardStill = (event) => { if (event.button === 0) event.stopPropagation(); };
+    hit.addEventListener("pointerdown", keepBoardStill);
+    hit.addEventListener("click", open);
+    if (!link.label) return [hit];
+    const text = document.createElementNS(ARROW_NS, "text");
+    const [a, b, , d] = points;
+    const [x, y] = halfway(a, d);
+    const vertical = a[0] === b[0];
+    const sign = (vertical ? d[1] - a[1] : d[0] - a[0]) >= 0 ? 1 : -1;
+    const gap = 9 / view.k;
+    text.classList.add("card-link-caption");
+    text.setAttribute("x", x + (vertical ? sign * gap : 0));
+    text.setAttribute("y", y - (vertical ? 0 : sign * gap));
+    text.setAttribute("text-anchor", vertical ? (sign > 0 ? "start" : "end") : "middle");
+    text.setAttribute("dominant-baseline", vertical ? "central" : (sign > 0 ? "auto" : "hanging"));
+    const characters = [...link.label];
+    text.textContent = characters.length > 32 ? `${characters.slice(0, 31).join("")}…` : link.label;
+    text.append(title.cloneNode(true));
+    text.addEventListener("pointerdown", keepBoardStill);
+    text.addEventListener("click", open);
+    return [hit, text];
+  }
+
+  /** Rebuild the arrows and their editing targets from the same geometry. */
   function paintArrows() {
     const lines = [];
+    const hits = [];
+    const agentPairs = new Set();
+    const manualPairs = new Set(manualLinks.map(({ from, to }) => pairKey(from, to)));
     let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
+    const extend = (at, to) => {
+      minX = Math.min(minX, at.x, to.x);
+      minY = Math.min(minY, at.y, to.y);
+      maxX = Math.max(maxX, at.x + at.w, to.x + to.w);
+      maxY = Math.max(maxY, at.y + at.h, to.y + to.h);
+    };
     for (const card of cards) {
       const after = card.dataset.after;
       if (!after) continue;
@@ -1648,14 +1729,37 @@ const applyView = () => {
         if (!from) continue;
         const at = cardBox(from.card);
         if (!drawable(at)) continue;
-        lines.push({ d: arrowPath(at, to), running });
-        minX = Math.min(minX, at.x, to.x);
-        minY = Math.min(minY, at.y, to.y);
-        maxX = Math.max(maxX, at.x + at.w, to.x + to.w);
-        maxY = Math.max(maxY, at.y + at.h, to.y + to.h);
+        lines.push({ d: arrowPath(arrowPoints(at, to)), running });
+        agentPairs.add(pairKey(id, card.dataset.id));
+        extend(at, to);
       }
     }
-    if (!lines.length) {
+    for (const link of manualLinks) {
+      const from = byId.get(link.from)?.card;
+      const target = byId.get(link.to)?.card;
+      if (!from || !target) continue;
+      const at = cardBox(from);
+      const to = cardBox(target);
+      if (!drawable(at) || !drawable(to)) continue;
+      const points = arrowPoints(at, to);
+      // A human link can annotate an existing arrow without making its stroke twice as dark.
+      if (!agentPairs.has(pairKey(link.from, link.to))) lines.push({ d: arrowPath(points), running: false });
+      const reverse = pairKey(link.to, link.from);
+      hits.push(...linkHitsFor(link, points, manualPairs.has(reverse) || agentPairs.has(reverse)));
+      extend(at, to);
+    }
+    linkHits.replaceChildren(...hits);
+    linkPreview.removeAttribute("d");
+    if (previewLink?.card.isConnected) {
+      const { card, target, point } = previewLink;
+      const at = cardBox(card);
+      const to = target?.isConnected ? cardBox(target) : { ...point, w: 0, h: 0 };
+      if (drawable(at)) {
+        linkPreview.setAttribute("d", arrowPath(arrowPoints(at, to)));
+        extend(at, to);
+      }
+    }
+    if (!Number.isFinite(minX)) {
       arrowGroup.replaceChildren();
       arrows.style.display = "none";
       return;
@@ -3754,6 +3858,7 @@ function makeCard(data, quiet = false) {
   scroll.append(body, thread);
   const grip = el("div", "resize");
   card.append(head, scroll, live, grip);
+  linkControls.addPort(card);
   world.appendChild(card);
   cards.push(card);
   scheduleMap();
@@ -4729,6 +4834,8 @@ function applyMessage(data, quiet = false) {
 }
 
 function clearBoard() {
+  linkControls.closeFor();
+  manualLinks = [];
   dictation.cancel();
   // The cards go with their chips, and a drawing left hanging off a detached chip would never hear the
   // pointer leave it: a removed element fires no `mouseleave`.
@@ -4818,7 +4925,9 @@ function dropCard(entry) {
     composers.delete(held.key);
     if (activeComposer === held) activeComposer = null;
   }
+  linkControls.closeFor(record.id);
   record.card.remove();
+  scheduleArrows();
   // A dropped card keeps no pin: the observer would otherwise hold the dead column in memory.
   cancelAnimationFrame(record.scrollFrame);
   record.pinWatch?.disconnect();
@@ -5519,6 +5628,7 @@ function mobileBreakpoint() {
   renderMobilePicker();
 }
 mobileMql.addEventListener("change", () => {
+  linkControls.closeFor();
   dictation.cancel();
   mobileBreakpoint();
 });
@@ -16393,6 +16503,7 @@ function connect() {
       // A reconnect replays what is already on the board, and a draft survives it: every field puts its
       // words aside under its card before the cards go, and the rebuilt card picks them up again.
       clearBoard();
+      manualLinks = payload.cardLinks || [];
       replaying = true;
       // A card that throws mid-replay must not leave the flag set: the tab would then never
       // badge, centre or restore a target again.
@@ -16434,6 +16545,9 @@ function connect() {
         // The address names a card of this board, so it is asked for here and nowhere else.
         if (!jumpToKeyLocal(wanted)) footNote(`“${wanted}” is not on this board`);
       }
+    } else if (payload.type === "card-links") {
+      manualLinks = payload.cardLinks || [];
+      scheduleArrows();
     } else if (payload.type === "move") {
       const record = byId.get(payload.id);
       if (record && payload.rect) placeCard(record, payload.rect);

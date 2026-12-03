@@ -469,18 +469,21 @@ const boardStatusTool = defineTool({
 	name: "get_board_status",
 	label: "Board status",
 	description:
-		"Read what every thread on this board is doing right now: the phase each running thread reported and a note where it left one. Pull it before a merge, rebase or other operation that touches every worktree — the first-message board status is stale by then. Running children carry no tools, so they read by their role and are marked default. A settled thread appears only with the error or the stop that ended it.",
-	parameters: Type.Object({}),
-	async execute(_id, _params) {
+		"Read what every thread on this board is doing right now: the phase each running thread reported and a note where it left one. Pull it before a merge, rebase or other operation that touches every worktree — the first-message board status is stale by then. Running children carry no tools, so they read by their role and are marked default. A settled thread appears only with the error or the stop that ended it. Also reads human-authored links between cards.",
+	parameters: Type.Object({
+		linkOffset: Type.Optional(Type.Integer({ minimum: 0, description: "Start at a later page of manual links. Use the nextLinkOffset from the previous result." })),
+	}),
+	async execute(_id, params) {
 		if (!attached()) return { content: [{ type: "text", text: DETACHED }] };
 		try {
-			const result = await call("/thread/board-status", {});
+			const result = await call("/thread/board-status", params);
 			const threads = Array.isArray(result.threads) ? result.threads : [];
-			if (!threads.length) return { content: [{ type: "text", text: "Nobody is mid-phase on this board." }], details: result };
 			const lines = threads.map(
 				(one) => `- ${one.threadId.slice(0, 8)} — ${one.title || "this thread"} (${one.status})${one.reported ? ` · ${ageOf(one.at)}` : " (default)"}${one.note ? ` — ${String(one.note).replace(/\s+/g, " ").slice(0, 140)}` : ""}`,
 			);
-			return { content: [{ type: "text", text: `The board's phases:\n${lines.join("\n")}` }], details: result };
+			const phases = lines.length ? `The board's phases:\n${lines.join("\n")}` : "Nobody is mid-phase on this board.";
+			const more = result.nextLinkOffset === undefined ? "" : `More board links: call get_board_status with linkOffset: ${result.nextLinkOffset}.`;
+			return { content: [{ type: "text", text: [phases, result.links, more].filter(Boolean).join("\n\n") }], details: result };
 		} catch (error) {
 			return failure(error);
 		}

@@ -14,6 +14,7 @@ import { CHILD_INTEGRATION, integrationOf } from "./integration.ts";
 import { existsSync, lstatSync, mkdirSync, readdirSync, realpathSync, rmSync, statSync } from "node:fs";
 import { PATH_NAMES } from "./child/modes.ts";
 import { spawnSync } from "node:child_process";
+import type { CardLink } from "./card-links.ts";
 
 
 
@@ -97,6 +98,7 @@ import { spawnSync } from "node:child_process";
  * @property {string} name
  * @property {Map<string, Thread>} threads
  * @property {Map<string, PlainCard>} cards
+ * @property {CardLink[]} cardLinks
  * @property {Map<string, {resolve: (value: {status: string, answer?: string, answers?: string[]}) => void, pause?: () => void}>} askers
  * @property {object[]} activity
  * @property {Map<string, import("node:child_process").ChildProcess>} children

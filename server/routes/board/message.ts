@@ -4,6 +4,7 @@
  */
 import { answer, fail, readJson } from "../../http.ts";
 import { cardIndex } from "./index.ts";
+import { withCardLinks } from "../../card-links.ts";
 import { boardStatusBlock } from "./status.ts";
 import { cardPreamble, field, refusal, threadPreamble } from "./thread.ts";
 import { randomUUID } from "node:crypto";
@@ -255,7 +256,7 @@ export async function messageOnBoard(board, body) {
 			board.children
 				.get(thread.id)
 				?.stdin?.write(
-					`${JSON.stringify({ id: randomUUID(), type: "steer", message, ...(pictures.length ? { images: pictures } : {}) })}\n`,
+					`${JSON.stringify({ id: randomUUID(), type: "steer", message: withCardLinks(board, message), ...(pictures.length ? { images: pictures } : {}) })}\n`,
 				);
 		} catch (error) {
 			threadError(board, thread, `could not steer the child: ${error.message}`);
