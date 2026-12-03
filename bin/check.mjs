@@ -48,6 +48,7 @@ const syntaxFiles = [
 	"public/client/board.js",
 	"public/client/dictation.js",
 	"public/client/dictation-worklet.js",
+	"public/client/dialog-hotkeys.js",
 	"public/client/drawer-common.js",
 	"public/client/git-drawer.js",
 	"public/client/logs-drawer.js",

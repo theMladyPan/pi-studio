@@ -5,6 +5,7 @@
  * daemon, refreshed over SSE plus the stats cadence the human picked (Eco/Balanced/Live).
  */
 import { bindDragHeight, createDetailSheet, createSlidingDrawer, detailSection } from "./drawer-common.js";
+import { setConfirmationHotkeys } from "./dialog-hotkeys.js";
 
 export function createKontainerDrawer({ workspace, typingSomewhere, openTerminalCommand, openWorkspaceFile }) {
   const drawer = document.getElementById("kontainerDrawer");
@@ -65,7 +66,7 @@ export function createKontainerDrawer({ workspace, typingSomewhere, openTerminal
       <div class="k-tools-menu" id="kToolsMenu" hidden role="menu"></div>
       <div class="k-ctx-menu" id="kCtxMenu" hidden role="menu" aria-label="node actions"></div>
     </div>
-    <div class="k-sheet-backdrop" id="kSheet" hidden><div class="k-sheet-panel" role="dialog" aria-modal="true">
+    <div class="k-sheet-backdrop" id="kSheet" hidden><div class="k-sheet-panel" role="dialog" aria-modal="true" tabindex="-1">
       <div class="k-sheet-head"><span class="k-sheet-title" id="kSheetTitle"></span><span class="k-grow"></span><button class="k-insp-close" id="kSheetClose" type="button" title="close (esc)">×</button></div>
       <div class="k-sheet-body" id="kSheetBody"></div><div class="k-sheet-foot" id="kSheetFoot"></div>
     </div></div>
@@ -1259,14 +1260,45 @@ export function createKontainerDrawer({ workspace, typingSomewhere, openTerminal
   }
 
   /* ---------- sheets & tools ---------- */
+  const pendingPrunes = new Set();
   function openSheet(tool, preset) {
     toolsMenu.hidden = true; toolsBtn.setAttribute("aria-expanded", "false");
+    const pruneTarget = tool === "prune" ? (preset?.target === "volumes" ? "volumes" : "images") : null;
+    if (pendingPrunes.has(pruneTarget)) { toast(`already pruning ${pruneTarget}`); return; }
     const title = $("kSheetTitle"), body = $("kSheetBody"), foot = $("kSheetFoot");
+    const dialog = sheet.querySelector('[role="dialog"]');
+    setConfirmationHotkeys(dialog, null);
+    dialog.onkeydown = null;
     body.replaceChildren(); foot.replaceChildren();
     const close = () => { sheet.hidden = true; };
     const cancel = actBtn("cancel", "", close);
     const out = el("div", "k-log-box k-out", ""); out.hidden = true;
-    const finish = (primary, fn) => { foot.append(cancel, actBtn(primary, "k-primary", async () => { try { out.hidden = false; out.textContent = "working…"; const r = await fn(); if (r != null) out.textContent = typeof r === "string" ? r : JSON.stringify(r, null, 2); } catch (e) { out.hidden = false; out.classList.add("k-err"); out.textContent = e.message; } })); };
+    const finish = (primary, fn) => {
+      const confirm = actBtn(primary, "k-primary", async () => {
+        confirm.disabled = true;
+        if (pruneTarget) {
+          pendingPrunes.add(pruneTarget);
+          cancel.focus();
+        }
+        try {
+          out.hidden = false;
+          out.textContent = "working…";
+          const r = await fn();
+          if (r != null) out.textContent = typeof r === "string" ? r : JSON.stringify(r, null, 2);
+          // Reopen the sheet after a successful prune to see the refreshed list.
+          if (!pruneTarget) confirm.disabled = false;
+        } catch (e) {
+          out.hidden = false;
+          out.classList.add("k-err");
+          out.textContent = e.message;
+          confirm.disabled = false;
+        } finally {
+          if (pruneTarget) pendingPrunes.delete(pruneTarget);
+        }
+      });
+      foot.append(cancel, confirm);
+      return confirm;
+    };
     const field = (label, id, value, list) => {
       const wrap = el("div"); wrap.append(el("label", "k-field-label", label));
       const input = el("input", "k-field"); input.id = id; input.value = value ?? "";
@@ -1304,26 +1336,32 @@ export function createKontainerDrawer({ workspace, typingSomewhere, openTerminal
         actBtn("push", "", async () => { try { out.hidden = false; await postAction({ action: "image.push", image: q.value.trim() }, `pushed ${q.value}`); } catch (e) { out.hidden = false; out.classList.add("k-err"); out.textContent = e.message; } }),
         actBtn("login", "k-primary", async () => { try { out.hidden = false; await postAction({ action: "registry.login", server: loginServer.value.trim(), username: loginUser.value.trim(), password: loginPass.value }, "logged in"); } catch (e) { out.hidden = false; out.classList.add("k-err"); out.textContent = e.message; } }));
     } else if (tool === "prune") {
-      // The sheet prunes one kind of thing: unused images unless the volume menu asks for volumes.
-      const target = preset?.target === "volumes" ? "volumes" : "images";
-      const unused = target === "volumes"
+      title.textContent = `housekeeping · prune unused ${pruneTarget}`;
+      const note = el("div", null, `The container engine decides which unused ${pruneTarget} to remove across the whole engine, including outside this workspace. This cannot be undone.`);
+      note.style.color = "var(--k-muted)";
+      body.append(note);
+      // The drawer can only show candidates in its current view, especially for volumes.
+      const shown = pruneTarget === "volumes"
         ? (wiring().volumes || []).filter((v) => v.kind === "volume" && !(v.containerIds || []).length)
         : images().filter(isUnusedImg);
-      title.textContent = target === "volumes" ? "housekeeping · prune unused volumes" : "housekeeping · prune unused";
-      // The topology only carries volumes a container mounts, so a count of them would always read
-      // zero however many dangling volumes the engine holds. The sheet names what Docker will do instead.
-      const note = el("div", null, target === "volumes"
-        ? "Docker will remove anonymous and unused volumes not referenced by any container. This cannot be undone."
-        : unused.length
-          ? `Reclaim ${fmtBytes(unused.reduce((a, i) => a + reclaimBytes(i), 0))} from ${unused.length} unused image(s). Running containers are never touched.`
-          : "Nothing to prune — workspace is clean.");
-      note.style.color = "var(--k-muted)"; body.append(note);
-      const list = el("div", "k-kv-list");
-      if (target === "volumes") unused.forEach((v) => list.append(kvRow(v.destination || "—", v.source || v.id)));
-      else unused.forEach((i) => list.append(kvRow(`${fmtBytes(reclaimBytes(i))} · ${fmtDate(i.created)}`, `${i.repo || "<none>"}:${i.tag || "<none>"} (${i.shortId || i.id})`)));
-      body.append(list, out);
-      finish(target === "volumes" ? "prune unused volumes" : `prune ${unused.length} image(s)`,
-        () => postAction({ action: "prune", target }, target === "volumes" ? "pruned unused volumes" : "pruned unused images"));
+      if (shown.length) {
+        const list = el("div", "k-kv-list");
+        if (pruneTarget === "volumes") shown.forEach((v) => list.append(kvRow(v.destination || "—", v.source || v.id)));
+        else shown.forEach((i) => list.append(kvRow(`${fmtBytes(reclaimBytes(i))} · ${fmtDate(i.created)}`, `${i.repo || "<none>"}:${i.tag || "<none>"} (${i.shortId || i.id})`)));
+        body.append(el("div", "k-field-label", "Unused items shown in this view"), list);
+      }
+      body.append(out);
+      const confirm = finish(`prune unused ${pruneTarget}`,
+        () => postAction({ action: "prune", target: pruneTarget }, `pruned unused ${pruneTarget}`));
+      setConfirmationHotkeys(dialog, { confirm, cancel });
+      dialog.onkeydown = (event) => {
+        if (event.key !== "Tab") return;
+        event.preventDefault();
+        const stops = [$("kSheetClose"), cancel, confirm].filter((button) => !button.disabled);
+        const at = stops.indexOf(document.activeElement);
+        const step = event.shiftKey ? -1 : 1;
+        stops[at < 0 ? (event.shiftKey ? stops.length - 1 : 0) : (at + step + stops.length) % stops.length].focus();
+      };
     } else if (tool === "df") {
       title.textContent = "system df";
       body.append(out);
@@ -1333,7 +1371,8 @@ export function createKontainerDrawer({ workspace, typingSomewhere, openTerminal
         .catch((e) => { out.hidden = false; out.classList.add("k-err"); out.textContent = e.message; });
     }
     sheet.hidden = false;
-    body.querySelector("input")?.focus();
+    if (tool === "prune") cancel.focus();
+    else body.querySelector("input")?.focus();
   }
   $("kSheetClose").onclick = () => { sheet.hidden = true; };
   sheet.addEventListener("click", (e) => { if (e.target === sheet) sheet.hidden = true; });
@@ -1433,6 +1472,7 @@ export function createKontainerDrawer({ workspace, typingSomewhere, openTerminal
     afterClose() {
       // The menu is a page element now, so the roll has to take it down itself.
       scrim.hidden = true; stopLive(); ctxClose(); taskDetail.hide();
+      sheet.hidden = true;
       if (!panelNameBefore) return;
       panelName.textContent = panelNameBefore.text;
       panelName.hidden = panelNameBefore.hidden;
@@ -1455,7 +1495,7 @@ export function createKontainerDrawer({ workspace, typingSomewhere, openTerminal
   window.addEventListener("keydown", (event) => {
     if (!sliding.isOpen()) return;
     if (event.key === "Escape" && handleEscape()) { event.preventDefault(); event.stopPropagation(); return; }
-    if (event.key === "/" && !typingSomewhere()) { event.preventDefault(); searchInput.focus(); }
+    if (event.key === "/" && sheet.hidden && !typingSomewhere()) { event.preventDefault(); searchInput.focus(); }
   }, true);
 
   function render() { renderBar(); renderTopology(); renderInspector(false); }

@@ -272,19 +272,17 @@ test("the menu copies through the browser's clipboard, and the volume menu prune
 	// A board opened over the network is not a secure context, so a missing or refused clipboard shows the value.
 	assert.match(kontainerSource, /if \(!navigator\.clipboard\?\.writeText\) \{ toast\(value\); return; \}/, "there is one guarded clipboard call");
 	assert.match(kontainerSource, /navigator\.clipboard\.writeText\(value\)\.then\(\(\) => toast\("copied"\), \(\) => toast\(value\)\);/, "and a refusal carries the value it could not copy");
-	// The volume sheet names no count: the topology only carries mounted volumes, so a count of unused
-	// ones read zero however many dangling volumes the engine holds. The image sheet's count is real.
 	const pruneSheet = kontainerSource.match(/} else if \(tool === "prune"\) \{[\s\S]*?\n    } else if \(tool === "df"\)/)?.[0];
 	assert.ok(pruneSheet, "the prune sheet is found whole");
-	assert.doesNotMatch(pruneSheet, /prune \$\{unused\.length\} volume/, "the volume press counts nothing it cannot count");
-	assert.doesNotMatch(pruneSheet, /Prune \$\{unused\.length\} unused volume/, "and neither does its note");
-	assert.match(pruneSheet, /Docker will remove anonymous and unused volumes not referenced by any container\. This cannot be undone\./, "the note says what Docker does instead of naming a number");
-	assert.match(pruneSheet, /finish\(target === "volumes" \? "prune unused volumes" : `prune \$\{unused\.length\} image\(s\)`/, "the volume press names the act, and the image press keeps its real count");
+	assert.match(pruneSheet, /across the whole engine, including outside this workspace/, "the note names the engine-wide scope");
+	assert.match(pruneSheet, /Unused items shown in this view/, "the list identifies itself as limited to the view");
+	assert.match(pruneSheet, /finish\(`prune unused \$\{pruneTarget\}`/, "the button does not promise to prune only the listed items");
 	// The sheet takes the target it is asked for, and every caller that names none keeps the images it had.
 	assert.match(kontainerSource, /run: \(\) => openSheet\("prune", \{ target: "volumes" \}\)/, "the volume menu asks the sheet for volumes");
-	assert.match(kontainerSource, /const target = preset\?\.target === "volumes" \? "volumes" : "images";/, "and the sheet defaults to images");
+	assert.match(kontainerSource, /preset\?\.target === "volumes" \? "volumes" : "images"/, "and the sheet defaults to images");
 	assert.equal(kontainerSource.match(/openSheet\("prune"\)/g)?.length, 3, "the tray, the tools menu and `> prune` still ask for the image sheet");
 	assert.match(kontainerSource, /disabled: w\.mountKind !== "volume", hint: "a bind mount has no volume to prune"/, "a bind mount offers no prune, and says why");
+	assert.match(kontainerSource, /afterClose\(\) \{[^}]*sheet\.hidden = true;/, "rolling the drawer up dismisses its confirmation");
 });
 
 test("unused and prune totals sum unique bytes, never cumulative image sizes", () => {

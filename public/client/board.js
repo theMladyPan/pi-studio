@@ -3,6 +3,7 @@
 // with this one are a single subject, and this file is long enough already. The daemon serves every
 // `/client/*.js` by one rule, so a new module beside this one loads without a table to edit.
 import { bindDragHeight, createDetailSheet, detailBlock, detailSection, setTermHeight } from "./drawer-common.js";
+import { setConfirmationHotkeys } from "./dialog-hotkeys.js";
 import { createGitDrawer } from "./git-drawer.js";
 // The terminal drawer is a module of its own beside it: the panel, the socket to the daemon's
 // shell and the vendored terminal screen are a single subject, served by the same one rule.
@@ -7726,7 +7727,7 @@ function scAskDiscard(preview, all) {
   summary.textContent = Object.entries(counts).filter(([, count]) => count).map(([effect, count]) => `${labels[effect]}: ${count}`).join(" · ");
   const list = el("div", "cut");
   list.textContent = preview.targets.map(({ path, effect }) => `${labels[effect]} — ${path}`).join("\n");
-  return exAskConfirm({ title: `Discard ${preview.count} ${preview.count === 1 ? "path" : "paths"}?`, body: [note, summary, list], yes: "Discard", no: "Keep changes", keepFocus: true, fallback: scMode === "tree" ? scTreeBtn : scFlatBtn });
+  return exAskConfirm({ title: `Discard ${preview.count} ${preview.count === 1 ? "path" : "paths"}?`, body: [note, summary, list], yes: "Discard", no: "Keep changes", fallback: scMode === "tree" ? scTreeBtn : scFlatBtn });
 }
 
 async function scDiscard(selector) {
@@ -10972,6 +10973,13 @@ const SHORTCUTS = [
     ],
   },
   {
+    group: "confirming an action",
+    rows: [
+      { keys: "y", does: "confirm when cancel is the safe default" },
+      { keys: "n", does: "cancel the same confirmation" },
+    ],
+  },
+  {
     group: "answering a question",
     rows: [
       { keys: "↑ ↓", does: "walk the choices of the question on the selected card, wrapping at both ends" },
@@ -11683,6 +11691,7 @@ const removePanelBody = document.getElementById("removeDetailBody");
 const removePanelClose = document.getElementById("removeDetailClose");
 const removeKeep = document.getElementById("removeDetailKeep");
 const removeGo = document.getElementById("removeDetailGo");
+setConfirmationHotkeys(removePanel, { confirm: removeGo, cancel: removeKeep });
 
 /** The card the open sheet belongs to, and the trash the focus goes back to. */
 let removeCard = null;
@@ -12414,6 +12423,7 @@ const exConfirmTitle = document.getElementById("exConfirmTitle");
 const exConfirmBody = document.getElementById("exConfirmBody");
 const exConfirmYes = document.getElementById("exConfirmYes");
 const exConfirmNo = document.getElementById("exConfirmNo");
+setConfirmationHotkeys(exConfirmEl, { confirm: exConfirmYes, cancel: exConfirmNo });
 const exEditorEl = document.getElementById("exEditor");
 const exEditorTitle = document.getElementById("exEditorTitle");
 const exEditorBody = document.getElementById("exEditorBody");
@@ -13384,7 +13394,7 @@ async function exDelete(paths) {
 }
 
 /** Shared confirmation surface. Escape clicks No; a second caller cannot replace an open question. */
-function exAskConfirm({ title, body, yes, no, keepFocus = false, fallback }) {
+function exAskConfirm({ title, body, yes, no, fallback }) {
   if (!exConfirmEl.hidden) return Promise.resolve(false);
   return new Promise((resolve) => {
     const prior = document.activeElement;
@@ -13396,7 +13406,7 @@ function exAskConfirm({ title, body, yes, no, keepFocus = false, fallback }) {
     if (yes) exConfirmYes.textContent = yes;
     if (no) exConfirmNo.textContent = no;
     exConfirmEl.hidden = false;
-    (keepFocus ? exConfirmNo : exConfirmYes).focus();
+    exConfirmNo.focus();
     // One press of Tab inside the question stays inside it: everything behind it is out of reach.
     const trap = (event) => {
       if (event.key !== "Tab") return;
@@ -13405,7 +13415,7 @@ function exAskConfirm({ title, body, yes, no, keepFocus = false, fallback }) {
       event.preventDefault();
       const at = stops.indexOf(document.activeElement);
       const step = event.shiftKey ? -1 : 1;
-      stops[(at + step + stops.length) % stops.length].focus();
+      stops[at < 0 ? (event.shiftKey ? stops.length - 1 : 0) : (at + step + stops.length) % stops.length].focus();
     };
     exConfirmEl.addEventListener("keydown", trap);
     const done = (answer) => {
