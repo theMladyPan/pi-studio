@@ -12739,15 +12739,22 @@ async function exReveal(path, { expand = false } = {}) {
   if (!clean) return;
   const seq = ++exRevealSeq;
   clearTimeout(exRevealTimer);
-  for (const dir of explorerCore.ancestors(clean)) {
+  const dirs = explorerCore.ancestors(clean);
+  for (const [index, dir] of dirs.entries()) {
     exState.expanded.add(dir);
-    if (exFolder(dir).state === "new") await exLoad(dir, { quiet: true });
+    const child = dirs[index + 1] ?? clean;
+    // Links may name files or folders a thread created after the drawer last listed their parents.
+    if (exFolder(dir).state === "new" || !exEntry(child)) {
+      await exLoad(dir, { quiet: true });
+      if (seq !== exRevealSeq) return;
+    }
   }
   const held = exEntry(clean);
   if (expand && held?.dir) {
     exState.expanded.add(clean);
     if (exFolder(clean).state === "new") await exLoad(clean, { quiet: true });
   }
+  if (seq !== exRevealSeq) return;
   explorerCore.select(exState.sel, clean);
   exPaint();
   if (!exEntry(clean)) footNote(`${clean} is gone from the folder`, true);

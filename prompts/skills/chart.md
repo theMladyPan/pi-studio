@@ -27,10 +27,11 @@ and strings, no trailing commas or comments.
 
 - Supply a `type` and a `data` object. Use one of the bundled types: `bar`, `line`, `pie`, `doughnut`,
   `polarArea`, `radar`, `bubble`, or `scatter`.
-- Put one entry per series in `data.datasets`. Use `label` to name the series and its unit in the
-  legend. For categorical data, put the names in `data.labels` and supply one entry in each dataset's
-  `data` for each label, in order. For scatter or bubble charts, use points with `x` and `y` (and `r`
-  for bubbles) in the dataset's `data`; separate labels are optional.
+- Put one entry per series in `data.datasets`. Use each dataset's `label` for its name and unit in a
+  series legend. Pie, doughnut, and polar area legends show categories from `data.labels`; put the
+  unit in the caption. For categorical data, supply one value for each label, in order. For scatter
+  or bubble charts, use points with `x` and `y` (and `r` for bubbles) in the dataset's `data`;
+  separate labels are optional.
 - Use dataset options such as `backgroundColor`, `borderColor`, `borderWidth` and `fill` to style a
   series, or set a dataset's `type` to mix chart types. Use `options.indexAxis: "y"` for horizontal
   bars, `options.scales.y.beginAtZero` for a zero baseline on the y-axis, and

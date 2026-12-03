@@ -91,6 +91,7 @@ type ExCore = {
 	sortEntries(entries: ExSortable[]): ExSortable[];
 	dotName(name: string): boolean;
 	ancestors(path: string): string[];
+	parentOf(path: string): string;
 	basename(path: string): string;
 	shortPath(path: string, home: string): string;
 	listing(): ExListing;
@@ -200,6 +201,41 @@ const page = (entries: ExEntry[], extra: Partial<ExPage> = {}): ExPage => ({
 	entries,
 	total: entries.length,
 	...extra,
+});
+
+test("revealing a file link refreshes stale listings from its first missing ancestor", async () => {
+	const source = readFileSync(BOARD, "utf8");
+	const start = source.indexOf("async function exReveal(");
+	const end = source.indexOf("\n}\n", start);
+	assert.ok(start >= 0 && end > start);
+	const path = "reports/new/build #1.md";
+	const folders = new Map<string, ExEntry[]>([["", [entry("reports", true)]], ["reports", []]]);
+	const loaded: string[] = [];
+	const warnings: string[] = [];
+	const exState = { expanded: new Set<string>(), sel: core.selection(), filter: "" };
+	const reveal: (path: string) => Promise<void> = new Function("ports", `
+		const { explorerCore, exState, exFolder, exEntry, exLoad, footNote } = ports;
+		let exRevealSeq = 0, exRevealTimer;
+		const clearTimeout = () => {}, setTimeout = () => {}, exPaint = () => {};
+		${source.slice(start, end + 2)}
+		return exReveal;
+	`)({
+		explorerCore: core,
+		exState,
+		exFolder: (dir: string) => ({ state: folders.has(dir) ? "ready" : "new" }),
+		exEntry: (name: string) => folders.get(core.parentOf(name))?.find((row) => row.path === name),
+		exLoad: async (dir: string) => {
+			loaded.push(dir);
+			folders.set(dir, dir === "reports" ? [entry("reports/new", true)] : [entry(path)]);
+		},
+		footNote: (warning: string) => { warnings.push(warning); },
+	});
+	await reveal(path);
+	assert.deepEqual(loaded, ["reports", "reports/new"]);
+	assert.equal(exState.sel.lead, path);
+	assert.deepEqual(warnings, []);
+	await reveal(path);
+	assert.deepEqual(loaded, ["reports", "reports/new"], "a known path does not reload its folders");
 });
 
 // ---------------------------------------------------------------- drawers
