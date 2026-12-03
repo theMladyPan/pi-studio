@@ -12,6 +12,7 @@
   --studio-color-raised: #1c2128;
   --studio-color-inset: #090d13;
   --studio-color-surface-hover: #21262d;
+  --studio-color-scrim: rgb(1 4 9 / .66);
   /* Dividers vs field edges: decorative lines use divider; a control edge uses
      control-border (#657285) so it stays visible on panel/raised/hover fills. */
   --studio-color-divider: #30363d;

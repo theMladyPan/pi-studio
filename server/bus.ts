@@ -86,6 +86,7 @@ export function resync(board) {
 	broadcast(board, {
 		type: "snapshot",
 		cards: cardsFor(board),
+		cardLinks: board.cardLinks,
 		closed: closedCards(board),
 		activity: board.activity,
 		meta: boardMeta(board),

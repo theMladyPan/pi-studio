@@ -5,6 +5,7 @@
  */
 import { childArgv, piCli } from "./argv.ts";
 import { CARD_SHOWS, cardSettings } from "../card-settings.ts";
+import { withCardLinks } from "../card-links.ts";
 import { spawn } from "node:child_process";
 import { ensureWorktree, shortId, workdirOf } from "../worktrees/make.ts";
 import { handleChildLine, thinkingRuns } from "../thought.ts";
@@ -168,7 +169,7 @@ export function prompt(board, thread, text, target = null, images = [], said = t
 		update(board, thread);
 		void nameThread(board, thread, said);
 	}
-	const message = wireText(thread, text);
+	const message = wireText(thread, withCardLinks(board, text));
 	// The turn this run answers, named here and not at the moment it is sent: a steer that joins the run
 	// is kept on this turn, and a message sent again after a provider error has to land back on the words
 	// that are being repeated.

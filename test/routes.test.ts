@@ -1288,6 +1288,55 @@ describe("routes", { concurrency: 8 }, () => {
 		}
 	});
 
+	test("manual card links survive restart and undo without changing agent arrows", async () => {
+		const root = mkdtempSync(join(tmpdir(), "pi-studio-card-links-"));
+		const folder = join(root, "project");
+		mkdirSync(folder);
+		const daemon = await boot(join(root, "state"));
+		let restarted: Awaited<ReturnType<typeof boot>> | undefined;
+		try {
+			const board = JSON.parse((await post(daemon, "/workspace", { folder })).body).board;
+			const note = async (key: string, after?: string[]) => JSON.parse((await postTo(daemon, board.id, "/card/note", { key, markdown: key, after })).body).cardId;
+			const from = await note("source");
+			const to = await note("target", ["source"]);
+			const link = (details: object) => postTo(daemon, board.id, "/card/link", details);
+			assert.equal((await link({ from, to: from })).status, 400);
+			assert.equal((await link({ from, to: "missing" })).status, 409);
+			assert.equal((await link({ from, to, label: "too early" })).status, 409);
+			assert.equal((await link({ from, to })).status, 200);
+			assert.equal((await link({ from, to, label: "x".repeat(121) })).status, 400);
+			assert.equal((await link({ from, to, label: "  this fix resulted in  " })).status, 200);
+			assert.equal((await link({ from, to })).status, 200, "dragging again preserves the label");
+			assert.equal((await link({ from: to, to: from })).status, 200);
+			assert.equal((await postTo(daemon, board.id, "/close", { cardId: from })).status, 200);
+			assert.equal((await link({ from, to, label: "not visible" })).status, 409);
+			assert.equal((await postTo(daemon, board.id, "/undo", {})).status, 200);
+			const state = async (used: Daemon) => JSON.parse((await get(used, `/state?token=${used.token}&workspace=${board.id}`)).body);
+			const pairs = [{ from, to, label: "this fix resulted in" }, { from: to, to: from, label: "" }];
+			assert.deepEqual((await state(daemon)).cardLinks, pairs);
+			const file = join(folder, ".pi-studio", "board.json");
+			let saved;
+			for (let tries = 0; tries < 60 && !saved?.cardLinks; tries++) {
+				if (existsSync(file)) saved = JSON.parse(readFileSync(file, "utf8"));
+				if (!saved?.cardLinks) await new Promise((done) => setTimeout(done, 50));
+			}
+			assert.deepEqual(saved?.cardLinks, pairs);
+			const closed = new Promise((done) => daemon.child.once("close", done));
+			daemon.child.kill();
+			await closed;
+			restarted = await boot(join(root, "state"));
+			assert.deepEqual((await state(restarted)).cardLinks, pairs);
+			assert.equal((await postTo(restarted, board.id, "/card/link", { from, to, label: null })).status, 200);
+			const after = await state(restarted);
+			assert.deepEqual(after.cardLinks, [pairs[1]]);
+			assert.deepEqual(after.cards.find((card: any) => card.id === to).after, [from]);
+		} finally {
+			restarted?.child.kill();
+			daemon.child.kill();
+			await removeTree(root);
+		}
+	});
+
 	test("a pinned card makes room by evicting the second-oldest note", async () => {
 		const folder = mkdtempSync(join(tmpdir(), "pi-studio-pinned-"));
 		const daemon = await boot(folder);
@@ -2176,6 +2225,41 @@ describe("routes", { concurrency: 8 }, () => {
 			assert.equal(card.turns[at].reply, undefined, "a run that said nothing left an answer");
 		} finally {
 			tab?.stop();
+			daemon.child.kill();
+			for (const gone of [stateHome, folder, stub.root]) await removeTree(gone);
+		}
+	});
+
+	test("agents and delegated children receive fresh manual card link labels", async () => {
+		const stateHome = mkdtempSync(join(tmpdir(), "pi-studio-link-context-"));
+		const folder = mkdtempSync(join(tmpdir(), "pi-studio-link-context-work-"));
+		const stub = stubPi(mkdtempSync(join(tmpdir(), "pi-studio-stub-pi-")));
+		const daemon = await bootWithModel(stateHome, stub.root);
+		try {
+			const board = JSON.parse((await post(daemon, "/workspace", { folder })).body).board;
+			const parent = JSON.parse((await postTo(daemon, board.id, "/thread", { title: "the parent" })).body).threadId;
+			const note = async (key: string) => JSON.parse((await postTo(daemon, board.id, "/card/note", { key, markdown: key })).body).cardId;
+			const from = await note("source");
+			const to = await note("target");
+			assert.equal((await postTo(daemon, board.id, "/message", { cardId: parent, text: "first turn" })).status, 200);
+			const caller = await childEnvOf(daemon, stub.envFile);
+			await settledThread(daemon, board.id, parent, 1);
+			assert.equal((await postAs(daemon, caller.token, board.id, "/card/link", { from, to })).status, 403);
+			assert.equal((await postTo(daemon, board.id, "/card/link", { from, to })).status, 200);
+			assert.equal((await postTo(daemon, board.id, "/card/link", { from, to, label: "depends on" })).status, 200);
+			const status = await postAs(daemon, caller.token, board.id, "/thread/board-status", {});
+			assert.match(JSON.parse(status.body).links, /"source" → "target": "depends on"/);
+			assert.equal((await postTo(daemon, board.id, "/message", { cardId: parent, text: "second turn" })).status, 200);
+			await settledThread(daemon, board.id, parent, 2);
+			const result = await postTo(daemon, board.id, "/thread/spawn", { task: "read the board", parentThread: parent, timeoutSeconds: 30 });
+			assert.equal(result.status, 200, result.body);
+			const [first, second, child] = framesOf(stub).filter((frame: any) => frame.type === "prompt");
+			assert.doesNotMatch(first.message, /\[board links/);
+			assert.match(second.message, /"source" → "target": "depends on"/);
+			assert.match(child.message, /"source" → "target": "depends on"[\s\S]*read the board/);
+			assert.equal((await postTo(daemon, board.id, "/close", { cardId: to })).status, 200);
+			assert.equal(JSON.parse((await postAs(daemon, caller.token, board.id, "/thread/board-status", {})).body).links, undefined);
+		} finally {
 			daemon.child.kill();
 			for (const gone of [stateHome, folder, stub.root]) await removeTree(gone);
 		}

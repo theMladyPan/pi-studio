@@ -9,6 +9,7 @@
 - feat: Show SVG, PNG, JPEG, and other supported images in Markdown cards using an embedded base64 image or a file in the board workspace. [t-09ff58db]
 - feat: Retire `board_source` and `POST /card/reveal`. Use `[Report](file:docs/report.md)` in a reply or note to select a workspace file in the Files drawer. Update any saved conventions that still name the old tool. Thread instructions now explain the shared workspace and UI. [t-e39726a5] [t-09ff58db]
 - fix: Update the chart guide to distinguish tool warnings from board rendering and explain chart sizes, labels, and goal lines. [t-ef726df3] [t-09ff58db]
+- feat: Drag from a card’s hover dot to link it to another card. Click a manual arrow to add a free text label or remove the link. Links are saved with the board and shared with its agents. [t-d42e04d1]
 
 ## [0.12.0] - 2026-12-02
 

@@ -9,6 +9,7 @@
  */
 import { answer, fail, readJson } from "../../http.ts";
 import { STATUS_NOTE_CHARS } from "../../limits.ts";
+import { cardLinkContext } from "../../card-links.ts";
 
 
 
@@ -146,5 +147,6 @@ export async function onStatus(req, res, board, caller = { human: true }) {
 export async function onBoardStatus(req, res, board) {
 	const body = await readJson(req, res);
 	if (!body) return;
-	answer(res, 200, { threads: boardStatuses(board) });
+	const links = cardLinkContext(board);
+	answer(res, 200, { threads: boardStatuses(board), ...(links ? { links } : {}) });
 }

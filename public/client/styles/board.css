@@ -167,6 +167,38 @@
   #world > svg.pred-arrows g.links > path.running {
     stroke-dasharray: calc(6px / var(--zoom, 1)) calc(5px / var(--zoom, 1));
   }
+  .card-link-port { display: flex; position: absolute; z-index: 2; bottom: 0; left: 50%;
+    width: calc(26px / var(--zoom, 1)); height: calc(22px / var(--zoom, 1)); transform: translateX(-50%);
+    align-items: center; justify-content: center; padding: 0; border: 0; background: transparent;
+    cursor: grab; visibility: hidden; touch-action: none; }
+  .card-link-port::before { content: ""; width: calc(9px / var(--zoom, 1)); height: calc(9px / var(--zoom, 1));
+    border: calc(1.5px / var(--zoom, 1)) solid var(--accent); border-radius: 50%; background: var(--card); }
+  .card-link-port:hover::before { background: var(--accent); }
+  #world.card-link-hover .card:hover > .card-link-port { visibility: visible; }
+  /* Keep a captured port laid out while the pointer is over other cards. */
+  #world .card.card-link-source > .card-link-port { visibility: visible; opacity: 0; pointer-events: none; }
+  #world.card-link-dragging .card iframe { pointer-events: none; }
+  .card-link-target::after { content: ""; position: absolute; inset: 0; pointer-events: none;
+    border: calc(2px / var(--zoom, 1)) solid var(--accent); border-radius: inherit; }
+  .card-link-preview { fill: none; stroke: var(--accent); stroke-width: calc(1.5px / var(--zoom, 1));
+    stroke-dasharray: calc(4px / var(--zoom, 1)) calc(4px / var(--zoom, 1)); }
+  .card-link-hit { fill: none; stroke: transparent; stroke-width: calc(14px / var(--zoom, 1));
+    pointer-events: stroke; cursor: pointer; }
+  .card-link-caption { fill: var(--text); stroke: var(--card); paint-order: stroke; stroke-linejoin: round;
+    stroke-width: calc(7px / var(--zoom, 1)); font: calc(11px / var(--zoom, 1)) var(--studio-font-ui);
+    pointer-events: visiblePainted; cursor: pointer; user-select: none; }
+  .card-link-editor { box-sizing: border-box; width: min(390px, calc(100% - 32px));
+    color: var(--text); background: var(--card); border: var(--studio-border-width) solid var(--border-bright);
+    border-radius: var(--studio-radius-panel); box-shadow: var(--studio-shadow-card); padding: var(--studio-space-l); }
+  .card-link-editor::backdrop { background: var(--studio-color-scrim); }
+  .card-link-editor h2 { margin: 0; font-size: 15px; }
+  .card-link-endpoints { color: var(--muted); overflow-wrap: anywhere; }
+  .card-link-editor input { display: block; width: 100%; box-sizing: border-box; margin-top: var(--studio-space-xs); padding: var(--studio-space-xs) var(--studio-space-s); }
+  .card-link-actions { display: flex; gap: var(--studio-space-s); justify-content: flex-end; margin-top: var(--studio-space-m); }
+  .card-link-actions button { padding: var(--studio-space-xs) var(--studio-space-s); cursor: pointer; }
+  .card-link-actions [value="remove"] { margin-right: auto; }
+  .card-link-actions [type="submit"] { border-color: var(--accent); }
+  .card-link-error { color: var(--red); margin-bottom: 0; }
   .spacer { flex: 1; }
   .sticky-status.stopped { color: #f85149; }
   .chip { font: 12px var(--mono); color: var(--accent); background: rgba(88,166,255,.1);
@@ -1807,7 +1839,7 @@
        between cards and the map have nothing to say at this width, and every card except the
        open one is hidden rather than drawn. */
     #world { zoom: 1 !important; transform: none !important; left: 0 !important; top: 0 !important; }
-    #world > svg.pred-arrows { display: none; }
+    #world > svg.pred-arrows, .card-link-port { display: none; }
     #world > .card { display: none; }
     #minimap { display: none !important; }
     #empty { display: none; }

@@ -24,6 +24,7 @@ import { closedCards } from "./bus.ts";
 import { BUILTIN_TOOLS, CHILD_EXTENSIONS, THINKING_LEVELS, modelCatalog, readScope, resolveScope, saidScopeProblems } from "./models.ts";
 import { onDefaults, onForgetWorkspace, onOpenWorkspace, onPickFile, onPickFolder, onScratchEmpty, onSettingsAudio, onSettingsOpenAiKey, onSettingsDefaults, onSettingsGeneral, onSettingsTlsGenerate } from "./routes/crossroads.ts";
 import { onBrowse, onEdit, onHtml, onHtmlBridge, onNote, onPrograms, onRename } from "./routes/board/content.ts";
+import { onCardLink } from "./routes/board/links.ts";
 import { onFileCopy, onFileDelete, onFileMove, onFileNew, onFileRaw, onFileRead, onFileRename, onFileWrite, onFilesFind, onFilesList, onFilesReplace, onFilesSearch } from "./routes/board/files.ts";
 import { rowWithThought } from "./thought.ts";
 import { sessionFile, sessionImage, transcriptOf } from "./session.ts";
@@ -251,6 +252,7 @@ function startLiveStream(req, socket, head) {
 	send(new Set([client]), {
 		type: "snapshot",
 		cards: cardsFor(board),
+		cardLinks: board.cardLinks,
 		closed: closedCards(board),
 		activity: board.activity,
 		meta: boardMeta(board),
@@ -574,6 +576,7 @@ function requestHandler(req, res) {
 			send(new Set([res]), {
 				type: "snapshot",
 				cards: cardsFor(board),
+				cardLinks: board.cardLinks,
 				closed: closedCards(board),
 				activity: board.activity,
 				meta: boardMeta(board),
@@ -860,6 +863,7 @@ function requestHandler(req, res) {
 				workspace: describeWorkspace({ id: board.id, folder: board.folder, name: board.name, openedAt: 0 }),
 				threads: [...board.threads.values()].map(({ token: _token, ...thread }) => ({ ...thread, live: board.children.has(thread.id) })),
 				cards: cardsFor(board),
+				cardLinks: board.cardLinks,
 				closed: closedCards(board),
 				activity: board.activity,
 				meta: boardMeta(board),
@@ -1029,6 +1033,7 @@ function requestHandler(req, res) {
 				"/card/ask": onAsk,
 				"/edit": onEdit,
 				"/rename": onRename,
+				"/card/link": onCardLink,
 				"/answer": onAnswer,
 				// The human's clock on a question they are reading. Not in THREAD_ROUTES: a child may ask, and may
 				// not take the stopwatch off its own question.

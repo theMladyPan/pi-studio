@@ -469,18 +469,18 @@ const boardStatusTool = defineTool({
 	name: "get_board_status",
 	label: "Board status",
 	description:
-		"Read what every thread on this board is doing right now: the phase each running thread reported and a note where it left one. Pull it before a merge, rebase or other operation that touches every worktree — the first-message board status is stale by then. Running children carry no tools, so they read by their role and are marked default. A settled thread appears only with the error or the stop that ended it.",
+		"Read what every thread on this board is doing right now: the phase each running thread reported and a note where it left one. Pull it before a merge, rebase or other operation that touches every worktree — the first-message board status is stale by then. Running children carry no tools, so they read by their role and are marked default. A settled thread appears only with the error or the stop that ended it. Also reads human-authored links between cards.",
 	parameters: Type.Object({}),
 	async execute(_id, _params) {
 		if (!attached()) return { content: [{ type: "text", text: DETACHED }] };
 		try {
 			const result = await call("/thread/board-status", {});
 			const threads = Array.isArray(result.threads) ? result.threads : [];
-			if (!threads.length) return { content: [{ type: "text", text: "Nobody is mid-phase on this board." }], details: result };
 			const lines = threads.map(
 				(one) => `- ${one.threadId.slice(0, 8)} — ${one.title || "this thread"} (${one.status})${one.reported ? ` · ${ageOf(one.at)}` : " (default)"}${one.note ? ` — ${String(one.note).replace(/\s+/g, " ").slice(0, 140)}` : ""}`,
 			);
-			return { content: [{ type: "text", text: `The board's phases:\n${lines.join("\n")}` }], details: result };
+			const phases = lines.length ? `The board's phases:\n${lines.join("\n")}` : "Nobody is mid-phase on this board.";
+			return { content: [{ type: "text", text: [phases, result.links].filter(Boolean).join("\n\n") }], details: result };
 		} catch (error) {
 			return failure(error);
 		}
