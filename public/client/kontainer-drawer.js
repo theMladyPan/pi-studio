@@ -1472,6 +1472,7 @@ export function createKontainerDrawer({ workspace, typingSomewhere, openTerminal
     afterClose() {
       // The menu is a page element now, so the roll has to take it down itself.
       scrim.hidden = true; stopLive(); ctxClose(); taskDetail.hide();
+      sheet.hidden = true;
       if (!panelNameBefore) return;
       panelName.textContent = panelNameBefore.text;
       panelName.hidden = panelNameBefore.hidden;

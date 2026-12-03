@@ -282,6 +282,7 @@ test("the menu copies through the browser's clipboard, and the volume menu prune
 	assert.match(kontainerSource, /preset\?\.target === "volumes" \? "volumes" : "images"/, "and the sheet defaults to images");
 	assert.equal(kontainerSource.match(/openSheet\("prune"\)/g)?.length, 3, "the tray, the tools menu and `> prune` still ask for the image sheet");
 	assert.match(kontainerSource, /disabled: w\.mountKind !== "volume", hint: "a bind mount has no volume to prune"/, "a bind mount offers no prune, and says why");
+	assert.match(kontainerSource, /afterClose\(\) \{[^}]*sheet\.hidden = true;/, "rolling the drawer up dismisses its confirmation");
 });
 
 test("unused and prune totals sum unique bytes, never cumulative image sizes", () => {
