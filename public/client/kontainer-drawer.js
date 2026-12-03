@@ -5,6 +5,7 @@
  * daemon, refreshed over SSE plus the stats cadence the human picked (Eco/Balanced/Live).
  */
 import { bindDragHeight, createDetailSheet, createSlidingDrawer, detailSection } from "./drawer-common.js";
+import { setConfirmationHotkeys } from "./dialog-hotkeys.js";
 
 export function createKontainerDrawer({ workspace, typingSomewhere, openTerminalCommand, openWorkspaceFile }) {
   const drawer = document.getElementById("kontainerDrawer");
@@ -1262,11 +1263,31 @@ export function createKontainerDrawer({ workspace, typingSomewhere, openTerminal
   function openSheet(tool, preset) {
     toolsMenu.hidden = true; toolsBtn.setAttribute("aria-expanded", "false");
     const title = $("kSheetTitle"), body = $("kSheetBody"), foot = $("kSheetFoot");
+    const dialog = sheet.querySelector('[role="dialog"]');
+    setConfirmationHotkeys(dialog, null);
     body.replaceChildren(); foot.replaceChildren();
     const close = () => { sheet.hidden = true; };
     const cancel = actBtn("cancel", "", close);
     const out = el("div", "k-log-box k-out", ""); out.hidden = true;
-    const finish = (primary, fn) => { foot.append(cancel, actBtn(primary, "k-primary", async () => { try { out.hidden = false; out.textContent = "working…"; const r = await fn(); if (r != null) out.textContent = typeof r === "string" ? r : JSON.stringify(r, null, 2); } catch (e) { out.hidden = false; out.classList.add("k-err"); out.textContent = e.message; } })); };
+    const finish = (primary, fn) => {
+      const confirm = actBtn(primary, "k-primary", async () => {
+        confirm.disabled = true;
+        try {
+          out.hidden = false;
+          out.textContent = "working…";
+          const r = await fn();
+          if (r != null) out.textContent = typeof r === "string" ? r : JSON.stringify(r, null, 2);
+        } catch (e) {
+          out.hidden = false;
+          out.classList.add("k-err");
+          out.textContent = e.message;
+        } finally {
+          confirm.disabled = false;
+        }
+      });
+      foot.append(cancel, confirm);
+      return confirm;
+    };
     const field = (label, id, value, list) => {
       const wrap = el("div"); wrap.append(el("label", "k-field-label", label));
       const input = el("input", "k-field"); input.id = id; input.value = value ?? "";
@@ -1322,8 +1343,9 @@ export function createKontainerDrawer({ workspace, typingSomewhere, openTerminal
       if (target === "volumes") unused.forEach((v) => list.append(kvRow(v.destination || "—", v.source || v.id)));
       else unused.forEach((i) => list.append(kvRow(`${fmtBytes(reclaimBytes(i))} · ${fmtDate(i.created)}`, `${i.repo || "<none>"}:${i.tag || "<none>"} (${i.shortId || i.id})`)));
       body.append(list, out);
-      finish(target === "volumes" ? "prune unused volumes" : `prune ${unused.length} image(s)`,
+      const confirm = finish(target === "volumes" ? "prune unused volumes" : `prune ${unused.length} image(s)`,
         () => postAction({ action: "prune", target }, target === "volumes" ? "pruned unused volumes" : "pruned unused images"));
+      setConfirmationHotkeys(dialog, { confirm, cancel });
     } else if (tool === "df") {
       title.textContent = "system df";
       body.append(out);
@@ -1333,7 +1355,8 @@ export function createKontainerDrawer({ workspace, typingSomewhere, openTerminal
         .catch((e) => { out.hidden = false; out.classList.add("k-err"); out.textContent = e.message; });
     }
     sheet.hidden = false;
-    body.querySelector("input")?.focus();
+    if (tool === "prune") cancel.focus();
+    else body.querySelector("input")?.focus();
   }
   $("kSheetClose").onclick = () => { sheet.hidden = true; };
   sheet.addEventListener("click", (e) => { if (e.target === sheet) sheet.hidden = true; });
