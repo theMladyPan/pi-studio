@@ -83,7 +83,7 @@ const noteTool = defineTool({
 		"Put a note on the user's board. Use it for artifacts worth revisiting or keeping visible: a chart, a note, reusable commands, a todo list, a flowchart, a reminder, or instructions. One-shot answers belong in the thread. Give the card a meaningful title and enough context to stand alone or a clear relation to the conversation or another card. Write the artifact itself, without wording about your reply. One card holds one kind of thing: a chart and the todo for it are two notes. Markdown is rendered; a fenced mermaid block draws a diagram, so a flow, a state machine, a sequence or a tree is mermaid, and a chart with numbers on an axis is a ```chart block, never a hand-written svg. Pass the same key again to revise that note in place, which is how a checklist grows." +
 		(RULES ? ` ${RULES}` : ""),
 	parameters: Type.Object({
-		markdown: Type.String({ description: "Note body in markdown." }),
+		markdown: Type.String({ description: "Note body in Markdown. Put an image on its own line: ![Description](file:assets/preview.png) uses a path relative to the board workspace (not the thread working directory); ![Description](data:image/svg+xml;base64,...) embeds a small image. For charts, use a fenced chart block instead." }),
 		title: Type.Optional(Type.String({ description: "Short card title, for example the step name." })),
 		key: Type.Optional(
 			Type.String({
@@ -119,42 +119,6 @@ const noteTool = defineTool({
 			const said = `${what} board note${params.title ? `: ${params.title}` : ""}${key ? ` (key [[${key}]])` : ""}.`;
 			return {
 				content: [{ type: "text", text: typeof result.report === "string" && result.report ? `${said} ${result.report}` : said }],
-				details: { cardId: result.cardId },
-			};
-		} catch (error) {
-			return failure(error);
-		}
-	},
-});
-
-const sourceTool = defineTool({
-	name: "board_source",
-	label: "Board source",
-	description:
-		"Reveal a file from the workspace in the user's files drawer, with its row selected and scrolled into view, so they read the real file rather than a description of it. Use it when the human asks to see a file. It also leaves a small note card on the board whose one markdown link points at the file: clicking that link reveals the file again. No card ever copies the file's text. A path and line number in the thread are enough when only citing evidence." +
-		(RULES ? ` ${RULES}` : ""),
-	parameters: Type.Object({
-		path: Type.String({ description: "File path, relative to the workspace folder." }),
-		title: Type.Optional(Type.String({ description: "Optional card title, defaults to the file name." })),
-		key: Type.Optional(Type.String({ description: "Stable name for the link card. Defaults to the file path." })),
-		size: Type.Optional(
-			Type.Union(["compact", "normal", "wide", "tall"].map((size) => Type.Literal(size)), {
-				description:
-					"Card size for the form, not for emphasis: 'wide' for a chart or table with more than ten columns or points, 'compact' for a three-line note, 'tall' for a long checklist or trace. Leave it out on almost every card.",
-			}),
-		),
-	}),
-	async execute(_id, params) {
-		if (!attached()) return { content: [{ type: "text", text: DETACHED }] };
-		try {
-			const result = await call("/card/reveal", {
-				path: params.path,
-				...(params.title ? { title: params.title } : {}),
-				...(params.key ? { key: params.key } : {}),
-				...(params.size ? { size: params.size } : {}),
-			});
-			return {
-				content: [{ type: "text", text: `Revealed ${result.path ?? params.path} in the files drawer, with a link card for it.` }],
 				details: { cardId: result.cardId },
 			};
 		} catch (error) {
@@ -527,7 +491,6 @@ const boardStatusTool = defineTool({
 export default function boardBridge(pi) {
 	if (!attached()) return;
 	pi.registerTool(noteTool);
-	pi.registerTool(sourceTool);
 	pi.registerTool(htmlTool);
 	pi.registerTool(askTool);
 	pi.registerTool(threadTool);

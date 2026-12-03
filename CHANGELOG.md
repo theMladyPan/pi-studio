@@ -6,6 +6,9 @@
 - feat: Tap the mic on mobile to start dictation hands-free, then tap again to stop. Press and hold to record until release as before; both modes add text to the draft without sending. [t-c93e3473]
 - fix: Ring the composer text field and mic together when focused, while keeping a separate keyboard focus indicator on the mic. [t-d79e4a03]
 - feat: `pi-studio doctor` reports optional Docker and Podman sockets, the browser for Markdown PDF figures, and the terminal drawer's PTY helper. Optional gaps explain what will not work without failing the check. [t-5eb057e3]
+- feat: Show SVG, PNG, JPEG, and other supported images in Markdown cards using an embedded base64 image or a file in the board workspace. [t-09ff58db]
+- feat: Retire `board_source` and `POST /card/reveal`. Use `[Report](file:docs/report.md)` in a reply or note to select a workspace file in the Files drawer. Update any saved conventions that still name the old tool. Thread instructions now explain the shared workspace and UI. [t-e39726a5] [t-09ff58db]
+- fix: Update the chart guide to distinguish tool warnings from board rendering and explain chart sizes, labels, and goal lines. [t-ef726df3] [t-09ff58db]
 
 ## [0.12.0] - 2026-12-02
 

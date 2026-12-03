@@ -564,32 +564,18 @@ describe("routes", { concurrency: 8 }, () => {
 		}
 	});
 
-	test("a reveal names a workspace file and leaves a link card, and an html card takes the page inline or from a file", async () => {
+	test("the html bridge still reveals files and leaves link cards after the standalone reveal route is removed", async () => {
 		const folder = mkdtempSync(join(tmpdir(), "pi-studio-routes-reveal-"));
-		writeFileSync(join(folder, "note.ts"), "export const note = 1;\n");
+		writeFileSync(join(folder, "note #1.ts"), "export const note = 1;\n");
 		writeFileSync(join(folder, "page.html"), "<p>from a file</p>\n");
 		const daemon = await boot(folder);
+		let socket: WebSocket | undefined;
 		try {
 			const opened = await post(daemon, "/workspace", { folder });
 			assert.equal(opened.status, 200);
 			const board = JSON.parse(opened.body).board;
 
-			const revealed = await postTo(daemon, board.id, "/card/reveal", { path: "note.ts" });
-			assert.equal(revealed.status, 200, revealed.body.slice(0, 200));
-			const revealedBody = JSON.parse(revealed.body);
-			assert.equal(revealedBody.revealed, true);
-			assert.equal(revealedBody.path, "note.ts");
-			assert.equal(revealedBody.card.markdown, "[note.ts](file:note.ts)");
-			assert.equal(revealedBody.card.type, "note");
-
-			// A second reveal of the same file revises the same link card instead of stacking another.
-			const again = JSON.parse((await postTo(daemon, board.id, "/card/reveal", { path: "note.ts" })).body);
-			assert.equal(again.cardId, revealedBody.cardId);
-			assert.equal(again.updated, true);
-
-			assert.equal((await postTo(daemon, board.id, "/card/reveal", { path: "../outside.ts" })).status, 409);
-			assert.equal((await postTo(daemon, board.id, "/card/reveal", { path: "gone.ts" })).status, 409);
-			assert.equal((await postTo(daemon, board.id, "/card/reveal", {})).status, 400);
+			assert.equal((await postTo(daemon, board.id, "/card/reveal", { path: "note #1.ts" })).status, 404);
 
 			const inline = await postTo(daemon, board.id, "/card/html", { html: "<button>hi</button>", key: "inline" });
 			assert.equal(inline.status, 200, inline.body.slice(0, 200));
@@ -609,7 +595,37 @@ describe("routes", { concurrency: 8 }, () => {
 			assert.equal(ping.status, 200, ping.body.slice(0, 200));
 			assert.deepEqual(JSON.parse(ping.body), { ok: true });
 			assert.equal((await postTo(daemon, board.id, "/card/html/bridge", { method: "shell", params: {} })).status, 400);
+
+			const cardId = JSON.parse(inline.body).cardId;
+			const reveal = (path?: string) => postTo(daemon, board.id, "/card/html/bridge", { cardId, method: "reveal", params: { path } });
+			socket = await openLive(daemon, `/events?token=${daemon.token}&workspace=${board.id}`);
+			const revealedPath = new Promise<string>((resolve, reject) => {
+				const timer = setTimeout(() => reject(new Error("no reveal event arrived")), 5_000);
+				socket?.addEventListener("message", (event) => {
+					const payload = JSON.parse(String(event.data));
+					if (payload.type !== "reveal") return;
+					clearTimeout(timer);
+					resolve(payload.path);
+				});
+			});
+			const [revealed, path] = await Promise.all([reveal("note #1.ts"), revealedPath]);
+			assert.equal(revealed.status, 200, revealed.body.slice(0, 200));
+			const revealedBody = JSON.parse(revealed.body);
+			assert.equal(revealedBody.revealed, true);
+			assert.equal(revealedBody.path, "note #1.ts");
+			assert.equal(path, revealedBody.path);
+			assert.equal(revealedBody.card.markdown, "[note #1.ts](file:note%20%231.ts)");
+			assert.equal(revealedBody.card.type, "note");
+
+			// A second reveal of the same file revises the same link card instead of stacking another.
+			const again = JSON.parse((await reveal("note #1.ts")).body);
+			assert.equal(again.cardId, revealedBody.cardId);
+			assert.equal(again.updated, true);
+			assert.equal((await reveal("../outside.ts")).status, 409);
+			assert.equal((await reveal("gone.ts")).status, 409);
+			assert.equal((await reveal()).status, 400);
 		} finally {
+			socket?.close();
 			daemon.child.kill();
 			await removeTree(folder);
 		}

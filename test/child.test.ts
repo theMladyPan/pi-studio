@@ -21,7 +21,7 @@ const thread = { id: "abcdef123456", title: "a thread", folder: "/tmp/board", wo
 
 test("a child is started with the board bridge attached", () => {
 	const argv = childArgv(board, thread);
-	// The bridge is what gives a thread board_note, board_source and board_ask. Losing it is silent:
+	// The bridge is what gives a thread board_note, board_html and board_ask. Losing it is silent:
 	// the child still runs, and every tool that reaches the board is simply not there.
 	assert.ok(argv.includes("-e"), "no extension flag in argv");
 	assert.ok(argv.includes(BRIDGE), "the board bridge is not in argv");
@@ -145,7 +145,7 @@ test("the prompts tell the child which board it is drawing on", () => {
 	const plain = boardPrompt(board, thread);
 	// The board prompt is what a thread is told about the cards it draws on.
 	assert.ok(plain.includes("board_note"), "the board prompt does not mention board_note");
-	assert.ok(plain.includes("board_source"), "the board prompt does not mention board_source");
+	assert.doesNotMatch(plain, /board_source/);
 	assert.ok(plain.includes("board_html"), "the board prompt does not mention board_html");
 	// The card draws mermaid itself, so a thread that is never told leaves the cheaper drawing on the
 	// table and hand-places an svg instead: both words belong in the prompt, mermaid first.

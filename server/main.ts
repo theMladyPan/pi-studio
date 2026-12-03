@@ -23,7 +23,7 @@ import { boardMeta, cardsFor } from "./cards.ts";
 import { closedCards } from "./bus.ts";
 import { BUILTIN_TOOLS, CHILD_EXTENSIONS, THINKING_LEVELS, modelCatalog, readScope, resolveScope, saidScopeProblems } from "./models.ts";
 import { onDefaults, onForgetWorkspace, onOpenWorkspace, onPickFile, onPickFolder, onScratchEmpty, onSettingsAudio, onSettingsOpenAiKey, onSettingsDefaults, onSettingsGeneral, onSettingsTlsGenerate } from "./routes/crossroads.ts";
-import { onBrowse, onEdit, onHtml, onHtmlBridge, onNote, onPrograms, onRename, onReveal } from "./routes/board/content.ts";
+import { onBrowse, onEdit, onHtml, onHtmlBridge, onNote, onPrograms, onRename } from "./routes/board/content.ts";
 import { onFileCopy, onFileDelete, onFileMove, onFileNew, onFileRaw, onFileRead, onFileRename, onFileWrite, onFilesFind, onFilesList, onFilesReplace, onFilesSearch } from "./routes/board/files.ts";
 import { rowWithThought } from "./thought.ts";
 import { sessionFile, sessionImage, transcriptOf } from "./session.ts";
@@ -68,7 +68,7 @@ export { token };
 
 
 /** The routes a child may reach. Everything else on this daemon belongs to the human. */
-export const THREAD_ROUTES = new Set(["/card/note", "/card/html", "/card/reveal", "/card/ask", "/thread/spawn", "/thread/wait", "/thread/status", "/thread/board-status", "/thread/collect", "/skill", "/close", "/log"]);
+export const THREAD_ROUTES = new Set(["/card/note", "/card/html", "/card/ask", "/thread/spawn", "/thread/wait", "/thread/status", "/thread/board-status", "/thread/collect", "/skill", "/close", "/log"]);
 
 
 
@@ -1018,7 +1018,6 @@ function requestHandler(req, res) {
 				"/mode": onMode,
 				"/card/note": onNote,
 				"/card/html": onHtml,
-				"/card/reveal": onReveal,
 				// An html card's frame asks through the board page, with the human's session, so this one is
 				// not in THREAD_ROUTES: a child may draw a card, and may not relay for one.
 				"/card/html/bridge": onHtmlBridge,

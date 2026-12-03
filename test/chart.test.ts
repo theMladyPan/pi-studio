@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { existsSync, statSync } from "node:fs";
+import { existsSync, readFileSync, statSync } from "node:fs";
 import { test } from "node:test";
 import { auditMarkdown } from "../server/chart-audit.ts";
 
@@ -124,6 +124,44 @@ test("a fence body past the card's limit is named, so the model hears it before 
 	assert.equal(summary, "");
 	assert.equal(warnings.length, 1);
 	assert.ok(warnings[0].includes("20000"), `the limit is what the model has to act on, got ${JSON.stringify(warnings)}`);
+});
+
+const chartGuide = readFileSync(new URL("../prompts/skills/chart.md", import.meta.url), "utf8");
+
+test("the chart guide's fences produce the intended audit results", () => {
+	const [intro, ...examples] = chartGuide.split(/^### /m);
+	assert.deepEqual(auditMarkdown(intro), { warnings: [], summary: "chart: bar, 3 labels, 1 dataset" });
+	const good = examples.filter((example) => example.startsWith("OK — "));
+	assert.equal(good.length, 4);
+	for (const example of good) {
+		const heading = example.split("\n", 1)[0];
+		const { summary, warnings } = auditMarkdown(example);
+		assert.match(summary, /^chart: \w+, \d+ labels?, \d+ datasets?$/, heading);
+		assert.deepEqual(warnings, [], heading);
+	}
+
+	const bad = examples.filter((example) => example.startsWith("NOK — "));
+	assert.equal(bad.length, 2);
+	const [callback, clutter] = bad;
+	const invalid = auditMarkdown(callback);
+	assert.equal(invalid.summary, "");
+	assert.equal(invalid.warnings.length, 1);
+	assert.match(invalid.warnings[0], /not JSON/);
+	const crowded = auditMarkdown(clutter);
+	assert.equal(crowded.summary, "chart: line, 2 labels, 12 datasets");
+	assert.equal(crowded.warnings.length, 1);
+	assert.match(crowded.warnings[0], /12 datasets in one chart/);
+});
+
+test("the chart guide's line and bars share a unit on one axis", () => {
+	const body = chartGuide.match(/^### OK — a line over a bar[^\n]*\n\n```chart\n([\s\S]*?)^```$/m)?.[1];
+	assert.ok(body, "the guide has a mixed chart example");
+	const config = JSON.parse(body);
+	const datasets: { type?: string; label: string }[] = config.data.datasets;
+	assert.deepEqual(datasets.map((dataset) => dataset.type ?? config.type), ["bar", "line"]);
+	const units = datasets.map((dataset) => dataset.label.match(/\(([^)]+)\)$/)?.[1]);
+	assert.ok(units[0], "the datasets name their units");
+	assert.equal(units[0], units[1], "datasets on one axis must use comparable units");
 });
 
 test("the Chart.js bundle is vendored, and is the library rather than a stub", () => {

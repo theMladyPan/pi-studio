@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, test } from "node:test";
@@ -16,9 +16,11 @@ else process.env.PI_STUDIO_STATE = wasState;
 after(() => rmSync(stateHome, { recursive: true, force: true }));
 
 const board = { id: "b1", folder: stateHome, name: "board", config: {} };
+const tree = join(stateHome, ".agents", "abcdef12");
+mkdirSync(tree, { recursive: true });
 const thread = {
 	id: "abcdef123456", title: "a thread", provider: "test", model: "test",
-	worktree: { path: stateHome, base: "dev", repo: stateHome },
+	worktree: { path: tree, base: "dev", repo: stateHome },
 };
 const oldRules = /Most answers belong on the board|The human reads cards on that board, not a chat log|put the work on cards anyway|Your chat reply is a pointer|the chat points at|Done: the change on a card|do not add a summary under the pointer|one clause; nothing more|A card whenever the work has something to show/;
 
@@ -59,6 +61,29 @@ test("no mode, boss flow or verbosity setting restores pointer-only answers", ()
 	}
 });
 
+function assertWorkspaceGuidance(text: string) {
+	assert.ok(text.includes(`working in the folder ${tree}`));
+	assert.ok(text.includes(`shared workspace is ${board.folder}`));
+	assert.match(text, /share it and the Studio UI with the user and other threads/);
+	assert.match(text, /working directory may be your own worktree/);
+	assert.match(text, /relative to the board workspace/);
+	assert.match(text, /selects the file in the Files drawer/);
+	assert.ok(text.includes("[Build report](file:reports/build%20%231.md)"));
+	assert.match(text, /worktree-only file[^\n]*disappear[^\n]*retired/);
+}
+
+test("shared workspace and file links are described for both threads and their delegates", () => {
+	const top = boardPrompt(board, thread);
+	assertWorkspaceGuidance(top);
+	assert.doesNotMatch(top, /board_source/);
+
+	const delegate = boardPrompt(board, { ...thread, parentThread: "parent" });
+	assertWorkspaceGuidance(delegate);
+	assert.match(delegate, /give the parent[^\n]*in your report/);
+	assert.match(delegate, /draw nothing/);
+	assert.doesNotMatch(delegate, /board_note|board_html|board_source/);
+});
+
 test("missing conventions keep thread answers as the fallback and preserve saved overrides", () => {
 	try {
 		assert.equal(savePromptOverride("board/conventions.md", "", stateHome).ok, true);
@@ -66,9 +91,12 @@ test("missing conventions keep thread answers as the fallback and preserve saved
 		assert.match(fallback, /conventions file is missing/);
 		assert.match(fallback, /answer in the thread by default/i);
 		assert.doesNotMatch(fallback, oldRules);
-		const custom = "Keep a release checklist beside this project's conversation.";
+		assertWorkspaceGuidance(fallback);
+		const custom = "Keep a release checklist beside this project's conversation. Use board_source for files.";
 		assert.equal(savePromptOverride("board/conventions.md", custom, stateHome).ok, true);
-		assert.ok(boardPrompt(board, thread).includes(custom));
+		const overridden = boardPrompt(board, thread);
+		assert.ok(overridden.includes(custom));
+		assertWorkspaceGuidance(overridden);
 	} finally {
 		rmSync(promptOverridePath("board/conventions.md", stateHome), { force: true });
 	}
@@ -78,5 +106,6 @@ test("card tool descriptions reinforce useful artifacts rather than one-shot ans
 	const bridge = readFileSync(new URL("../bridge/child-bridge.mjs", import.meta.url), "utf8");
 	assert.match(bridge, /normal: "[^"]*worth revisiting or keeping visible/);
 	assert.match(bridge, /One-shot answers belong in the thread/);
+	assert.doesNotMatch(bridge, /board_source|\/card\/reveal/);
 	assert.doesNotMatch(bridge, /three-line answer/);
 });
