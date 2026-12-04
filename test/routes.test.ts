@@ -1636,6 +1636,7 @@ describe("routes", { concurrency: 8 }, () => {
 				if (!line.trim()) continue;
 				const frame = JSON.parse(line);
 				if (frame.type !== "get_commands") continue;
+				if (existsSync(join(__dirname, "fail-probe"))) process.exit(1);
 				// A skill and a prompt template are commands with a file behind them: the daemon reads that file to
 				// carry the text into a message. So the stub writes the files it points at, beside itself.
 				const skillFile = join(__dirname, "skill-probe.md");
@@ -1668,6 +1669,8 @@ describe("routes", { concurrency: 8 }, () => {
 		thread: process.env.PI_STUDIO_THREAD,
 		provider: process.argv[process.argv.indexOf("--provider") + 1],
 		model: process.argv[process.argv.indexOf("--model") + 1],
+		pid: process.pid,
+		session: process.argv.includes("--session") ? process.argv[process.argv.indexOf("--session") + 1] : null,
 	}));
 
 	const say = (frame) => process.stdout.write(JSON.stringify(frame) + "\n");
@@ -3595,6 +3598,7 @@ describe("routes", { concurrency: 8 }, () => {
 			const listed = JSON.parse((await get(daemon, `/commands?token=${daemon.token}&workspace=${board.id}&cardId=${threadId}`)).body);
 			assert.equal(listed.trouble, "", `the probe's answer was read as trouble: ${listed.trouble}`);
 			assert.deepEqual(listed.commands, [
+				{ name: "reload", description: "Refresh the slash menu and reload Pi before the next message", source: "studio", scope: "" },
 				{ name: "ext_cmd", description: "an extension command", source: "extension", scope: "user" },
 				{ name: "probe_template", description: "a prompt template", source: "prompt", scope: "project" },
 				{ name: "skill:probe", description: "a skill the stub offers", source: "skill", scope: "user" },
@@ -3640,6 +3644,74 @@ describe("routes", { concurrency: 8 }, () => {
 			assert.equal(unknown.status, 409, unknown.body);
 			assert.equal((await postTo(daemon, board.id, "/command", { cardId: "nobody", name: "ext_cmd" })).status, 409);
 			assert.equal((await postTo(daemon, board.id, "/command", { name: "ext_cmd" })).status, 400);
+		} finally {
+			daemon.child.kill();
+			for (const gone of [stateHome, folder, stub.root]) await removeTree(gone);
+		}
+	});
+
+	test("quick reload refreshes the command cache and resumes the same session without prompting Pi", async () => {
+		const stateHome = mkdtempSync(join(tmpdir(), "pi-studio-reload-"));
+		const folder = mkdtempSync(join(tmpdir(), "pi-studio-reload-work-"));
+		const stub = stubPi(mkdtempSync(join(tmpdir(), "pi-studio-stub-reload-")));
+		const daemon = await bootWithModel(stateHome, stub.root);
+		try {
+			const board = JSON.parse((await post(daemon, "/workspace", { folder })).body).board;
+			const cardId = JSON.parse((await postTo(daemon, board.id, "/thread", { title: "reload me" })).body).threadId;
+			const query = `token=${daemon.token}&workspace=${board.id}`;
+			const names = async () => JSON.parse((await get(daemon, `/commands?${query}&cardId=${cardId}`)).body)
+				.commands.map((one: { name: string }) => one.name);
+			const state = async () => JSON.parse((await get(daemon, `/state?${query}`)).body)
+				.threads.find((one: { id: string }) => one.id === cardId);
+			const command = (name: string, args?: string) => postTo(daemon, board.id, "/command", { cardId, name, args });
+			const child = () => JSON.parse(readFileSync(stub.envFile, "utf8"));
+			const flags = dirname(stub.envFile);
+
+			assert.ok(!(await names()).includes("template_long"));
+			writeFileSync(join(flags, "template-long.md"), "new prompt");
+			assert.ok(!(await names()).includes("template_long"), "the probe should still be cached");
+			assert.equal((await command("reload", "extra")).status, 400);
+			assert.equal((await command("reload")).status, 200);
+			assert.ok((await names()).includes("template_long"));
+			assert.equal(existsSync(stub.envFile), false, "reload must not start a conversation");
+
+			assert.equal((await command("ext_cmd")).status, 200);
+			const unsaved = child();
+			assert.equal((await command("reload")).status, 200);
+			assert.equal((await state()).sessionId, null, "Pi can assign an ID before it saves a session");
+			assert.equal((await command("ext_cmd")).status, 200);
+			assert.notEqual(child().pid, unsaved.pid);
+			assert.equal(child().session, null, "a fresh Pi cannot resume a session that was never saved");
+
+			const before = await state();
+			const previous = child();
+			const sessions = join(folder, ".pi-studio", "sessions");
+			mkdirSync(sessions, { recursive: true });
+			writeFileSync(join(sessions, `recording_${before.sessionId}.jsonl`), `${JSON.stringify({ cwd: folder })}\n`);
+			writeFileSync(join(flags, "fail-probe"), "1");
+			const failed = await command("reload");
+			assert.equal(failed.status, 502, failed.body);
+			assert.match(failed.body, /^Reload failed:/);
+			assert.ok((await names()).includes("reload"), "the retry is still discoverable after a failed probe");
+			await removeTree(join(flags, "fail-probe"));
+			assert.equal((await command("ext_cmd")).status, 200);
+			assert.equal(child().pid, previous.pid, "a failed refresh must leave the idle process alone");
+			const refreshed = await command("reload");
+			assert.equal(refreshed.status, 200, refreshed.body);
+			assert.equal(JSON.parse(refreshed.body).disposition, "reloaded");
+			assert.deepEqual((await state()).turns, before.turns);
+			assert.deepEqual(framesOf(stub).filter(({ type }) => type === "prompt").map(({ message }) => message), ["/ext_cmd", "/ext_cmd", "/ext_cmd"]);
+
+			writeFileSync(join(flags, "hold"), "1");
+			assert.equal((await postTo(daemon, board.id, "/message", { cardId, text: "continue after reload" })).status, 200);
+			await promptFrames(stub, 4);
+			assert.notEqual(child().pid, previous.pid);
+			assert.equal(child().session, before.sessionId);
+			const busy = await command("reload");
+			assert.equal(busy.status, 409, busy.body);
+			assert.match(busy.body, /wait for the current Pi work/i);
+			assert.equal((await state()).status, "running");
+			assert.equal(framesOf(stub).filter(({ type }) => type === "prompt").length, 4);
 		} finally {
 			daemon.child.kill();
 			for (const gone of [stateHome, folder, stub.root]) await removeTree(gone);

@@ -829,7 +829,7 @@ function requestHandler(req, res) {
 			const { commands, trouble } = await commandList(board, thread ? workdirOf(board, thread) : board.folder, url.searchParams.get("fresh") === "1");
 			// A probe that failed is a 200 with no commands and the reason in `trouble`: the menu says what went
 			// wrong, where an error status would read as a daemon that has no such route.
-			answer(res, 200, { commands: forMenu(commands), trouble });
+			answer(res, 200, { commands: forMenu(commands, Boolean(thread)), trouble });
 			return;
 		}
 		if (req.method === "GET" && url.pathname === "/prompts") {

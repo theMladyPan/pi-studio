@@ -9364,8 +9364,13 @@ function wireComposer(inst) {
     // The `@` list owns the keys it puts on screen: Enter takes its row, Escape shuts it without
     // giving the keyboard back, and neither may reach the send and blur below.
     if (atPickKey(inst, event)) return;
-    // The `/` menu owns the same three keys, for the same reason: a pick writes the command into the
-    // field and the arguments are typed after it.
+    // Bare Enter submits an exact /reload even while the picker is still opening. Shift+Enter stays a newline.
+    if (event.key === "Enter" && !inst.dictated && /^\/reload[ \t]*$/.test(inst.msg.value) && cardOf(inst)) {
+      if (event.shiftKey) return;
+      event.preventDefault();
+      if (!event.ctrlKey && !event.altKey && !event.metaKey && !event.repeat) void sendMessage(inst);
+      return;
+    }
     if (cmdPickKey(inst, event)) return;
     // A `!` command is a terminal: a Tab that stands in one asks for a suggestion, and a Tab anywhere
     // else keeps the browser's meaning of walking the field along.
@@ -15136,6 +15141,7 @@ let cmdSeq = 0;
 const CMD_CHIP_LIMIT = 5;
 /** One heading per source, in the order the list reads: what the board's extensions add first. */
 const CMD_GROUPS = [
+  ["studio", "Studio"],
   ["extension", "commands from extensions"],
   ["prompt", "prompt templates"],
   ["skill", "skills"],
@@ -15179,7 +15185,7 @@ function cmdRow(one) {
   row.tabIndex = -1;
   row.title = one.description ? `${one.name} — ${one.description}` : one.name;
   const name = el("span", "pick-name");
-  name.textContent = shownCommand(one.name);
+  name.textContent = one.source === "studio" ? `/${one.name}` : shownCommand(one.name);
   row.appendChild(name);
   if (one.description) {
     const said = el("span", "pick-meta");
@@ -15324,6 +15330,17 @@ function openCmdPick(inst, fromChip) {
 function takeCmdRow(one) {
   const inst = cmdInst;
   if (!inst) return;
+  if (one.source === "studio" && one.name === "reload") {
+    if (inst.send.disabled || dictation.owns(inst)) return;
+    if (cmdQuery(inst) !== null) {
+      inst.msg.value = "/reload";
+      growComposer(inst);
+    }
+    closeCmdPick();
+    inst.msg.focus();
+    void runSlash(inst, "/reload");
+    return;
+  }
   // A draft that is nothing but the command being named is the menu's own filter, and the pick has spent
   // it: left in the field, a send would run that `/name` by itself and the chips would go with nothing.
   if (cmdQuery(inst) !== null) {
@@ -15424,7 +15441,8 @@ function cmdPickKey(inst, event) {
   if (key !== "Enter") return false;
   event.preventDefault();
   event.stopPropagation();
-  const taken = inst.cmdRows[inst.cmdAt < 0 ? 0 : inst.cmdAt];
+  // Reload runs immediately, so never take it as the default row for a partial or empty query.
+  const taken = inst.cmdAt >= 0 ? inst.cmdRows[inst.cmdAt] : inst.cmdRows.find((one) => one.source !== "studio");
   // Nothing to take shuts the list rather than sending a line that names no command: the draft stays,
   // and the next press sends it.
   if (taken) takeCmdRow(taken);
@@ -15703,8 +15721,10 @@ async function runSlash(inst, draft) {
     hintLine("nothing to run after /", true, inst);
     return;
   }
+  const reload = name === "reload";
   inst.send.disabled = true;
-  hintLine(`running /${name.slice(0, 32)}`, false, inst);
+  if (reload && cmdInst === inst) closeCmdPick();
+  hintLine(reload ? "Refreshing Pi…" : `running /${name.slice(0, 32)}`, false, inst);
   try {
     const response = await fetch(`/command?${auth}`, {
       method: "POST",
@@ -15727,11 +15747,16 @@ async function runSlash(inst, draft) {
     }
     // The `/` draft is spent with the menu that led to it, so the next slash opens a fresh one.
     inst.cmdMute = false;
-    closeCmdPick();
-    hintLine(`/${name.slice(0, 32)} · ${ran.disposition || "sent"}`, false, inst);
+    if (reload) {
+      if (cmdInst === inst) void loadCmds(inst, false);
+      hintLine("Slash menu refreshed · Pi will reload on next use", false, inst);
+    } else {
+      closeCmdPick();
+      hintLine(`/${name.slice(0, 32)} · ${ran.disposition || "sent"}`, false, inst);
+    }
   } catch (error) {
     const gone = error instanceof TypeError; // fetch rejects like this when nothing answers
-    hintLine(gone ? "board connection lost — reload the page" : `could not run it: ${error.message || error}`, true, inst);
+    hintLine(reload ? "Reload failed. Retry /reload." : gone ? "board connection lost — reload the page" : `could not run it: ${error.message || error}`, true, inst);
   } finally {
     inst.send.disabled = false;
   }

@@ -17,8 +17,34 @@
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { answer, fail, readJson } from "../../http.ts";
 import { workdirOf } from "../../worktrees/make.ts";
-import { commandList, NAME, refusal, resolve } from "../../commands.ts";
-import { sendCommand } from "../../child/run.ts";
+import { commandList, NAME, RELOAD_COMMAND, refusal, resolve } from "../../commands.ts";
+import { hasPendingCommands } from "../../child/command.ts";
+import { closeIdleChildForReload, sendCommand } from "../../child/run.ts";
+import { isCompacting } from "../../waiters.ts";
+
+async function reload(res: ServerResponse, board: any, thread: any, args: string): Promise<void> {
+	if (args) return void fail(res, 400, "/reload takes no arguments");
+	const busy = () => {
+		const child = board.children.get(thread.id);
+		return thread.status === "running" || isCompacting(thread) || hasPendingCommands(child)
+			|| (thread.pendingClose && child?.stdin?.writable);
+	};
+	const wait = "Wait for the current Pi work to finish, then retry /reload.";
+	if (busy()) return void fail(res, 409, wait);
+	const workdir = workdirOf(board, thread);
+	const { trouble } = await commandList(board, workdir, true);
+	// A message or a command from a different tab can start while the probe is running.
+	if (thread.status === "dead" || board.threads.get(thread.id) !== thread) return void fail(res, 409, "thread ended");
+	if (busy()) return void fail(res, 409, wait);
+	if (workdirOf(board, thread) !== workdir) return void fail(res, 409, "The thread folder changed. Retry /reload.");
+	if (trouble) return void fail(res, 502, `Reload failed: ${trouble}`);
+
+	// Pi RPC does not dispatch the terminal's /reload. A settled run normally closes its Pi already;
+	// an idle Pi left by a standalone command goes the same way. The next use resumes the same session
+	// with fresh resources, without sending a reload prompt to the model.
+	closeIdleChildForReload(board, thread);
+	answer(res, 200, { id: thread.id, name: RELOAD_COMMAND, disposition: "reloaded" });
+}
 
 export async function onCommand(req: IncomingMessage, res: ServerResponse, board: any): Promise<void> {
 	const body = await readJson(req, res);
@@ -34,6 +60,7 @@ export async function onCommand(req: IncomingMessage, res: ServerResponse, board
 	const thread = board.threads.get(cardId);
 	if (!thread) return void fail(res, 409, "no thread answers this card");
 	if (thread.status === "dead") return void fail(res, 409, "thread ended");
+	if (name === RELOAD_COMMAND) return reload(res, board, thread, args);
 	// The same list the menu was drawn from, usually already read: a name pi does not have is refused here
 	// rather than sent to a child that would answer it as prose about a slash command. A probe that could
 	// not be read refuses nothing — it has no list to read the name against.
