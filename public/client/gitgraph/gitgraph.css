@@ -223,10 +223,11 @@ button.confirm { border-color: #9c3a39; }
 .ggViewerText { display: flex; height: 100%; min-height: 0; }
 .tp { position: relative; flex: 1; min-width: 0; min-height: 0; overflow: hidden; }
 .tp > .tp-code, .tp > .tp-input { position: absolute; inset: 0; width: 100%; height: 100%; margin: 0; border: 0;
-  padding: 7px 10px; font: 12px/1.5 var(--mono); tab-size: 4; white-space: pre; overflow: auto; scrollbar-gutter: stable; }
-.tp > .tp-code { overflow: hidden; pointer-events: none; }
-.tp > .tp-code code { font: inherit; }
-.tp > .tp-input { color: transparent; background: transparent; resize: none; outline: none; -webkit-text-fill-color: transparent; }
+  padding: 7px 10px; font: 12px/1.5 var(--mono); tab-size: 4; white-space: pre; }
+.tp > .tp-code { overflow: clip; pointer-events: none; }
+.tp > .tp-code code { display: block; font: inherit; }
+.tp > .tp-input { color: transparent; background: transparent; resize: none; outline: none;
+  overflow: auto; scrollbar-gutter: stable; -webkit-text-fill-color: transparent; }
 .tp > .tp-input[readonly] { caret-color: transparent; }
 .tp > .tp-input::selection { background: #388bfd66; }
 .tp .k { color: #ff7b72; }

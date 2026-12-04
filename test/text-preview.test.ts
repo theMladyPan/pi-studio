@@ -214,6 +214,24 @@ test("the surface gives the document back, both before and after a human types i
 	assert.ok(editable.children[1].children[0].innerHTML.endsWith("\n"), "the surface paints the final empty line");
 });
 
+test("the painted text follows the textarea without relying on a second scroll range", async () => {
+	const { createTextPreview } = await module();
+	const container = standInContainer();
+	const preview = createTextPreview(container);
+	const [lane, pre, area] = container.children;
+	const [code] = pre.children;
+	area.scrollLeft = 120;
+	area.scrollTop = 500;
+	area.listeners.find(({ type }) => type === "scroll")?.fn();
+	assert.equal(code.style.transform, "translate(-120px, -500px)");
+	assert.equal(lane.children[0].style.transform, "translateY(-492px)");
+	assert.equal(pre.scrollTop, 0);
+	assert.equal(pre.scrollLeft, 0);
+
+	preview.setLine(7);
+	assert.equal(code.style.transform, "translate(-120px, -120px)");
+});
+
 test("the highlight lane tints the given lines, and revealing a range selects it", async () => {
 	const { createTextPreview } = await module();
 	const container = standInContainer();
