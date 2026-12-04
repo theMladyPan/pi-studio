@@ -12,6 +12,7 @@
 - feat: Drag from a card’s hover dot to link it to another card. Click a manual arrow to add a free text label or remove the link. Links are saved with the board and shared with its agents. [t-d42e04d1]
 - feat: Press `Y` to confirm or `N` to cancel in dialogs where cancel is the safe default. [t-1464ad58]
 - feat: Enter `/reload` in an idle thread to refresh its slash menu and load fresh Pi resources on the next message. The conversation stays in place. [t-dbd5de06]
+- fix: Give manual compaction five minutes instead of two so long threads have more time to summarize. [t-8cbe84c0]
 
 ## [0.12.0] - 2026-12-02
 
