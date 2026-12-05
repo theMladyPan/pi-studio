@@ -14,6 +14,7 @@
 - feat: Enter `/reload` in an idle thread to refresh its slash menu and load fresh Pi resources on the next message. The conversation stays in place. [t-dbd5de06]
 - fix: Give manual compaction five minutes instead of two so long threads have more time to summarize. [t-8cbe84c0]
 - fix: Keep the file editor caret aligned with the text when scrolling to the bottom of files with long lines. [t-76f6bceb]
+- feat: Right-click a file in the Files drawer and choose Download to save a copy through your browser. [t-79ea168c]
 
 ## [0.12.0] - 2026-12-02
 

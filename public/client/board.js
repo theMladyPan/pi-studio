@@ -5758,19 +5758,19 @@ function downloadName(response) {
   return named ? named[1] : "note.pdf";
 }
 
-/**
- * One file the browser takes: a link nobody sees, pressed once, is the one way a script asks a browser to
- * save a file, and the `download` name is what it saves it under. Returns the object url, which the caller
- * releases once the bytes are the browser's.
- */
-function saveBlob(name, blob) {
-  const url = URL.createObjectURL(blob);
+function saveDownload(url, name = "") {
   const link = el("a");
   link.href = url;
   link.download = name;
   document.body.appendChild(link);
   link.click();
   link.remove();
+}
+
+/** Returns the object URL for the caller to release after handing the download to the browser. */
+function saveBlob(name, blob) {
+  const url = URL.createObjectURL(blob);
+  saveDownload(url, name);
   return url;
 }
 
@@ -13081,6 +13081,7 @@ function exOpenMenu(paths, x, y) {
     { id: "rename", label: "Rename…", keys: "F2", disabled: paths.length !== 1 },
     { id: "delete", label: "Delete", keys: "Del" },
     { sep: true },
+    ...(paths.length === 1 && exEntry(paths[0])?.dir === false ? [{ id: "download", label: "Download" }] : []),
     { id: "copyPath", label: "Copy Path" },
     { id: "copyRel", label: "Copy Relative Path" },
     { id: "reference", label: "Reference in Thread" },
@@ -13138,6 +13139,7 @@ function exMenuRun(id) {
     return;
   }
   if (id === "delete") return void exDelete(paths);
+  if (id === "download") return saveDownload(`${exRawUrl(paths[0])}&download=1`);
   if (id === "copyPath") return void exCopyPath(paths, true);
   if (id === "copyRel") return void exCopyPath(paths, false);
   if (id === "reference") return void exReference(paths);
