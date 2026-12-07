@@ -72,6 +72,8 @@ export interface DiscoverOptions {
 
 export function discoverRuntimes(opts: DiscoverOptions = {}): Runtime[] {
 	const candidates = opts.candidates ?? defaultCandidates(opts.env ?? process.env, opts.home ?? homedir(), opts.uid ?? (process.getuid?.() ?? 1000));
+	// An earlier $DOCKER_HOST alias must not hide a discovered Podman socket's kind.
+	const podmanKeys = new Set(candidates.filter((c) => c.kind === "podman" && c.path).map((c) => dedupeKey(c.path)));
 	const seen = new Set<string>();
 	const runtimes: Runtime[] = [];
 	const kindCount = new Map<string, number>();
@@ -80,11 +82,13 @@ export function discoverRuntimes(opts: DiscoverOptions = {}): Runtime[] {
 		const key = dedupeKey(candidate.path);
 		if (seen.has(key)) continue;
 		seen.add(key);
-		const n = (kindCount.get(candidate.kind) ?? 0) + 1;
-		kindCount.set(candidate.kind, n);
-		const id = n === 1 ? candidate.kind : `${candidate.kind}-${n}`;
-		const name = candidate.kind === "docker" ? "Docker" : "Podman";
-		runtimes.push({ id, label: `${name} (${candidate.path})`, kind: candidate.kind, socketPath: candidate.path, cli: candidate.cli });
+		const kind = podmanKeys.has(key) ? "podman" : candidate.kind;
+		const cli = kind === "podman" ? "podman" : candidate.cli;
+		const n = (kindCount.get(kind) ?? 0) + 1;
+		kindCount.set(kind, n);
+		const id = n === 1 ? kind : `${kind}-${n}`;
+		const name = kind === "docker" ? "Docker" : "Podman";
+		runtimes.push({ id, label: `${name} (${key})`, kind, socketPath: key, cli });
 	}
 	return runtimes;
 }
@@ -160,7 +164,7 @@ function engineDescription(method: string, path: string, label?: string): string
 		return { containers: "list containers", images: "list images", networks: "list networks", volumes: "list volumes", events: "watch events" }[head] ?? `${method} ${pathname}`;
 	}
 	if (name === "prune" || tail === "prune") {
-		return `prune ${head === "system" ? "everything" : head}`;
+		return `prune ${label ?? (head === "system" ? "everything" : head)}`;
 	}
 	if (head === "images" && name === "search") return "search images";
 	if (head === "containers" && name) {
@@ -226,6 +230,7 @@ function engineCommand(method: string, path: string, label: string | undefined, 
 		else if (method === "DELETE" && !tail) command = `${cli} rmi${forced ? " -f" : ""} ${target(name)}`;
 		else if (method === "GET" && (tail === "json" || !tail)) command = `${cli} inspect ${target(name)}`;
 	} else if (name === "prune" || tail === "prune") {
+		if (pairs.filters) return null;
 		command = `${cli} ${{ images: "image", containers: "container", networks: "network", volumes: "volume", system: "system" }[head] ?? head} prune`;
 	} else if (head === "version" && method === "GET") command = `${cli} version`;
 	else if (head === "system" && name === "df" && method === "GET") command = `${cli} system df`;

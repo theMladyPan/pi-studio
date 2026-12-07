@@ -276,13 +276,25 @@ test("the menu copies through the browser's clipboard, and the volume menu prune
 	assert.ok(pruneSheet, "the prune sheet is found whole");
 	assert.match(pruneSheet, /across the whole engine, including outside this workspace/, "the note names the engine-wide scope");
 	assert.match(pruneSheet, /Unused items shown in this view/, "the list identifies itself as limited to the view");
-	assert.match(pruneSheet, /finish\(`prune unused \$\{pruneTarget\}`/, "the button does not promise to prune only the listed items");
+	assert.match(pruneSheet, /finish\(podmanImages \? "prune old dangling images" : `prune unused \$\{pruneTarget\}`/, "the button does not promise to prune only the listed items");
 	// The sheet takes the target it is asked for, and every caller that names none keeps the images it had.
 	assert.match(kontainerSource, /run: \(\) => openSheet\("prune", \{ target: "volumes" \}\)/, "the volume menu asks the sheet for volumes");
 	assert.match(kontainerSource, /preset\?\.target === "volumes" \? "volumes" : "images"/, "and the sheet defaults to images");
 	assert.equal(kontainerSource.match(/openSheet\("prune"\)/g)?.length, 3, "the tray, the tools menu and `> prune` still ask for the image sheet");
 	assert.match(kontainerSource, /disabled: w\.mountKind !== "volume", hint: "a bind mount has no volume to prune"/, "a bind mount offers no prune, and says why");
 	assert.match(kontainerSource, /afterClose\(\) \{[^}]*sheet\.hidden = true;/, "rolling the drawer up dismisses its confirmation");
+});
+
+test("Podman image cleanup defaults to seven days and confirms on the named engine", () => {
+	const sheet = kontainerSource.match(/} else if \(tool === "prune"\) \{[\s\S]*?\n    } else if \(tool === "df"\)/)?.[0] ?? "";
+	assert.match(sheet, /pruneTarget === "images" && pruneRuntime\.kind === "podman"/);
+	assert.match(sheet, /build cache in other workspaces/);
+	assert.match(sheet, /age\.value = "168"/);
+	assert.match(sheet, /runtime: pruneRuntime\.id, runtimeSocket: pruneRuntime\.socketPath/);
+	assert.match(sheet, /olderThanHours: Number\(age\.value\)/);
+	assert.match(sheet, /const confirm = finish\([^\n]*runPrune\);/, "the age-filtered request runs only on confirmation");
+	assert.match(sheet, /const stops = \[\$\("kSheetClose"\), age, cancel, confirm\]/, "Tab can reach the age selector");
+	assert.match(kontainerSource, /if \(tool === "prune"\) cancel\.focus\(\)/);
 });
 
 test("unused and prune totals sum unique bytes, never cumulative image sizes", () => {
@@ -378,7 +390,10 @@ test("sourceCtx runs against the snapshot, and only preview opens the inspector"
 	assert.match(table, /\{ id: "up", label: "compose up", hint: "four ways to start this stack", children: \[/, "up is a verb family, not a single press");
 	assert.match(table, /\{ id: "upDetached", label: "up -d"/, "the first child is today's default");
 	assert.match(table, /action: "compose\.up", file: src\.relPath, build: true/, "up -d --build asks the server to rebuild");
-	assert.match(table, /execToTerminal\(\{ mode: "compose-up", composeFile: src\.relPath, build: true \}\)/, "attached up --build goes to the terminal");
+	assert.match(table, /execToTerminal\(\{ mode: "compose-up", composeFile: src\.relPath, build: true, \.\.\.engine \}\)/, "attached up --build goes to the terminal with the engine binding");
+	assert.match(table, /runtime: runtime\.id, runtimeSocket: runtime\.socketPath/);
+	assert.match(table, /label: podman \? "rebuild & replace \(-d\)" : "up -d --build"/);
+	assert.match(table, /label: podman \? "rebuild & replace ↗" : "up --build ↗"/);
 	assert.match(table, /action: "compose\.restart", file: src\.relPath/, "restart names the file");
 	assert.match(table, /\{ id: "down", label: "compose down", danger: true, disabled: src\.unbuilt/, "down is a family too, greyed on an unbuilt stack");
 	assert.match(table, /action: "compose\.down", file: src\.relPath, volumes: true, rmi: "local"/, "the full clean carries both flags");

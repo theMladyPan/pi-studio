@@ -16,6 +16,7 @@
 - fix: Keep the file editor caret aligned with the text when scrolling to the bottom of files with long lines. [t-76f6bceb]
 - feat: Right-click a file in the Files drawer and choose Download to save a copy through your browser. [t-79ea168c]
 - fix: Smooth out Ctrl/Cmd + wheel zoom on boards with long conversations. The board updates once per frame and lays out older messages as you scroll to them. [t-01a250c6]
+- fix: Rebuild and replace a Podman Compose stack in one action. Kontainer also offers age-based cleanup for dangling images on the selected Podman engine, while keeping build caching enabled. [t-6856135b]
 
 ## [0.12.0] - 2026-12-02
 
