@@ -20,7 +20,7 @@ import { workdirOf } from "../../worktrees/make.ts";
 import { commandList, NAME, RELOAD_COMMAND, refusal, resolve } from "../../commands.ts";
 import { hasPendingCommands } from "../../child/command.ts";
 import { closeIdleChildForReload, sendCommand } from "../../child/run.ts";
-import { isCompacting } from "../../waiters.ts";
+import { holdThreadInput, isCompacting } from "../../waiters.ts";
 import { cancelAutoClose } from "./lifecycle.ts";
 
 async function reload(res: ServerResponse, board: any, thread: any, args: string): Promise<void> {
@@ -62,14 +62,16 @@ export async function onCommand(req: IncomingMessage, res: ServerResponse, board
 	if (!thread) return void fail(res, 409, "no thread answers this card");
 	if (thread.status === "dead") return void fail(res, 409, "thread ended");
 	if (name === RELOAD_COMMAND) return reload(res, board, thread, args);
-	// The command disarms any put-away the previous answer queued, before the probe await below:
-	// while the list is read the parent may collect this thread, and an armed timer is what makes
-	// a card collectible.
+	// Hold the thread open if the previous run settles while the command list is read.
 	cancelAutoClose(thread);
-	// The same list the menu was drawn from, usually already read: a name pi does not have is refused here
-	// rather than sent to a child that would answer it as prose about a slash command. A probe that could
-	// not be read refuses nothing — it has no list to read the name against.
-	const { commands, trouble } = await commandList(board, workdirOf(board, thread));
+	const releaseInput = holdThreadInput(thread);
+	let probe;
+	try {
+		probe = await commandList(board, workdirOf(board, thread));
+	} finally {
+		releaseInput();
+	}
+	const { commands, trouble } = probe;
 	// What pi is asked to run, which is the typed name unless the typed name is a skill's short one.
 	let known = name;
 	if (!trouble && commands.length) {

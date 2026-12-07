@@ -13,7 +13,7 @@ import { field, refusal } from "./thread.ts";
 import { randomUUID } from "node:crypto";
 import { cleanBoard, clearBoard, cardFor, plainCardFor, stopQueue, sweepTrees } from "../../cards.ts";
 import { existsSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
-import { finished } from "../../waiters.ts";
+import { finished, hasThreadInput } from "../../waiters.ts";
 import { liveThoughts, settleRows } from "../../thought.ts";
 import { settleTreeBranch } from "../../worktrees/name.ts";
 import { discardBranch, discardTree, retireWorktree, treeBranch, treeRepo } from "../../worktrees/retire.ts";
@@ -262,6 +262,7 @@ export function autoCloseRefusal(board, thread) {
 	if (thread.pinned === true) return "that card is pinned";
 	if (thread.status !== "idle") return "the child is not finished";
 	if (thread.answering) return "the child is answering";
+	if (hasThreadInput(thread)) return "the child has a follow-up being prepared";
 	if (thread.queued?.length) return "the child has work waiting";
 	// A run the board timed out is not an answer, however much of the last turn arrived before the abort: a
 	// timeout that lands after the last `turn_end` leaves it reading `answered`, and the parent is told the
@@ -801,6 +802,7 @@ function readyToCollect(thread) {
 
 function collectRefusal(board, thread) {
 	if (thread.pinned) return "its card is pinned";
+	if (hasThreadInput(thread)) return "it has a follow-up being prepared";
 	if (thread.status !== "idle" || thread.answering || thread.queued?.length) return "it is not idle";
 	if (!readyToCollect(thread)) return "its card is open and it is not waiting to auto-close";
 	if (ownedCards(board, thread.id).length) return "it still owns cards on the board";
@@ -854,13 +856,17 @@ export async function onCleanClosed(req, res, board) {
 
 
 /** Collect the caller's own children. Force can discard files in one tree, never bypass Git's proof. */
-export async function onThreadCollect(req, res, board, caller = { human: false }) {
+export async function onThreadCollect(req, res, board, caller: { human: boolean; thread?: { id: string; parentThread?: string; hidden?: boolean; closedAt?: number } } = { human: false }) {
 	const body = await readJson(req, res);
 	if (body === null) {
 		if (!res.headersSent) fail(res, 400, "expected a JSON object");
 		return;
 	}
 	if (typeof body !== "object" || Array.isArray(body)) return void fail(res, 400, "expected a JSON object");
+	// The bridge also sends threadRoot. Identity comes from the authenticated caller, never the body.
+	if (Object.keys(body).some((key) => key !== "childId" && key !== "force" && key !== "threadRoot")) {
+		return void fail(res, 400, "unknown collection option");
+	}
 	const { childId, force } = body;
 	if (childId !== undefined && (typeof childId !== "string" || !childId.trim())) {
 		return void fail(res, 400, "childId must be a full child thread ID");
@@ -873,7 +879,7 @@ export async function onThreadCollect(req, res, board, caller = { human: false }
 		return void fail(res, 403, "collection is for the parent thread");
 	}
 	if (mine.hidden && mine.closedAt) return void fail(res, 409, "a thread cannot clean its own card");
-	const owns = (thread) => thread && thread.id !== mine.id && thread.parentThread === mine.id;
+	const owns = (thread) => thread && thread.id !== mine.id && thread.collectParent === mine.id;
 	const target = childId ? board.threads.get(childId.trim()) : undefined;
 	if (childId && !owns(target)) return void fail(res, 404, "no such child of this thread");
 	const candidates = target ? [target] : [...board.threads.values()].filter((thread) => owns(thread) && readyToCollect(thread));

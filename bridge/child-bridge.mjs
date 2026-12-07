@@ -381,7 +381,7 @@ const collectTool = defineTool({
 	parameters: Type.Object({
 		childId: Type.Optional(Type.String({ description: "Full child ID returned by board_thread. Required for force." })),
 		force: Type.Optional(Type.Boolean({ description: "Permanently discard leftover local files in this one child's worktree after Git proves its commit is integrated." })),
-	}),
+	}, { additionalProperties: false }),
 	async execute(_id, params) {
 		if (!attached()) return { content: [{ type: "text", text: DETACHED }] };
 		try {

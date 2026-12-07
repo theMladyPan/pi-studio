@@ -91,6 +91,13 @@ export function retireWorktree(board, tree, options = {}) {
 	// reach the deletion with a trunk's name.
 	const trunk = branch ? trunkReason(repo, up, branch) : "";
 	if (trunk) return { path: tree.path, branch: label, kept: why(trunk) };
+	// Scan before proving integration so a filesystem walk cannot widen the gap between proof and deletion.
+	// The proof only covers this checkout's own commits, never any nested repository's work.
+	if (options.discardUncommitted && present) {
+		const nested = nestedGitRisk(tree.path);
+		if (nested === null) return { path: tree.path, branch: label, kept: why("could not check for nested repository work") };
+		if (nested) return { path: tree.path, branch: label, kept: why(`holds nested Git work at ${nested} that a forced removal would erase`) };
+	}
 	// The work is integrated when one of three proofs holds, and the tree then holds nothing of its own.
 	// All are asked of the main checkout, which sees every ref, about the HEAD read above, and a read that
 	// fails is not a proof: the tree stays.
@@ -181,14 +188,6 @@ export function retireWorktree(board, tree, options = {}) {
 	if (present || registered) {
 		const now = stillAt();
 		if (now !== head) return { path: tree.path, branch: label, kept: why(`its HEAD moved to ${now || "an unreadable commit"} after ${head} was proved integrated`) };
-		// Force discards uncommitted work, but the proof above only covers this tree's own commits: a nested
-		// repository inside it (a submodule, an embedded clone, a bare mirror) holds commits nothing here
-		// saw, and `git worktree remove --force` erases them with the folder. Force keeps the tree.
-		if (options.discardUncommitted && present) {
-			const nested = nestedGitRisk(tree.path);
-			if (nested === null) return { path: tree.path, branch: label, kept: why("could not check for nested repository work") };
-			if (nested) return { path: tree.path, branch: label, kept: why(`holds nested Git work at ${nested} that a forced removal would erase`) };
-		}
 		// Only this tree's registration goes. Force can discard files, but proof and the HEAD recheck still apply.
 		const args = options.discardUncommitted ? ["--force", tree.path] : [tree.path];
 		const removed = gitIn(repo, ["worktree", "remove", ...args], 10_000);

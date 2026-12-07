@@ -288,8 +288,15 @@ findings is a boss spending the human's money to learn nothing new.
 | `server/child/roles.ts` | `ROLE_NAMES`, `ROLE_TOOLS_OFF`, `ROLE_THINKING`, the frame around a role |
 | `bridge/child-bridge.mjs` | `board_thread`, the tool a boss works with |
 | `GET /flows` | the three drawings above, read out of this document by `server/flow-diagrams.ts` so the flow chip hovers the one picture rather than a copy of it; `auto` is drawn nowhere and gets no panel |
-| `POST /thread/collect` | frees the worktrees and branches of children whose work is already integrated, and keeps the rest; for now a tree with uncommitted changes is kept like any other, and a tree that is freed is wiped clean |
-| `board_collect` | the boss tool that posts it: no arguments, and it reports what was freed and what was kept and why |
+| `POST /thread/collect` | retires the caller's finished children after Git verifies their work is integrated |
+| `board_collect` | call after integrating child work and before replying; it reports what it removed and why any child stayed |
+
+An empty `board_collect` call uses the safe default. Use `childId` to name one child by the full ID
+returned by `board_thread`. If local changes block cleanup and those changes can be discarded, add
+`force: true`. Git must still verify that the committed work is integrated. Collection permanently
+removes the child's card, transcript, worktree and branch. If proof fails, leave the child for the
+human to review in the board's trash preview. Threads created by the human or saved before Studio
+recorded the spawning parent are left to the human's Closed panel.
 
 `prompts/README.md` is the shorter account of the same folders. The settings page lists these files
 from disk on every open, so a prompt edited by hand is the prompt the next spawn gets.

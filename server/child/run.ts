@@ -325,7 +325,7 @@ function resend(board, thread, pending, failed, whenSpent) {
  * `turn_end` that has to land on a named turn and an `agent_settled` that settles it, so the two paths are
  * one rather than two that have to be kept in step.
  */
-export function beginRun(board, thread, target = null) {
+export function beginRun(board, thread, target: { turn: number; cardId?: string } | null = null) {
 	commandOnlyChildren.delete(board.children.get(thread.id));
 	// A run cancels any put-away the previous answer queued: the previous clock would hide the
 	// card while this run is answering, and a follow-up that is then stopped would be put away on

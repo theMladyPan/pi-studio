@@ -15,7 +15,9 @@ const { git, scratchRepo } = await import("../test-support/git.ts");
 const { autoCloseChild, cancelAutoClose, onCleanClosed, onThreadCollect } = await import("../server/routes/board/lifecycle.ts");
 const { ensureWorktree } = await import("../server/worktrees/make.ts");
 const { sessionFile } = await import("../server/session.ts");
+const { holdThreadInput } = await import("../server/waiters.ts");
 
+const spawnedBy = (parentThread: string) => ({ parentThread, collectParent: parentThread });
 const answered = (res: { body: string }) => JSON.parse(res.body);
 
 /** Whether the repository still holds this branch, by full name rather than by what `git branch` draws. */
@@ -275,12 +277,12 @@ test("collect frees the caller's own spent children and leaves everyone else's a
 		// cherry-picked child read as unmerged for ever.
 		const boss = treeThread(board, "1a1a7777", "feat/boss-work");
 		// A child of the boss, whose commit the boss cherry-picked onto its own branch.
-		const mine = closedThread(board, "2b2b8888", "feat/child-work-2b2b8888", { parentThread: boss.thread.id });
+		const mine = closedThread(board, "2b2b8888", "feat/child-work-2b2b8888", spawnedBy(boss.thread.id));
 		git(boss.tree.path, "cherry-pick", git(mine.tree.path, "rev-parse", "HEAD"));
 		// A second child of the boss, whose commit is nowhere but its own branch.
-		const unmerged = closedThread(board, "3c3c9999", "feat/child-two-3c3c9999", { parentThread: boss.thread.id });
+		const unmerged = closedThread(board, "3c3c9999", "feat/child-two-3c3c9999", spawnedBy(boss.thread.id));
 		// A closed child of another thread, which this collect must not touch.
-		const other = closedThread(board, "4d4daaaa", "feat/other-work-4d4daaaa", { parentThread: "someone-else" });
+		const other = closedThread(board, "4d4daaaa", "feat/other-work-4d4daaaa", spawnedBy("someone-else"));
 
 		const caller: any = { human: false, board, thread: boss.thread };
 		const res = scratchRes();
@@ -317,7 +319,7 @@ test("collect can retire a finished child before auto-close but waits for its pr
 	const board = scratchBoard(repo);
 	const parent = { id: "parent", status: "idle", turns: [] };
 	board.threads.set(parent.id, parent);
-	const { thread, tree } = treeThread(board, "3030abcd", "feat/finished-3030abcd", { parentThread: parent.id });
+	const { thread, tree } = treeThread(board, "3030abcd", "feat/finished-3030abcd", spawnedBy(parent.id));
 	try {
 		git(repo, "merge", "--ff-only", tree.branch);
 		autoCloseChild(board, thread);
@@ -347,15 +349,15 @@ test("force discards leftover files from one integrated child and removes its tr
 		const board = scratchBoard(repo);
 		const parent = { id: "parent", status: "idle", turns: [] };
 		board.threads.set(parent.id, parent);
-		const { thread, tree } = closedThread(board, "3131abcd", "feat/spent-3131abcd", { parentThread: parent.id });
+		const { thread, tree } = closedThread(board, "3131abcd", "feat/spent-3131abcd", spawnedBy(parent.id));
 		git(repo, "merge", "--ff-only", tree.branch);
-		const other = closedThread(board, "3232abcd", "feat/other-child-3232abcd", { parentThread: parent.id });
+		const other = closedThread(board, "3232abcd", "feat/other-child-3232abcd", spawnedBy(parent.id));
 		git(repo, "merge", "--ff-only", other.tree.branch);
 		const file = sessionFile(board, thread.sessionId);
 		writeFileSync(join(tree.path, `${thread.id}.md`), "local edits\n");
 		writeFileSync(join(tree.path, "draft.md"), "untracked draft\n");
 
-		for (const body of [{ force: true }, { childId: [thread.id], force: true }, { childId: thread.id, force: "true" }]) {
+		for (const body of [{ force: true }, { childId: [thread.id], force: true }, { childId: thread.id, force: "true" }, { childID: thread.id }]) {
 			assert.equal((await collect(board, parent, body)).status, 400);
 		}
 		const safe = await collect(board, parent, { childId: thread.id });
@@ -387,7 +389,7 @@ test("force keeps unproven commits and local changes even for an idle closed chi
 		const board = scratchBoard(repo);
 		const parent = { id: "parent", status: "idle", turns: [] };
 		board.threads.set(parent.id, parent);
-		const { thread, tree } = closedThread(board, "3333abcd", "feat/unmerged-3333abcd", { parentThread: parent.id });
+		const { thread, tree } = closedThread(board, "3333abcd", "feat/unmerged-3333abcd", spawnedBy(parent.id));
 		const draft = join(tree.path, "draft.md");
 		writeFileSync(draft, "local changes\n");
 		const force = await collect(board, parent, { childId: thread.id, force: true });
@@ -411,7 +413,7 @@ test("parent collection protects unrelated, open, pinned, and active children", 
 		const stranger = { ...parent, id: "stranger" };
 		board.threads.set(parent.id, parent);
 		board.threads.set(stranger.id, stranger);
-		const { thread, tree } = treeThread(board, "3434abcd", "feat/protected-3434abcd", { parentThread: parent.id });
+		const { thread, tree } = treeThread(board, "3434abcd", "feat/protected-3434abcd", spawnedBy(parent.id));
 		git(repo, "merge", "--ff-only", tree.branch);
 		const force = { childId: thread.id, force: true };
 		assert.equal((await collect(board, stranger, force)).status, 404);
@@ -426,8 +428,18 @@ test("parent collection protects unrelated, open, pinned, and active children", 
 		thread.status = "running";
 		assert.match(answered(await collect(board, parent, force)).kept[0]?.reason, /not idle/);
 		thread.status = "idle";
+		const release = holdThreadInput(thread);
+		try {
+			assert.match(answered(await collect(board, parent, force)).kept[0]?.reason, /follow-up being prepared/);
+		} finally {
+			release();
+		}
 		board.children.set(thread.id, {});
 		assert.match(answered(await collect(board, parent, force)).kept[0]?.reason, /still running/);
+		board.children.delete(thread.id);
+		delete thread.collectParent;
+		assert.equal((await collect(board, parent, force)).status, 404, "display parentage did not authorize force");
+		assert.deepEqual(answered(await collect(board, parent)).removed, [], "legacy display parentage did not authorize bulk collection");
 		assert.ok(existsSync(tree.path));
 		assert.ok(board.threads.has(thread.id));
 		assert.ok(hasBranch(repo, tree.branch));

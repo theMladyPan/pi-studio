@@ -7,6 +7,7 @@ import { autoCloseChild, autoCloseRefusal, forgetCard, killChild, onClose, onReo
 import { beginRun } from "../server/child/run.ts";
 import { pruneHiddenThreads } from "../server/store.ts";
 import { handleChildLine } from "../server/thought.ts";
+import { holdThreadInput } from "../server/waiters.ts";
 
 /**
  * The smallest board the put-away touches. A child that has reported writes no cards of its own, so the
@@ -194,6 +195,19 @@ test("a run that was stopped or failed is never put away, however much it said",
 	handleChildLine(board, child, SETTLED);
 	t.mock.timers.tick(CHILD_CLOSE_DELAY_MS * 2);
 	assert.equal(child.hidden, undefined, "a turn that never answered");
+});
+
+test("a pending follow-up keeps a settling child's card visible", (t) => {
+	t.mock.timers.enable({ apis: ["setTimeout"] });
+	const { board, child } = family();
+	child.status = "running";
+	child.answering = { turn: 0 };
+	const release = holdThreadInput(child);
+	handleChildLine(board, child, SETTLED);
+	release();
+	t.mock.timers.tick(CHILD_CLOSE_DELAY_MS);
+	assert.equal(child.hidden, undefined);
+	assert.equal(child.status, "idle");
 });
 
 test("a follow-up started before the put-away fires takes the old clock with it", (t) => {
