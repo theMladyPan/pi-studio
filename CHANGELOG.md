@@ -15,6 +15,7 @@
 - fix: Give manual compaction five minutes instead of two so long threads have more time to summarize. [t-8cbe84c0]
 - fix: Keep the file editor caret aligned with the text when scrolling to the bottom of files with long lines. [t-76f6bceb]
 - feat: Right-click a file in the Files drawer and choose Download to save a copy through your browser. [t-79ea168c]
+- fix: Smooth out Ctrl/Cmd + wheel zoom on boards with long conversations. The board updates once per frame and lays out older messages as you scroll to them. [t-01a250c6]
 
 ## [0.12.0] - 2026-12-02
 

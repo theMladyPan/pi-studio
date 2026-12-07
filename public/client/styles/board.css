@@ -294,6 +294,12 @@
   @keyframes caret-blink { 50% { opacity: 0; } }
   @media (prefers-reduced-motion: reduce) { .turn-a .caret { animation: none; } }
 
+  /* Keep the measured height of old turns when the browser skips their contents. */
+  @media (width > 720px) {
+    .thread > .turn:nth-last-child(n + 8):is(.answered, .stopped) { contain-intrinsic-block-size: auto none; }
+    .defer-turn-layout > .turn:nth-last-child(n + 8):is(.answered, .stopped) { content-visibility: auto; }
+  }
+
   /* A run that talks, calls a tool and talks again says something on the way and something at the end.
      The way is kept above the answer, one muted block per message with a hairline between, so the
      answer underneath is read as the answer and not as the last paragraph of one long note. */

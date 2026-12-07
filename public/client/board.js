@@ -1546,8 +1546,18 @@ const dotKind = (kind) =>
  * offsets too, hence dividing the pan by the scale.
  */
 const ZOOM_SUPPORTED = typeof CSS !== "undefined" && typeof CSS.supports === "function" && CSS.supports("zoom", "2");
+// Keep each wheel delta and pivot, but share one viewport measure and one DOM update per frame.
+let viewFrame = 0;
+let wheelBox = null;
+const wheelCanvas = () => (wheelBox ??= { rect: viewport.getBoundingClientRect(), height: viewport.clientHeight });
 let arrowZoom;
 const applyView = () => {
+  // A direct pan, fit or zoom lands now: a wheel frame still queued would only write it again.
+  if (viewFrame) {
+    cancelAnimationFrame(viewFrame);
+    viewFrame = 0;
+  }
+  wheelBox = null;
   if (ZOOM_SUPPORTED) {
     world.style.zoom = view.k;
     world.style.left = `${view.x / view.k}px`;
@@ -1574,6 +1584,14 @@ const applyView = () => {
     placeFlowPeek();
   }
 };
+
+function applyViewSoon() {
+  if (viewFrame) return;
+  viewFrame = requestAnimationFrame(() => {
+    viewFrame = 0;
+    applyView();
+  });
+}
 
   // ---------- predecessor arrows -------------------------------------------
   // A card may arrive with `after`: the ids of the cards its work follows from. One arrow each,
@@ -3433,6 +3451,17 @@ function turnShape(turn) {
   ].join("\u0000");
 }
 
+// Give Chromium one visible layout to remember turn heights before it can skip old turns.
+function deferOldTurns(thread) {
+  const last = thread.lastElementChild;
+  if (mobileOn() || !last || thread.childElementCount < 8 || thread.classList.contains("defer-turn-layout")) return;
+  requestAnimationFrame(() => requestAnimationFrame(() => {
+    if (!mobileOn() && thread.lastElementChild === last && thread.offsetHeight > 0) {
+      thread.classList.add("defer-turn-layout");
+    }
+  }));
+}
+
 /**
  * Every programmatic scroll of a conversation column lands through here, and one card keeps one of them
  * pending: a new follow replaces the one still queued, and the card's release cancels it. A reader who
@@ -3557,7 +3586,9 @@ function paintThread(entry, data) {
     entry.threadHeldBack = true;
   } else {
     const nodes = rows.map(({ turn, index }) => turnNode(entry, turn, index));
+    entry.thread.classList.remove("defer-turn-layout");
     entry.thread.replaceChildren(...nodes);
+    deferOldTurns(entry.thread);
     entry.turnNodes = rows.map(({ turn }, at) => ({ turn: { ...turn }, node: nodes[at] }));
   }
   if (!firstPaint && !fresh && !(Boolean(last?.streaming) && atBottom)) return;
@@ -4089,7 +4120,11 @@ function makeCard(data, quiet = false) {
     const move = (ev) => {
       // Past the breakpoint the canvas is hidden: stop measuring the presentation.
       if (mobileOn()) return;
-      card.style.width = `${Math.max(240, ow + (ev.clientX - sx) / view.k)}px`;
+      const width = `${Math.max(240, ow + (ev.clientX - sx) / view.k)}px`;
+      if (card.style.width !== width) {
+        entry.thread.classList.remove("defer-turn-layout");
+        card.style.width = width;
+      }
       card.style.height = `${Math.max(120, oh + (ev.clientY - sy) / view.k)}px`;
       // A size the user chose wins over growing to fit later answers.
       card.dataset.sized = "user";
@@ -5631,6 +5666,11 @@ function mobileBreakpoint() {
 mobileMql.addEventListener("change", () => {
   linkControls.closeFor();
   dictation.cancel();
+  // The mobile layout has a different text width. Remember fresh heights on return to the board.
+  for (const { thread } of byId.values()) {
+    thread.classList.remove("defer-turn-layout");
+    deferOldTurns(thread);
+  }
   mobileBreakpoint();
 });
 
@@ -5668,6 +5708,10 @@ function setMini(card, mini) {
     if (inst) dictation.cancel(inst);
   }
   card.classList.toggle("mini", mini);
+  if (!mini) {
+    const entry = byId.get(card.dataset.id);
+    if (entry) deferOldTurns(entry.thread);
+  }
   card.dataset.mini = mini ? "1" : "0";
   const button = card.querySelector(".min");
   if (button) {
@@ -5719,7 +5763,11 @@ function placeCard(record, rect) {
   const card = record.card;
   card.style.left = `${rect.x}px`;
   card.style.top = `${rect.y}px`;
-  if (rect.w) card.style.width = `${rect.w}px`;
+  if (rect.w && card.style.width !== `${rect.w}px`) {
+    record.thread.classList.remove("defer-turn-layout");
+    card.style.width = `${rect.w}px`;
+  }
+  deferOldTurns(record.thread);
   if (rect.h) card.style.height = `${rect.h}px`;
   if (rect.h) capField(card, rect.h);
   const old = card.dataset.rect ? JSON.parse(card.dataset.rect) : null;
@@ -6376,9 +6424,9 @@ viewport.addEventListener("click", (event) => {
     .catch(() => footNote("the workspaces could not be read", true));
 });
 
-/** A wheel reports pixels, lines or pages, so one factor turns any of them into pixels. */
-const wheelPixels = (event, delta) =>
-  delta * (event.deltaMode === 1 ? 16 : event.deltaMode === 2 ? viewport.clientHeight : 1);
+/** Convert wheel deltas from pixels, lines or viewport pages. */
+const wheelPixels = (event, delta, canvasHeight) =>
+  delta * (event.deltaMode === 1 ? 16 : event.deltaMode === 2 ? (canvasHeight ?? viewport.clientHeight) : 1);
 
 /**
  * The open editor under the pointer, if any. It is a textarea with its own overflow, so a wheel
@@ -6423,7 +6471,7 @@ viewport.addEventListener("wheel", (event) => {
     event.preventDefault();
     view.x -= wheelPixels(event, event.deltaX);
     view.y -= wheelPixels(event, event.deltaY);
-    applyView();
+    applyViewSoon();
     return;
   }
   // Ctrl (or command) plus wheel zooms, so at a narrow width there is no canvas zoom to take.
@@ -6432,14 +6480,14 @@ viewport.addEventListener("wheel", (event) => {
     return;
   }
   event.preventDefault();
-  const k = Math.min(4, Math.max(0.25, view.k * Math.exp(-wheelPixels(event, event.deltaY) * 0.0015)));
-  const rect = viewport.getBoundingClientRect();
-  const px = event.clientX - rect.left;
-  const py = event.clientY - rect.top;
+  const canvas = wheelCanvas();
+  const k = Math.min(4, Math.max(0.25, view.k * Math.exp(-wheelPixels(event, event.deltaY, canvas.height) * 0.0015)));
+  const px = event.clientX - canvas.rect.left;
+  const py = event.clientY - canvas.rect.top;
   view.x = px - (px - view.x) * (k / view.k);
   view.y = py - (py - view.y) * (k / view.k);
   view.k = k;
-  applyView();
+  applyViewSoon();
 }, { passive: false });
 
 /** True once the middle drag that just ended actually moved, read by the `auxclick` below. */
