@@ -3,9 +3,9 @@
  * Retiring one: removing the worktree, deleting the branch it left behind, and refusing when the tree
  * still holds work nobody has seen.
  */
-import { existsSync, realpathSync, rmdirSync } from "node:fs";
+import { existsSync, readdirSync, realpathSync, rmdirSync } from "node:fs";
 import { baseRef, gitIn, gitSoon, mainRepoOf, repoOf } from "../git/repo.ts";
-import { basename, dirname, resolve } from "node:path";
+import { basename, dirname, join, relative, resolve } from "node:path";
 import { AGENTS_DIR } from "./make.ts";
 
 
@@ -181,6 +181,14 @@ export function retireWorktree(board, tree, options = {}) {
 	if (present || registered) {
 		const now = stillAt();
 		if (now !== head) return { path: tree.path, branch: label, kept: why(`its HEAD moved to ${now || "an unreadable commit"} after ${head} was proved integrated`) };
+		// Force discards uncommitted work, but the proof above only covers this tree's own commits: a nested
+		// repository inside it (a submodule, an embedded clone, a bare mirror) holds commits nothing here
+		// saw, and `git worktree remove --force` erases them with the folder. Force keeps the tree.
+		if (options.discardUncommitted && present) {
+			const nested = nestedGitRisk(tree.path);
+			if (nested === null) return { path: tree.path, branch: label, kept: why("could not check for nested repository work") };
+			if (nested) return { path: tree.path, branch: label, kept: why(`holds nested Git work at ${nested} that a forced removal would erase`) };
+		}
 		// Only this tree's registration goes. Force can discard files, but proof and the HEAD recheck still apply.
 		const args = options.discardUncommitted ? ["--force", tree.path] : [tree.path];
 		const removed = gitIn(repo, ["worktree", "remove", ...args], 10_000);
@@ -412,6 +420,54 @@ function trunkReason(repo, up, branch) {
 	return "";
 }
 
+
+
+/**
+ * Nested Git work in a tree a forced removal would erase with nothing here covering it: a tracked gitlink
+ * (a submodule), a folder holding a `.git` file or directory (a nested repository, an embedded clone, a
+ * worktree), or a bare repository. Returns where it was found, "" when the tree holds none, or null when
+ * it could not be read: force fails closed, so a read that fails keeps the tree.
+ *
+ * The filesystem walk never follows a symlink, so a link out of the tree is neither followed nor flagged,
+ * and it stops at the first repository it finds. It is bounded: past the entry limit it reads as unreadable
+ * and keeps the tree rather than guessing. The caller asks only on a forced removal, so the ordinary safe
+ * clean pays nothing for it.
+ */
+function nestedGitRisk(root) {
+	// A tracked gitlink: `ls-files --stage` reads the index and `ls-tree` the commit, and either one names
+	// a submodule whose repository this sweep does not hold.
+	for (const args of [["ls-files", "--stage", "-z"], ["ls-tree", "-r", "-z", "HEAD"]]) {
+		const listed = gitIn(root, args);
+		if (!listed.ok) return null;
+		for (const line of listed.out.split("\0")) {
+			if (!line.startsWith("160000 ")) continue;
+			const at = line.indexOf("\t");
+			return at === -1 ? line : line.slice(at + 1);
+		}
+	}
+	const limit = 200_000;
+	let seen = 0;
+	const stack = [{ dir: root, depth: 0 }];
+	while (stack.length) {
+		const { dir, depth } = stack.pop();
+		let entries;
+		try {
+			entries = readdirSync(dir, { withFileTypes: true });
+		} catch {
+			return null;
+		}
+		if (depth > 0) {
+			const names = new Set(entries.map((entry) => entry.name));
+			if (names.has(".git") || (names.has("HEAD") && names.has("objects") && names.has("refs"))) return relative(root, dir);
+		}
+		for (const entry of entries) {
+			if (++seen > limit) return null;
+			if (entry.isSymbolicLink()) continue;
+			if (entry.isDirectory()) stack.push({ dir: join(dir, entry.name), depth: depth + 1 });
+		}
+	}
+	return "";
+}
 
 
 /** Drop the record of a tree that has nothing left on disk to protect. */
