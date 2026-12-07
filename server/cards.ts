@@ -340,6 +340,7 @@ export function clearBoard(board) {
 		board.threads.delete(thread.id);
 	}
 	board.cards.clear();
+	board.cardLinks = [];
 	for (const row of board.activity) liveThoughts.delete(row.id);
 	board.activity = [];
 	board.askers.clear();

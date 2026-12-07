@@ -1,4 +1,5 @@
 import { copyText as sharedCopyText } from "../clipboard.js";
+import { setConfirmationHotkeys } from "../dialog-hotkeys.js";
 
 export const $ = (id) => document.getElementById(id);
 
@@ -81,11 +82,11 @@ export function modal(title, children, submitLabel = null, submit = null, danger
 	const dialog = $("dialog");
 	const form = elt("form", { method: "dialog" }, elt("h2", { id: "ggDialogTitle" }, title), children);
 	const close = btn(submitLabel ? "Cancel" : "Close", () => dialog.close());
-	const buttons = elt("div", { className: "dialog-actions" }, close);
-	if (submitLabel) {
-		buttons.append(elt("button", { type: "submit", className: danger ? "danger confirm" : "primary" }, submitLabel));
-	}
-	form.append(buttons);
+	const confirm = submitLabel ? elt("button", { type: "submit", className: danger ? "danger confirm" : "primary" }, submitLabel) : null;
+	// With no control to fill before the buttons, Cancel is the first choice.
+	const cancelByDefault = confirm && (danger || !form.querySelector('input, select, textarea, button, a[href], [contenteditable], [tabindex]'));
+	form.append(elt("div", { className: "dialog-actions" }, close, confirm));
+	setConfirmationHotkeys(dialog, cancelByDefault ? { confirm, cancel: close } : null);
 	form.addEventListener("submit", (event) => {
 		event.preventDefault();
 		const values = new FormData(form);
@@ -94,8 +95,7 @@ export function modal(title, children, submitLabel = null, submit = null, danger
 	});
 	dialog.replaceChildren(form);
 	if (!dialog.open) dialog.showModal();
-	// For destructive actions with no required input, default focus means cancel.
-	if (danger) close.focus();
+	if (cancelByDefault) close.focus();
 }
 
 export function showError(error) {

@@ -64,11 +64,11 @@ export async function commandList(board: BoardLike, workdir: string, fresh = fal
 	if (fresh) cache.delete(key);
 	const held = cache.get(key);
 	if (held && Date.now() - held.at < (held.list.trouble ? COMMANDS_RETRY_MS : COMMANDS_TTL_MS)) return held.list;
-	// One probe per folder at a time: a composer opened twice, or a refresh pressed while the first
-	// answer is on its way, joins the probe that is already running rather than starting a second pi.
 	const going = probing.get(key);
-	if (going) return going;
+	if (going && !fresh) return going;
 	const started = probe(board, workdir).then((list) => {
+		// Reload needs a probe started after it was requested. An older probe may finish last.
+		if (probing.get(key) !== started) return list;
 		probing.delete(key);
 		cache.set(key, { list, at: Date.now() });
 		// A Map keeps insertion order, so the first key is the oldest answer and the one to drop.
@@ -177,9 +177,14 @@ function readCommands(held: unknown): SlashCommand[] {
 
 
 
+export const RELOAD_COMMAND = "reload";
+
 /** The list as the menu reads it: the fields a row draws, with nothing of where pi keeps the file. */
-export function forMenu(commands: SlashCommand[]): Omit<SlashCommand, "path">[] {
-	return commands.map(({ name, description, source, scope }) => ({ name, description, source, scope }));
+export function forMenu(commands: SlashCommand[], inThread = false): Omit<SlashCommand, "path">[] {
+	const rows = commands.filter(({ name }) => !inThread || name !== RELOAD_COMMAND)
+		.map(({ name, description, source, scope }) => ({ name, description, source, scope }));
+	if (inThread) rows.unshift({ name: RELOAD_COMMAND, description: "Refresh the slash menu and reload Pi before the next message", source: "studio", scope: "" });
+	return rows;
 }
 
 

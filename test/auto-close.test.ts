@@ -4,8 +4,10 @@ import { Readable } from "node:stream";
 import { closedCards } from "../server/bus.ts";
 import { CHILD_CLOSE_DELAY_MS, MAX_PUT_AWAY_CHILDREN } from "../server/limits.ts";
 import { autoCloseChild, autoCloseRefusal, forgetCard, killChild, onClose, onReopen, onUndo } from "../server/routes/board/lifecycle.ts";
+import { beginRun } from "../server/child/run.ts";
 import { pruneHiddenThreads } from "../server/store.ts";
 import { handleChildLine } from "../server/thought.ts";
+import { holdThreadInput } from "../server/waiters.ts";
 
 /**
  * The smallest board the put-away touches. A child that has reported writes no cards of its own, so the
@@ -193,6 +195,43 @@ test("a run that was stopped or failed is never put away, however much it said",
 	handleChildLine(board, child, SETTLED);
 	t.mock.timers.tick(CHILD_CLOSE_DELAY_MS * 2);
 	assert.equal(child.hidden, undefined, "a turn that never answered");
+});
+
+test("a pending follow-up keeps a settling child's card visible", (t) => {
+	t.mock.timers.enable({ apis: ["setTimeout"] });
+	const { board, child } = family();
+	child.status = "running";
+	child.answering = { turn: 0 };
+	const release = holdThreadInput(child);
+	handleChildLine(board, child, SETTLED);
+	release();
+	t.mock.timers.tick(CHILD_CLOSE_DELAY_MS);
+	assert.equal(child.hidden, undefined);
+	assert.equal(child.status, "idle");
+});
+
+test("a follow-up started before the put-away fires takes the old clock with it", (t) => {
+	t.mock.timers.enable({ apis: ["setTimeout"] });
+	const { board, child } = family();
+	autoCloseChild(board, child);
+	// The human wrote again inside the window: the run begins, and its stale clock is cancelled.
+	child.turns.push({ text: "and one more thing", status: "queued", mode: "queue", at: Date.now() });
+	beginRun(board, child, { turn: 1 });
+	// The follow-up is stopped instead of answered: a stopped run queues nothing of its own, so
+	// nothing may hide this card when the old clock runs out.
+	child.turns[1].status = "stopped";
+	handleChildLine(board, child, SETTLED);
+	t.mock.timers.tick(CHILD_CLOSE_DELAY_MS * 2);
+	assert.equal(child.hidden, undefined, "a stopped follow-up was put away on the old clock");
+	assert.equal(child.closedAt, undefined, "a stopped follow-up was put away on the old clock");
+	// A follow-up that does answer is put away on its own clock, as before: cancelling the old
+	// timer must not take the next answer's eligibility with it.
+	child.turns.push({ text: "one more", status: "queued", mode: "queue", at: Date.now() });
+	beginRun(board, child, { turn: 2 });
+	child.turns[2].status = "answered";
+	handleChildLine(board, child, SETTLED);
+	t.mock.timers.tick(CHILD_CLOSE_DELAY_MS);
+	assert.equal(child.hidden, true, "an answered follow-up was not put away again");
 });
 
 test("closing an ordinary note leaves the put-away child where the rail can reach it", async (t) => {

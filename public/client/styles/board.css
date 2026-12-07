@@ -167,6 +167,38 @@
   #world > svg.pred-arrows g.links > path.running {
     stroke-dasharray: calc(6px / var(--zoom, 1)) calc(5px / var(--zoom, 1));
   }
+  .card-link-port { display: flex; position: absolute; z-index: 2; bottom: 0; left: 50%;
+    width: calc(26px / var(--zoom, 1)); height: calc(22px / var(--zoom, 1)); transform: translateX(-50%);
+    align-items: center; justify-content: center; padding: 0; border: 0; background: transparent;
+    cursor: grab; visibility: hidden; touch-action: none; }
+  .card-link-port::before { content: ""; width: calc(9px / var(--zoom, 1)); height: calc(9px / var(--zoom, 1));
+    border: calc(1.5px / var(--zoom, 1)) solid var(--accent); border-radius: 50%; background: var(--card); }
+  .card-link-port:hover::before { background: var(--accent); }
+  #world.card-link-hover .card:hover > .card-link-port { visibility: visible; }
+  /* Keep a captured port laid out while the pointer is over other cards. */
+  #world .card.card-link-source > .card-link-port { visibility: visible; opacity: 0; pointer-events: none; }
+  #world.card-link-dragging .card iframe { pointer-events: none; }
+  .card-link-target::after { content: ""; position: absolute; inset: 0; pointer-events: none;
+    border: calc(2px / var(--zoom, 1)) solid var(--accent); border-radius: inherit; }
+  .card-link-preview { fill: none; stroke: var(--accent); stroke-width: calc(1.5px / var(--zoom, 1));
+    stroke-dasharray: calc(4px / var(--zoom, 1)) calc(4px / var(--zoom, 1)); }
+  .card-link-hit { fill: none; stroke: transparent; stroke-width: calc(14px / var(--zoom, 1));
+    pointer-events: stroke; cursor: pointer; }
+  .card-link-caption { fill: var(--text); stroke: var(--card); paint-order: stroke; stroke-linejoin: round;
+    stroke-width: calc(7px / var(--zoom, 1)); font: calc(11px / var(--zoom, 1)) var(--studio-font-ui);
+    pointer-events: visiblePainted; cursor: pointer; user-select: none; }
+  .card-link-editor { box-sizing: border-box; width: min(390px, calc(100% - 32px));
+    color: var(--text); background: var(--card); border: var(--studio-border-width) solid var(--border-bright);
+    border-radius: var(--studio-radius-panel); box-shadow: var(--studio-shadow-card); padding: var(--studio-space-l); }
+  .card-link-editor::backdrop { background: var(--studio-color-scrim); }
+  .card-link-editor h2 { margin: 0; font-size: 15px; }
+  .card-link-endpoints { color: var(--muted); overflow-wrap: anywhere; }
+  .card-link-editor input { display: block; width: 100%; box-sizing: border-box; margin-top: var(--studio-space-xs); padding: var(--studio-space-xs) var(--studio-space-s); }
+  .card-link-actions { display: flex; gap: var(--studio-space-s); justify-content: flex-end; margin-top: var(--studio-space-m); }
+  .card-link-actions button { padding: var(--studio-space-xs) var(--studio-space-s); cursor: pointer; }
+  .card-link-actions [value="remove"] { margin-right: auto; }
+  .card-link-actions [type="submit"] { border-color: var(--accent); }
+  .card-link-error { color: var(--red); margin-bottom: 0; }
   .spacer { flex: 1; }
   .sticky-status.stopped { color: #f85149; }
   .chip { font: 12px var(--mono); color: var(--accent); background: rgba(88,166,255,.1);
@@ -262,6 +294,12 @@
   @keyframes caret-blink { 50% { opacity: 0; } }
   @media (prefers-reduced-motion: reduce) { .turn-a .caret { animation: none; } }
 
+  /* Keep the measured height of old turns when the browser skips their contents. */
+  @media (width > 720px) {
+    .thread > .turn:nth-last-child(n + 8):is(.answered, .stopped) { contain-intrinsic-block-size: auto none; }
+    .defer-turn-layout > .turn:nth-last-child(n + 8):is(.answered, .stopped) { content-visibility: auto; }
+  }
+
   /* A run that talks, calls a tool and talks again says something on the way and something at the end.
      The way is kept above the answer, one muted block per message with a hairline between, so the
      answer underneath is read as the answer and not as the last paragraph of one long note. */
@@ -300,6 +338,7 @@
   .note-body > :first-child { margin-top: 0; }
   .note-body p { margin: 0 0 8px; }
   .note-body p:last-child { margin-bottom: 0; }
+  .markdown-image { display: block; max-width: 100%; height: auto; }
   .note-body strong { color: #fff; }
   .note-body em { color: #d2a8ff; font-style: normal; }
   .note-body code { font: 13px var(--mono); background: #21262d; padding: 1px 4px; border-radius: 4px; }
@@ -660,37 +699,110 @@
   #drawers > .drawer.on, #drawersRight > .drawer.on, #pluginDockTop > .drawer.on, #pluginDockBottom > .drawer.on { display: flex; }
   #pluginDrawerDoors { display: contents; }
   #pluginDrawerDoors[hidden] { display: none; }
-  /* Source control drawer: the message field rides at the top, then the staged list, then the rest.
-     A row is a name, its folder, its letter and one button that moves it across. */
-  .sc-msg { padding: 8px 10px 4px; display: flex; flex-direction: column; gap: 6px; }
-  .sc-msg textarea { width: 100%; box-sizing: border-box; resize: vertical; min-height: 52px;
-    background: #11161f; color: var(--text); border: 1px solid var(--border-bright);
-    border-radius: 4px; padding: 6px 8px; font: 12px var(--mono); }
-  .sc-actions { display: flex; gap: 6px; }
-  .sc-actions button { font: 12px var(--mono); color: var(--text); background: #161b22;
-    border: 1px solid var(--border-bright); border-radius: 4px; padding: 5px 10px; cursor: pointer; }
-  .sc-actions button:hover { border-color: var(--accent); }
-  .sc-actions button:disabled { cursor: default; opacity: .45; }
-  .sc-actions .sc-commit { flex: 1; background: #1f6f3b; border-color: #1f6f3b; color: #fff; }
-  .sc-note { margin: 0; color: var(--muted); font: 11px var(--mono); min-height: 14px; }
+  /* Source Control: keep both Git layers in view; put bulk actions next to their scope. */
+  #drawerSource { container: source-control / inline-size; background: var(--studio-color-page);
+    color: var(--studio-color-text); font: var(--studio-type-dense)/1.35 var(--studio-font-ui); color-scheme: dark; }
+  #drawerSource [hidden] { display: none; }
+  .sc-header, .sc-tools, .sc-selection, .sc-group, .sc-row, .sc-folder {
+    display: flex; align-items: center; gap: var(--studio-space-xs); }
+  .sc-header { justify-content: space-between; padding: var(--studio-space-m) var(--studio-space-m) var(--studio-space-s); }
+  .sc-identity { min-width: 0; }
+  .sc-header h2 { margin: 0; font-size: var(--studio-type-ui); font-weight: 650; }
+  .sc-branch { display: flex; align-items: center; gap: var(--studio-space-xs); margin-top: 2px;
+    color: var(--studio-color-text-muted); font: 11px var(--studio-font-mono); }
+  .sc-branch .codicon { color: var(--studio-color-accent); }
+  #scBranch { min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+  .sc-header-actions, .sc-views { display: flex; align-items: center; flex: none; }
+  .sc-quiet { display: inline-flex; align-items: center; justify-content: center; gap: var(--studio-space-xs);
+    min-height: 24px; padding: 2px var(--studio-space-xs); border: 0; border-radius: var(--studio-radius-control);
+    background: transparent; color: inherit; font: inherit; white-space: nowrap; cursor: pointer; }
+  .sc-quiet:hover:not(:disabled) { background: var(--studio-color-surface-hover); color: var(--studio-color-text); }
+  .sc-quiet:disabled { opacity: var(--studio-disabled-opacity); cursor: default; }
+  .sc-icon-button { min-width: 24px; color: var(--studio-color-text-muted); }
+  #drawerSource .codicon { flex: none; font-size: 13px; }
+  .sc-icon { flex: none; width: 14px; height: 14px; fill: none; stroke: currentColor;
+    stroke-width: 1.25; stroke-linecap: round; stroke-linejoin: round; }
+  .sc-icon-branch::before { content: "\ea68"; }
+  .sc-icon-more::before { content: "\ea7c"; }
+  .sc-icon-check::before { content: "\eab2"; }
+  .sc-icon-clear::before { content: "\ea76"; }
+  .sc-msg { padding: 0 var(--studio-space-m) var(--studio-space-s); display: grid;
+    grid-template-columns: minmax(0, 1fr) auto; gap: var(--studio-space-xs) var(--studio-space-s); align-items: end; }
+  .sc-field { position: relative; min-width: 0; }
+  .sc-msg textarea { display: block; width: 100%; min-height: 41px; max-height: 30vh; box-sizing: border-box; resize: vertical;
+    background: var(--studio-color-inset); border-color: var(--studio-color-divider-emphasis);
+    padding: var(--studio-space-s) 30px var(--studio-space-s) var(--studio-space-s); font: inherit; }
+  .sc-field button { position: absolute; inset-block-start: var(--studio-space-xs); inset-inline-end: var(--studio-space-xs); }
+  .sc-msg .sc-commit { display: inline-flex; align-items: center; justify-content: center; gap: var(--studio-space-xs);
+    min-height: 27px; padding-inline: var(--studio-space-s); font: 600 var(--studio-type-dense) var(--studio-font-ui);
+    background: color-mix(in srgb, var(--studio-color-success) 17%, var(--studio-color-panel));
+    border-color: color-mix(in srgb, var(--studio-color-success) 42%, var(--studio-color-divider)); cursor: pointer; }
+  .sc-msg .sc-commit:hover:not(:disabled) { background: color-mix(in srgb, var(--studio-color-success) 27%, var(--studio-color-panel)); }
+  .sc-commit .codicon { color: var(--studio-color-success); }
+  .sc-msg .sc-commit:disabled { cursor: default; }
+  .sc-note { grid-column: 1 / -1; margin: 0; color: var(--studio-color-text-muted); font-size: var(--studio-type-label); overflow-wrap: anywhere; }
   .sc-note:empty { display: none; }
-  .sc-group { padding: 6px 10px 2px; color: var(--muted); font-size: 11px; text-transform: uppercase;
-    letter-spacing: .6px; display: flex; gap: 6px; align-items: center; }
-  .sc-group[hidden] { display: none; }
-  .sc-group b { color: var(--accent); font-weight: 600; }
-  .sc-group button { margin-left: auto; background: none; border: 1px solid var(--border-bright);
-    border-radius: 4px; color: var(--muted); cursor: pointer; font: 11px var(--mono); padding: 1px 6px; }
-  .sc-group button:hover { color: var(--text); }
-  .sc-list { padding: 2px 6px 10px; display: flex; flex-direction: column; }
+  .sc-tools { justify-content: space-between; margin-inline: var(--studio-space-s); padding: var(--studio-space-xs);
+    border-top: var(--studio-border-width) solid var(--studio-color-divider); }
+  .sc-views { padding: 2px; background: var(--studio-color-inset); border: var(--studio-border-width) solid var(--studio-color-divider);
+    border-radius: var(--studio-radius-control); }
+  .sc-views button { min-height: 20px; padding-inline: var(--studio-space-s); border-radius: var(--studio-radius-small);
+    color: var(--studio-color-text-muted); font-size: var(--studio-type-label); }
+  .sc-views button[aria-pressed="true"] { background: var(--studio-color-raised); color: var(--studio-color-text); }
+  .sc-select-all { color: var(--studio-color-text-muted); font-size: var(--studio-type-label); }
+  .sc-select-all[aria-pressed="true"] { color: var(--studio-color-accent); }
+  .sc-selection { flex-wrap: wrap; padding: 2px var(--studio-space-xs) 2px var(--studio-space-s); min-height: 29px;
+    margin: 0 var(--studio-space-s) var(--studio-space-xs); border-radius: var(--studio-radius-control);
+    background: var(--studio-color-accent-subtle); font-size: var(--studio-type-label); }
+  #scPicked { margin-inline-end: auto; }
+  .sc-files { min-height: 0; flex: 1; overflow: auto; padding: 0 var(--studio-space-s) var(--studio-space-s); }
+  .sc-group { justify-content: space-between; padding: 2px var(--studio-space-xs); min-height: 29px;
+    margin-block-end: 2px; border-radius: var(--studio-radius-control); background: var(--studio-color-panel); }
+  #scMergeHead { justify-content: flex-start; padding-inline: var(--studio-space-s); }
+  .sc-group b { padding: 0 var(--studio-space-xs); background: var(--studio-color-raised); border: 0; font-size: 11px; font-weight: 500; }
+  .sc-section-title { gap: var(--studio-space-xs); font-weight: 650; }
+  .sc-chevron { color: var(--studio-color-text-muted); }
+  [aria-expanded="true"] > .sc-chevron { transform: rotate(90deg); }
+  .sc-group-action { color: var(--studio-color-text-muted); font-size: 11px; }
+  .sc-list { display: flex; flex-direction: column; margin-block-end: var(--studio-space-s); }
   .sc-list:empty { display: none; }
-  .sc-row { display: flex; gap: 6px; align-items: baseline; padding: 2px 4px; border-radius: 3px; }
-  .sc-row:hover { background: #131a24; }
-  .sc-name { color: var(--text); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  .sc-dir { color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  .sc-badge { margin-left: auto; color: #e3b341; font-weight: 600; }
-  .sc-row button { background: none; border: none; color: var(--muted); cursor: pointer;
-    font: 13px var(--mono); padding: 0 2px; line-height: 1; }
-  .sc-row button:hover { color: var(--text); }
+  .sc-row, .sc-folder { min-height: 23px; padding: 1px var(--studio-space-xs); border-radius: var(--studio-radius-small);
+    padding-inline-start: calc(var(--studio-space-xs) + min(calc(var(--sc-depth, 0) * var(--studio-space-m)), 30%)); }
+  .sc-row:hover, .sc-folder:hover { background: var(--studio-color-panel); }
+  .sc-row.sc-picked { background: var(--studio-color-accent-subtle); box-shadow: inset 2px 0 var(--studio-color-accent); }
+  .sc-check { flex: none; margin: 0; accent-color: var(--studio-color-accent); cursor: pointer; }
+  .sc-row .sc-file-icon { color: var(--studio-color-text-muted); }
+  .sc-folder { justify-content: flex-start; color: var(--studio-color-text-muted); }
+  .sc-folder .sc-file-icon { color: var(--studio-color-accent); }
+  .sc-name, .sc-dir, .sc-folder-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .sc-folder, .sc-name, .sc-dir, .sc-badge { font: var(--studio-type-label) var(--studio-font-mono); }
+  .sc-name { text-align: start; display: block; padding: 0; min-height: 20px; }
+  .sc-name:hover:not(:disabled) { background: transparent; }
+  .sc-dir { color: var(--studio-color-text-muted); flex: 0 1 43%; }
+  .sc-badge { flex: none; margin-inline-start: auto; color: var(--studio-color-warning); }
+  .sc-badge:is([data-kind="U"], [data-kind="A"]) { color: var(--studio-color-success); }
+  .sc-badge[data-kind="!"] { color: var(--studio-color-danger-text); }
+  .sc-row-action { flex: none; min-height: 20px; color: var(--studio-color-text-muted); }
+  .sc-move { min-width: 20px; }
+  @media (hover: hover) and (pointer: fine) {
+    .sc-row:not(.sc-picked):not(:hover):not(:focus-within) .sc-move { opacity: 0; }
+  }
+  @container source-control (max-width: 215px) {
+    .sc-header, .sc-msg { padding-inline: var(--studio-space-s); }
+    .sc-header h2, .sc-msg textarea { font-size: var(--studio-type-label); }
+    .sc-msg { grid-template-columns: minmax(0, 1fr); }
+    .sc-commit { justify-self: end; }
+    .sc-tools { margin-inline: var(--studio-space-xs); }
+    .sc-views button { padding-inline: var(--studio-space-xs); }
+    .sc-views .sc-icon { display: none; }
+    .sc-files { padding-inline: var(--studio-space-xs); }
+    .sc-group { gap: 2px; padding-inline: 2px; }
+    .sc-group .sc-section-title { font-size: var(--studio-type-label); }
+    .sc-group-action { padding-inline: 2px; }
+    .sc-row, .sc-folder { padding-inline-start: calc(2px + min(calc(var(--sc-depth, 0) * var(--studio-space-s)), 21%)); }
+    .sc-row .sc-file-icon { display: none; }
+    .sc-selection { margin-inline: var(--studio-space-xs); }
+  }
   /* The merge editor's bar: one row per conflict hunk, then the resolve press. */
   #exConflictBar[hidden] { display: none; }
   #exConflictBar { flex: none; padding: 6px 10px; border-bottom: 1px solid var(--border);
@@ -735,7 +847,7 @@
   #scMenu, #actMenu { position: fixed; z-index: 2400; min-width: 180px; padding: 4px;
     background: #0d1420; border: 1px solid var(--border-bright); border-radius: 6px;
     box-shadow: 0 8px 28px rgba(0, 0, 0, .55); display: flex; flex-direction: column; }
-  #scMenu { min-width: 200px; }
+  #scMenu { min-width: min(200px, calc(100vw - 8px)); max-width: calc(100vw - 8px); }
   #scMenu[hidden], #actMenu[hidden] { display: none; }
   #scMenu button, #actMenu button { font: 12px var(--mono); color: var(--text); background: none; border: none;
     border-radius: 4px; padding: 6px 10px; text-align: left; cursor: pointer; }
@@ -937,7 +1049,7 @@
     background: var(--studio-color-inset); border-radius: var(--studio-radius-control);
     box-shadow: inset 0 0 0 var(--studio-border-width) var(--studio-color-control-border);
   }
-  .composer .input-row:has(.dictate:not([hidden])) textarea { background: transparent; border-color: transparent; }
+  .composer .input-row:has(.dictate:not([hidden])) textarea { background: transparent; border-color: transparent; outline: none; }
   .composer textarea {
     flex: 1 1 0; min-width: 0; resize: vertical; font: var(--studio-type-dense)/1.45 var(--studio-font-ui); color: var(--text);
     min-height: 52px; max-height: min(var(--field-max, 340px), calc(10 * 1.45em + 16px));
@@ -948,8 +1060,13 @@
   #composerHome .composer textarea {
     font-size: 14px; padding: 8px 10px; max-height: min(calc(10 * 1.45em + 18px), 40vh);
   }
-  .composer textarea:focus-visible { outline: var(--studio-focus-width) solid var(--accent); outline-offset: var(--studio-focus-offset); }
-  #world .composer :is(textarea, .dictate):focus-visible { outline-width: calc(var(--studio-focus-width) / var(--zoom, 1)); outline-offset: calc(var(--studio-focus-offset) / var(--zoom, 1)); }
+  /* With a mic the row is one field, but the mic keeps its own keyboard focus indicator. */
+  .composer :is(.input-row:has(.dictate:not([hidden])):focus-within,
+    .input-row:not(:has(.dictate:not([hidden]))) textarea:focus-visible, .dictate:focus-visible) {
+    outline: calc(var(--studio-focus-width) / var(--composer-focus-scale, 1)) solid var(--accent);
+    outline-offset: calc(var(--studio-focus-offset) / var(--composer-focus-scale, 1));
+  }
+  #world .composer { --composer-focus-scale: var(--zoom, 1); }
   .composer .dictate {
     display: grid; place-items: center; flex: none; width: 32px; height: 32px; padding: 0; margin: var(--studio-space-xs);
     cursor: pointer; touch-action: none; user-select: none; -webkit-touch-callout: none;
@@ -1115,7 +1232,7 @@
      while it is open. The body is the one scroll container, because a long output or thought is what
      the panel is for. */
   .sheet { position: fixed; inset: 0; z-index: 2200; padding: 40px 24px;
-    background: rgba(1, 4, 9, .66); display: flex; align-items: center; justify-content: center; }
+    background: var(--studio-color-scrim); display: flex; align-items: center; justify-content: center; }
   .sheet[hidden] { display: none; }
   .sheet .panel { display: flex; flex-direction: column; width: min(880px, 100%);
     max-height: 100%; overflow: hidden; background: var(--card);
@@ -1689,14 +1806,12 @@
      The area's own text is transparent so only the colours under it are read, and it keeps the caret and
      the selection visible. The classes on the spans are the board's code colours, above. */
   .tp { position: relative; flex: 1; min-width: 0; min-height: 0; overflow: hidden; background: #0f141b; }
-  /* A textarea is a replaced element, so `inset` alone leaves it at its own rows and columns rather than
-     the panel's. Both layers are given the whole box outright, and every metric that moves a glyph — the
-     box, the padding, the border, the font, the line height, the tab size and the room a scrollbar takes —
-     is written once for the two of them, because the colour and the caret have to land on the same cells. */
+  /* A textarea needs an explicit size to fill the panel. Match the mirror's text metrics so the
+     syntax colours and caret land on the same cells. Only the textarea owns a scroll range. */
   .tp > .tp-code, .tp > .tp-input { position: absolute; inset: 0; box-sizing: border-box; width: 100%;
     height: 100%; margin: 0; border: 0; padding: 8px 10px; font: 13px/20px var(--mono); tab-size: 4;
-    white-space: pre; overflow: auto; scrollbar-gutter: stable; }
-  .tp > .tp-code { overflow: hidden; color: #c9d1d9; pointer-events: none; }
+    white-space: pre; }
+  .tp > .tp-code { overflow: clip; color: #c9d1d9; pointer-events: none; }
   /* The lane under both layers: one tinted block per conflict range, scrolled with the area. It sits
      behind the coloured text, so the block reads as a background and never covers a glyph. */
   .tp > .tp-bg { position: absolute; inset: 0; overflow: hidden; pointer-events: none; }
@@ -1710,9 +1825,9 @@
   .ex-conflict-hunk .hk-jump:hover { color: var(--text); border-color: var(--accent); }
   /* A `<code>` chooses a monospace of the engine's own; the colours are drawn on the panel's font, so
      the one inside the coloured layer inherits it instead of defaulting away from it. */
-  .tp > .tp-code code { font: inherit; }
+  .tp > .tp-code code { display: block; font: inherit; }
   .tp > .tp-input { color: transparent; background: transparent; caret-color: #e6edf3; resize: none; outline: none;
-    -webkit-text-fill-color: transparent; }
+    overflow: auto; scrollbar-gutter: stable; -webkit-text-fill-color: transparent; }
   .tp > .tp-input::selection { background: rgba(56, 139, 253, .4); -webkit-text-fill-color: transparent; }
   .tp > .tp-input:focus-visible { outline: 1px solid var(--accent-dim); outline-offset: -1px; }
   /* A read-only surface has no caret to follow, so the copy is what is left to read. */
@@ -1728,7 +1843,7 @@
        between cards and the map have nothing to say at this width, and every card except the
        open one is hidden rather than drawn. */
     #world { zoom: 1 !important; transform: none !important; left: 0 !important; top: 0 !important; }
-    #world > svg.pred-arrows { display: none; }
+    #world > svg.pred-arrows, .card-link-port { display: none; }
     #world > .card { display: none; }
     #minimap { display: none !important; }
     #empty { display: none; }

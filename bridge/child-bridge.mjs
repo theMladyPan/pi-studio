@@ -83,7 +83,7 @@ const noteTool = defineTool({
 		"Put a note on the user's board. Use it for artifacts worth revisiting or keeping visible: a chart, a note, reusable commands, a todo list, a flowchart, a reminder, or instructions. One-shot answers belong in the thread. Give the card a meaningful title and enough context to stand alone or a clear relation to the conversation or another card. Write the artifact itself, without wording about your reply. One card holds one kind of thing: a chart and the todo for it are two notes. Markdown is rendered; a fenced mermaid block draws a diagram, so a flow, a state machine, a sequence or a tree is mermaid, and a chart with numbers on an axis is a ```chart block, never a hand-written svg. Pass the same key again to revise that note in place, which is how a checklist grows." +
 		(RULES ? ` ${RULES}` : ""),
 	parameters: Type.Object({
-		markdown: Type.String({ description: "Note body in markdown." }),
+		markdown: Type.String({ description: "Note body in Markdown. Put an image on its own line: ![Description](file:assets/preview.png) uses a path relative to the board workspace (not the thread working directory); ![Description](data:image/svg+xml;base64,...) embeds a small image. For charts, use a fenced chart block instead." }),
 		title: Type.Optional(Type.String({ description: "Short card title, for example the step name." })),
 		key: Type.Optional(
 			Type.String({
@@ -119,42 +119,6 @@ const noteTool = defineTool({
 			const said = `${what} board note${params.title ? `: ${params.title}` : ""}${key ? ` (key [[${key}]])` : ""}.`;
 			return {
 				content: [{ type: "text", text: typeof result.report === "string" && result.report ? `${said} ${result.report}` : said }],
-				details: { cardId: result.cardId },
-			};
-		} catch (error) {
-			return failure(error);
-		}
-	},
-});
-
-const sourceTool = defineTool({
-	name: "board_source",
-	label: "Board source",
-	description:
-		"Reveal a file from the workspace in the user's files drawer, with its row selected and scrolled into view, so they read the real file rather than a description of it. Use it when the human asks to see a file. It also leaves a small note card on the board whose one markdown link points at the file: clicking that link reveals the file again. No card ever copies the file's text. A path and line number in the thread are enough when only citing evidence." +
-		(RULES ? ` ${RULES}` : ""),
-	parameters: Type.Object({
-		path: Type.String({ description: "File path, relative to the workspace folder." }),
-		title: Type.Optional(Type.String({ description: "Optional card title, defaults to the file name." })),
-		key: Type.Optional(Type.String({ description: "Stable name for the link card. Defaults to the file path." })),
-		size: Type.Optional(
-			Type.Union(["compact", "normal", "wide", "tall"].map((size) => Type.Literal(size)), {
-				description:
-					"Card size for the form, not for emphasis: 'wide' for a chart or table with more than ten columns or points, 'compact' for a three-line note, 'tall' for a long checklist or trace. Leave it out on almost every card.",
-			}),
-		),
-	}),
-	async execute(_id, params) {
-		if (!attached()) return { content: [{ type: "text", text: DETACHED }] };
-		try {
-			const result = await call("/card/reveal", {
-				path: params.path,
-				...(params.title ? { title: params.title } : {}),
-				...(params.key ? { key: params.key } : {}),
-				...(params.size ? { size: params.size } : {}),
-			});
-			return {
-				content: [{ type: "text", text: `Revealed ${result.path ?? params.path} in the files drawer, with a link card for it.` }],
 				details: { cardId: result.cardId },
 			};
 		} catch (error) {
@@ -413,12 +377,15 @@ const collectTool = defineTool({
 	name: "board_collect",
 	label: "Free merged children",
 	description:
-		"Ask the board to free the worktrees and branches of the children you spawned whose work you have already merged or otherwise brought in. Each child that goes takes its thread, its closed card and its transcript with it, so its conversation cannot be reopened: this cannot be undone from here. The board only frees what it can prove is integrated, and answers with what it kept and why. A retired tree is wiped clean, so only what the child committed survives: commit what you want to keep before the child finishes.",
-	parameters: Type.Object({}),
-	async execute(_id, _params) {
+		"After integrating work from children you spawned, call this before your final reply. An empty call collects eligible children; childId limits the call to one. Collection permanently removes the card, transcript, worktree and branch. Read the kept reasons and retry if a child is still exiting. If only leftover files block cleanup and you can discard them, use force: true with that child's full ID. Force still requires Git to verify the committed work is integrated. If proof fails, leave the child for the human to review in the board's trash preview.",
+	parameters: Type.Object({
+		childId: Type.Optional(Type.String({ description: "Full child ID returned by board_thread. Required for force." })),
+		force: Type.Optional(Type.Boolean({ description: "Permanently discard leftover local files in this one child's worktree after Git proves its commit is integrated." })),
+	}, { additionalProperties: false }),
+	async execute(_id, params) {
 		if (!attached()) return { content: [{ type: "text", text: DETACHED }] };
 		try {
-			const result = await call("/thread/collect", {});
+			const result = await call("/thread/collect", params);
 			const removed = Array.isArray(result.removed) ? result.removed : [];
 			const kept = Array.isArray(result.kept) ? result.kept : [];
 			const named = (one) => one.title ?? one.id;
@@ -426,11 +393,13 @@ const collectTool = defineTool({
 				? `Freed ${removed.length} of this thread's children: ${removed.map(named).join(", ")}.`
 				: kept.length
 					? "Nothing was freed."
-					: "Nothing was freed: this thread has no closed child to collect.";
-			const held = kept.length
-				? ` Kept ${kept.length}: ${kept.map((one) => `${named(one)} (${one.reason})`).join("; ")}.`
-				: "";
-			return { content: [{ type: "text", text: `${freed}${held}` }], details: { removed, kept } };
+					: "Nothing was freed: this thread has no finished child ready to collect.";
+			const held = kept.map((one) => `Kept ${named(one)} [${one.id}]: ${one.reason}.`);
+			const receipts = removed.flatMap((one) => [
+				...(one.discardedChanges ? [`Discarded ${one.discardedChanges} uncommitted change(s) in ${named(one)}.`] : []),
+				...(one.warning ? [`Cleanup incomplete for ${named(one)}: ${one.warning}`] : []),
+			]);
+			return { content: [{ type: "text", text: [freed, ...held, ...receipts].join("\n") }], details: { removed, kept } };
 		} catch (error) {
 			return failure(error);
 		}
@@ -505,18 +474,21 @@ const boardStatusTool = defineTool({
 	name: "get_board_status",
 	label: "Board status",
 	description:
-		"Read what every thread on this board is doing right now: the phase each running thread reported and a note where it left one. Pull it before a merge, rebase or other operation that touches every worktree — the first-message board status is stale by then. Running children carry no tools, so they read by their role and are marked default. A settled thread appears only with the error or the stop that ended it.",
-	parameters: Type.Object({}),
-	async execute(_id, _params) {
+		"Read what every thread on this board is doing right now: the phase each running thread reported and a note where it left one. Pull it before a merge, rebase or other operation that touches every worktree — the first-message board status is stale by then. Running children carry no tools, so they read by their role and are marked default. A settled thread appears only with the error or the stop that ended it. Also reads human-authored links between cards.",
+	parameters: Type.Object({
+		linkOffset: Type.Optional(Type.Integer({ minimum: 0, description: "Start at a later page of manual links. Use the nextLinkOffset from the previous result." })),
+	}),
+	async execute(_id, params) {
 		if (!attached()) return { content: [{ type: "text", text: DETACHED }] };
 		try {
-			const result = await call("/thread/board-status", {});
+			const result = await call("/thread/board-status", params);
 			const threads = Array.isArray(result.threads) ? result.threads : [];
-			if (!threads.length) return { content: [{ type: "text", text: "Nobody is mid-phase on this board." }], details: result };
 			const lines = threads.map(
 				(one) => `- ${one.threadId.slice(0, 8)} — ${one.title || "this thread"} (${one.status})${one.reported ? ` · ${ageOf(one.at)}` : " (default)"}${one.note ? ` — ${String(one.note).replace(/\s+/g, " ").slice(0, 140)}` : ""}`,
 			);
-			return { content: [{ type: "text", text: `The board's phases:\n${lines.join("\n")}` }], details: result };
+			const phases = lines.length ? `The board's phases:\n${lines.join("\n")}` : "Nobody is mid-phase on this board.";
+			const more = result.nextLinkOffset === undefined ? "" : `More board links: call get_board_status with linkOffset: ${result.nextLinkOffset}.`;
+			return { content: [{ type: "text", text: [phases, result.links, more].filter(Boolean).join("\n\n") }], details: result };
 		} catch (error) {
 			return failure(error);
 		}
@@ -527,7 +499,6 @@ const boardStatusTool = defineTool({
 export default function boardBridge(pi) {
 	if (!attached()) return;
 	pi.registerTool(noteTool);
-	pi.registerTool(sourceTool);
 	pi.registerTool(htmlTool);
 	pi.registerTool(askTool);
 	pi.registerTool(threadTool);

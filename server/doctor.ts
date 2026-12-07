@@ -2,12 +2,8 @@
  * `pi-studio doctor`: what this copy needs to be whole, what was found on this machine, and the fix
  * for each part that is not there.
  *
- * Three parts sit outside this app, and each one goes dark on its own when it is missing: the Node
- * that runs the app, git for every repository feature, and the pi that every thread is started with.
- * They were checked in three places — the installer's warnings, the page that needed them, and the
- * browser console — and none of them was the place a human looks after installing. This is that
- * place: one list, the same wording for the installer and for the command, and the exact command
- * that closes each gap.
+ * Node, git and pi determine the verdict. The optional checks explain why specific features may
+ * be unavailable without treating those gaps as a failed setup.
  *
  * It answers with a report rather than printing as it goes, because both callers want it: the
  * launcher prints it, and the installer prints the very same report after it writes the copy.
@@ -17,16 +13,22 @@ import { readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { piCli } from "./child/pi-cli.ts";
+import { discoverRuntimes } from "./kontainer/socket.ts";
+import type { DiscoverOptions } from "./kontainer/socket.ts";
 import { programOnPath, REPO_DIR } from "./paths.ts";
+import { findChromeOnPath } from "./pdf/chrome.ts";
+import { helperHere } from "./terminal.ts";
 
 /** One part of the machine this app leans on, and what to do when it is not there. */
 export type DoctorPart = {
-	/** The name the report prints, one word: `node`, `git`, `pi`. */
+	/** The name the report prints, one word. */
 	part: string;
 	ok: boolean;
+	/** Advisory only: this part does not affect the verdict. */
+	optional?: true;
 	/** What was found, in one line, in words a human reads once. */
 	detail: string;
-	/** The fix, ready to paste, when `ok` is false. Empty when nothing is missing. */
+	/** What to do when `ok` is false. Empty when nothing is missing. */
 	fix: string;
 };
 
@@ -159,26 +161,62 @@ function piPart(): DoctorPart {
 	return { part: "pi", ok: true, detail: `pi at ${short(found)}`, fix: "" };
 }
 
-/** Every part, in the order the report prints them: what starts the app, then what it uses. */
-export function collectReport(): DoctorReport {
-	const parts = [nodePart(), gitPart(), piPart()];
-	return { ok: parts.every((part) => part.ok), version: appVersion(), root: REPO_DIR, parts };
+function kontainerPart(discovery?: DiscoverOptions): DoctorPart {
+	const runtimes = discoverRuntimes(discovery);
+	if (runtimes.length === 0) return {
+		part: "kontainer", optional: true, ok: false,
+		detail: "no Docker or Podman Unix socket found; the Kontainer drawer cannot show live containers",
+		fix: "enable the Docker or Podman Unix socket for this user, or set DOCKER_HOST=unix:///path/to/socket for a custom socket",
+	};
+	const paths = runtimes.map((runtime, index) => runtime.label + (index === 0 ? " (default)" : ""));
+	return {
+		part: "kontainer", optional: true, ok: true,
+		detail: `Unix ${paths.length === 1 ? "socket" : "sockets"} found: ${paths.join("; ")}`, fix: "",
+	};
+}
+
+function pdfPart(): DoctorPart {
+	const browser = findChromeOnPath();
+	if (browser) return { part: "pdf", optional: true, ok: true, detail: `browser for Markdown PDF figures at ${short(browser)}`, fix: "" };
+	return {
+		part: "pdf", optional: true, ok: false,
+		detail: "no supported browser on PATH; text PDFs still work, but charts and diagrams fall back to descriptions",
+		fix: "install Chromium or another supported browser (Chrome, Edge, or Brave) and put it on PATH",
+	};
+}
+
+function terminalPart(): DoctorPart {
+	const found = helperHere();
+	if (found) return { part: "terminal", optional: true, ok: true, detail: `PTY helper at ${short(found.path)}`, fix: "" };
+	return {
+		part: "terminal", optional: true, ok: false,
+		detail: "no PTY helper on PATH; the terminal drawer cannot start a shell",
+		fix: "install util-linux (for script) or socat and put the helper on PATH",
+	};
+}
+
+/** Every part, in the order the report prints them: required first, then optional. */
+export function collectReport(socketDiscovery?: DiscoverOptions): DoctorReport {
+	const required = [nodePart(), gitPart(), piPart()];
+	const parts = [...required, kontainerPart(socketDiscovery), pdfPart(), terminalPart()];
+	return { ok: required.every((part) => part.ok), version: appVersion(), root: REPO_DIR, parts };
 }
 
 /**
  * The report as a human reads it: one line per part, its fix underneath when there is one, and a last
- * line that says whether anything needs doing. The missing parts are counted rather than described
- * twice, so the closing line stays one sentence however many are dark.
+ * line that says whether the required parts are present.
  */
 export function formatReport(report: DoctorReport): string {
 	const lines = [`pi-studio ${report.version} at ${short(report.root)}`];
 	for (const part of report.parts) {
-		lines.push(`  ${part.ok ? "ok     " : "missing"} ${part.part.padEnd(5)} ${part.detail}`);
+		const label = part.optional ? `${part.part} (optional)` : part.part.padEnd(5);
+		lines.push(`  ${part.ok ? "ok     " : "missing"} ${label} ${part.detail}`);
 		if (!part.ok && part.fix) lines.push(`          fix: ${part.fix}`);
 	}
-	const missing = report.parts.filter((part) => !part.ok).map((part) => part.part);
+	const missing = report.parts.filter((part) => !part.ok && !part.optional).map((part) => part.part);
 	if (missing.length === 0) {
-		lines.push("everything this copy leans on is here; run pi-studio to start");
+		const ready = report.parts.every((part) => part.ok) ? "everything this copy leans on is here" : "all required dependencies are here";
+		lines.push(`${ready}; run pi-studio to start`);
 	} else {
 		const counted = `${missing.join(", ")} ${missing.length === 1 ? "is" : "are"} missing`;
 		// Without a Node there is no app to start, so the closing line must not promise a board.
@@ -191,11 +229,10 @@ export function formatReport(report: DoctorReport): string {
 }
 
 /**
- * Print the report, and answer whether everything is there. The launcher turns that answer into its
- * exit code, so a script can ask "is this machine whole?" without reading the English above it.
+ * Print the report and return an exit code based on the required checks alone.
  */
-export function runDoctor(flags: { json?: unknown } = {}): number {
-	const report = collectReport();
+export function runDoctor(flags: { json?: unknown } = {}, socketDiscovery?: DiscoverOptions): number {
+	const report = collectReport(socketDiscovery);
 	console.log(flags.json ? JSON.stringify(report, null, 2) : formatReport(report));
 	return report.ok ? 0 : 1;
 }

@@ -57,6 +57,7 @@ const EXPECTED_TOKENS: Record<string, string> = {
 	"--studio-color-raised": "#1c2128",
 	"--studio-color-inset": "#090d13",
 	"--studio-color-surface-hover": "#21262d",
+	"--studio-color-scrim": "rgb(1 4 9 / .66)",
 	"--studio-color-divider": "#30363d",
 	"--studio-color-divider-emphasis": "#3d444d",
 	"--studio-color-control-border": "#657285",

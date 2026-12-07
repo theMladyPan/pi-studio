@@ -23,7 +23,8 @@ import { boardMeta, cardsFor } from "./cards.ts";
 import { closedCards } from "./bus.ts";
 import { BUILTIN_TOOLS, CHILD_EXTENSIONS, THINKING_LEVELS, modelCatalog, readScope, resolveScope, saidScopeProblems } from "./models.ts";
 import { onDefaults, onForgetWorkspace, onOpenWorkspace, onPickFile, onPickFolder, onScratchEmpty, onSettingsAudio, onSettingsOpenAiKey, onSettingsDefaults, onSettingsGeneral, onSettingsTlsGenerate } from "./routes/crossroads.ts";
-import { onBrowse, onEdit, onHtml, onHtmlBridge, onNote, onPrograms, onRename, onReveal } from "./routes/board/content.ts";
+import { onBrowse, onEdit, onHtml, onHtmlBridge, onNote, onPrograms, onRename } from "./routes/board/content.ts";
+import { onCardLink } from "./routes/board/links.ts";
 import { onFileCopy, onFileDelete, onFileMove, onFileNew, onFileRaw, onFileRead, onFileRename, onFileWrite, onFilesFind, onFilesList, onFilesReplace, onFilesSearch } from "./routes/board/files.ts";
 import { rowWithThought } from "./thought.ts";
 import { sessionFile, sessionImage, transcriptOf } from "./session.ts";
@@ -45,7 +46,7 @@ import { onGitInit, onGitMsg, onGitPage } from "./routes/gitgraph.ts";
 import { onPluginRegistry, onPluginReload, onVisualFile, onVisualPanels, onVisualRequest, VISUAL_PREFIX } from "./routes/plugins.ts";
 import { onKontainerAction, onKontainerDetail, onKontainerDf, onKontainerEvents, onKontainerState, onKontainerStats } from "./routes/kontainer.ts";
 import { onCommand } from "./routes/board/command.ts";
-import { onSourceControlCommit, onSourceControlConflict, onSourceControlContinue, onSourceControlDiff, onSourceControlDiscard, onSourceControlFileAtHead, onSourceControlIgnore, onSourceControlMessage, onSourceControlResolve, onSourceControlStage, onSourceControlStatus, onSourceControlUnstage } from "./routes/board/source-control.ts";
+import { onSourceControlCommit, onSourceControlConflict, onSourceControlContinue, onSourceControlDiff, onSourceControlDiscard, onSourceControlDiscardPreview, onSourceControlFileAtHead, onSourceControlIgnore, onSourceControlMessage, onSourceControlResolve, onSourceControlStage, onSourceControlStatus, onSourceControlUnstage } from "./routes/board/source-control.ts";
 import { attachTerminal, stopAllTerminals, terminalSize } from "./terminal.ts";
 import { logPluginLine, tapDaemon } from "./logs.ts";
 import { onLog, onLogs, onLogsStream } from "./routes/logs.ts";
@@ -68,7 +69,7 @@ export { token };
 
 
 /** The routes a child may reach. Everything else on this daemon belongs to the human. */
-export const THREAD_ROUTES = new Set(["/card/note", "/card/html", "/card/reveal", "/card/ask", "/thread/spawn", "/thread/wait", "/thread/status", "/thread/board-status", "/thread/collect", "/skill", "/close", "/log"]);
+export const THREAD_ROUTES = new Set(["/card/note", "/card/html", "/card/ask", "/thread/spawn", "/thread/wait", "/thread/status", "/thread/board-status", "/thread/collect", "/skill", "/close", "/log"]);
 
 
 
@@ -251,6 +252,7 @@ function startLiveStream(req, socket, head) {
 	send(new Set([client]), {
 		type: "snapshot",
 		cards: cardsFor(board),
+		cardLinks: board.cardLinks,
 		closed: closedCards(board),
 		activity: board.activity,
 		meta: boardMeta(board),
@@ -574,6 +576,7 @@ function requestHandler(req, res) {
 			send(new Set([res]), {
 				type: "snapshot",
 				cards: cardsFor(board),
+				cardLinks: board.cardLinks,
 				closed: closedCards(board),
 				activity: board.activity,
 				meta: boardMeta(board),
@@ -826,7 +829,7 @@ function requestHandler(req, res) {
 			const { commands, trouble } = await commandList(board, thread ? workdirOf(board, thread) : board.folder, url.searchParams.get("fresh") === "1");
 			// A probe that failed is a 200 with no commands and the reason in `trouble`: the menu says what went
 			// wrong, where an error status would read as a daemon that has no such route.
-			answer(res, 200, { commands: forMenu(commands), trouble });
+			answer(res, 200, { commands: forMenu(commands, Boolean(thread)), trouble });
 			return;
 		}
 		if (req.method === "GET" && url.pathname === "/prompts") {
@@ -860,6 +863,7 @@ function requestHandler(req, res) {
 				workspace: describeWorkspace({ id: board.id, folder: board.folder, name: board.name, openedAt: 0 }),
 				threads: [...board.threads.values()].map(({ token: _token, ...thread }) => ({ ...thread, live: board.children.has(thread.id) })),
 				cards: cardsFor(board),
+				cardLinks: board.cardLinks,
 				closed: closedCards(board),
 				activity: board.activity,
 				meta: boardMeta(board),
@@ -1018,7 +1022,6 @@ function requestHandler(req, res) {
 				"/mode": onMode,
 				"/card/note": onNote,
 				"/card/html": onHtml,
-				"/card/reveal": onReveal,
 				// An html card's frame asks through the board page, with the human's session, so this one is
 				// not in THREAD_ROUTES: a child may draw a card, and may not relay for one.
 				"/card/html/bridge": onHtmlBridge,
@@ -1030,6 +1033,7 @@ function requestHandler(req, res) {
 				"/card/ask": onAsk,
 				"/edit": onEdit,
 				"/rename": onRename,
+				"/card/link": onCardLink,
 				"/answer": onAnswer,
 				// The human's clock on a question they are reading. Not in THREAD_ROUTES: a child may ask, and may
 				// not take the stopwatch off its own question.
@@ -1070,7 +1074,7 @@ function requestHandler(req, res) {
 				// One message from the Git Graph page, answered with the replies it earned. Not in THREAD_ROUTES:
 				// this route runs git in the human's checkouts, and a child reports in its last message instead.
 				"/git/msg": onGitMsg,
-				// The source control drawer's four changes. None is in THREAD_ROUTES: a child reports in
+				// Source control actions are not in THREAD_ROUTES: a child reports in
 				// its last message instead of staging or committing in the human's checkout.
 				"/source-control/stage": onSourceControlStage,
 				"/source-control/unstage": onSourceControlUnstage,
@@ -1078,6 +1082,7 @@ function requestHandler(req, res) {
 				"/source-control/message": onSourceControlMessage,
 				"/source-control/resolve": onSourceControlResolve,
 				"/source-control/continue": onSourceControlContinue,
+				"/source-control/discard/preview": onSourceControlDiscardPreview,
 				"/source-control/discard": onSourceControlDiscard,
 				"/source-control/ignore": onSourceControlIgnore,
 				// The kontainer drawer's one change: compose, build, tag, push, pull and prune. None is in

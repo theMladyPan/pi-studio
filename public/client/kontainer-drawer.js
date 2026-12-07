@@ -5,6 +5,7 @@
  * daemon, refreshed over SSE plus the stats cadence the human picked (Eco/Balanced/Live).
  */
 import { bindDragHeight, createDetailSheet, createSlidingDrawer, detailSection } from "./drawer-common.js";
+import { setConfirmationHotkeys } from "./dialog-hotkeys.js";
 
 export function createKontainerDrawer({ workspace, typingSomewhere, openTerminalCommand, openWorkspaceFile }) {
   const drawer = document.getElementById("kontainerDrawer");
@@ -65,7 +66,7 @@ export function createKontainerDrawer({ workspace, typingSomewhere, openTerminal
       <div class="k-tools-menu" id="kToolsMenu" hidden role="menu"></div>
       <div class="k-ctx-menu" id="kCtxMenu" hidden role="menu" aria-label="node actions"></div>
     </div>
-    <div class="k-sheet-backdrop" id="kSheet" hidden><div class="k-sheet-panel" role="dialog" aria-modal="true">
+    <div class="k-sheet-backdrop" id="kSheet" hidden><div class="k-sheet-panel" role="dialog" aria-modal="true" tabindex="-1">
       <div class="k-sheet-head"><span class="k-sheet-title" id="kSheetTitle"></span><span class="k-grow"></span><button class="k-insp-close" id="kSheetClose" type="button" title="close (esc)">×</button></div>
       <div class="k-sheet-body" id="kSheetBody"></div><div class="k-sheet-foot" id="kSheetFoot"></div>
     </div></div>
@@ -100,6 +101,7 @@ export function createKontainerDrawer({ workspace, typingSomewhere, openTerminal
   const containers = () => topo().containers || [];
   const wiring = () => topo().wiring || { ports: [], networks: [], volumes: [] };
   const summary = () => topo().summary || {};
+  const activeRuntime = () => state.data?.runtimes?.find((r) => r.id === state.data.activeRuntime);
   const findImage = (id) => images().find((i) => i.id === id);
   const findCtr = (id) => containers().find((c) => c.id === id);
   // Recognized workspace sources (Sources stratum). Older payloads carry only the file lists,
@@ -553,13 +555,16 @@ export function createKontainerDrawer({ workspace, typingSomewhere, openTerminal
       { sep: true },
     ];
     if (src.kind === "compose") {
+      const runtime = activeRuntime();
+      const podman = runtime?.kind === "podman";
+      const engine = runtime ? { runtime: runtime.id, runtimeSocket: runtime.socketPath } : {};
       // A verb family is one parent row; the flags live one level down. The first
       // child of each family is what the flat menu used to do, so nothing moves.
       items.push(
         { id: "up", label: "compose up", hint: "four ways to start this stack", children: [
           { id: "upDetached", label: "up -d", hint: "start detached (background); builds only if an image is missing, an edited Dockerfile is not rebuilt", run: run({ action: "compose.up", file: src.relPath }, "compose up") },
-          { id: "upDetachedBuild", label: "up -d --build", hint: "rebuild images from the Dockerfile, then start detached; picks up Dockerfile edits, slower", run: run({ action: "compose.up", file: src.relPath, build: true }, "compose up (built)") },
-          { id: "upBuildAttached", label: "up --build ↗", hint: "rebuild, then start attached (foreground) in the terminal; stopping the command stops the stack", run: () => execToTerminal({ mode: "compose-up", composeFile: src.relPath, build: true }) },
+          { id: "upDetachedBuild", label: podman ? "rebuild & replace (-d)" : "up -d --build", hint: podman ? "rebuild and recreate all containers in the background; changes made inside those containers are lost" : "rebuild images from the Dockerfile, then start detached", run: run({ action: "compose.up", file: src.relPath, build: true, ...engine }, "compose up (built)") },
+          { id: "upBuildAttached", label: podman ? "rebuild & replace ↗" : "up --build ↗", hint: podman ? "recreate all containers after rebuilding; changes made inside those containers are lost. Stopping the command stops the stack" : "rebuild, then start attached (foreground) in the terminal; stopping the command stops the stack", run: () => execToTerminal({ mode: "compose-up", composeFile: src.relPath, build: true, ...engine }) },
           { id: "upAttached", label: "up ↗", hint: "start attached (foreground) in the terminal, without rebuilding", run: () => execToTerminal({ mode: "compose-up", composeFile: src.relPath }) },
         ] },
         { id: "restart", label: "compose restart", hint: "restart the running stack containers in place", run: run({ action: "compose.restart", file: src.relPath }, "compose restarted") },
@@ -1259,14 +1264,47 @@ export function createKontainerDrawer({ workspace, typingSomewhere, openTerminal
   }
 
   /* ---------- sheets & tools ---------- */
+  const pendingPrunes = new Set();
   function openSheet(tool, preset) {
     toolsMenu.hidden = true; toolsBtn.setAttribute("aria-expanded", "false");
+    const pruneTarget = tool === "prune" ? (preset?.target === "volumes" ? "volumes" : "images") : null;
+    const pruneRuntime = pruneTarget ? activeRuntime() : null;
+    if (pruneTarget && !pruneRuntime) { toast("no active container engine to prune"); return; }
+    if (pendingPrunes.has(pruneTarget)) { toast(`already pruning ${pruneTarget}`); return; }
     const title = $("kSheetTitle"), body = $("kSheetBody"), foot = $("kSheetFoot");
+    const dialog = sheet.querySelector('[role="dialog"]');
+    setConfirmationHotkeys(dialog, null);
+    dialog.onkeydown = null;
     body.replaceChildren(); foot.replaceChildren();
     const close = () => { sheet.hidden = true; };
     const cancel = actBtn("cancel", "", close);
     const out = el("div", "k-log-box k-out", ""); out.hidden = true;
-    const finish = (primary, fn) => { foot.append(cancel, actBtn(primary, "k-primary", async () => { try { out.hidden = false; out.textContent = "working…"; const r = await fn(); if (r != null) out.textContent = typeof r === "string" ? r : JSON.stringify(r, null, 2); } catch (e) { out.hidden = false; out.classList.add("k-err"); out.textContent = e.message; } })); };
+    const finish = (primary, fn) => {
+      const confirm = actBtn(primary, "k-primary", async () => {
+        confirm.disabled = true;
+        if (pruneTarget) {
+          pendingPrunes.add(pruneTarget);
+          cancel.focus();
+        }
+        try {
+          out.hidden = false;
+          out.textContent = "working…";
+          const r = await fn();
+          if (r != null) out.textContent = typeof r === "string" ? r : JSON.stringify(r, null, 2);
+          // Reopen the sheet after a successful prune to see the refreshed list.
+          if (!pruneTarget) confirm.disabled = false;
+        } catch (e) {
+          out.hidden = false;
+          out.classList.add("k-err");
+          out.textContent = e.message;
+          confirm.disabled = false;
+        } finally {
+          if (pruneTarget) pendingPrunes.delete(pruneTarget);
+        }
+      });
+      foot.append(cancel, confirm);
+      return confirm;
+    };
     const field = (label, id, value, list) => {
       const wrap = el("div"); wrap.append(el("label", "k-field-label", label));
       const input = el("input", "k-field"); input.id = id; input.value = value ?? "";
@@ -1304,26 +1342,50 @@ export function createKontainerDrawer({ workspace, typingSomewhere, openTerminal
         actBtn("push", "", async () => { try { out.hidden = false; await postAction({ action: "image.push", image: q.value.trim() }, `pushed ${q.value}`); } catch (e) { out.hidden = false; out.classList.add("k-err"); out.textContent = e.message; } }),
         actBtn("login", "k-primary", async () => { try { out.hidden = false; await postAction({ action: "registry.login", server: loginServer.value.trim(), username: loginUser.value.trim(), password: loginPass.value }, "logged in"); } catch (e) { out.hidden = false; out.classList.add("k-err"); out.textContent = e.message; } }));
     } else if (tool === "prune") {
-      // The sheet prunes one kind of thing: unused images unless the volume menu asks for volumes.
-      const target = preset?.target === "volumes" ? "volumes" : "images";
-      const unused = target === "volumes"
+      const podmanImages = pruneTarget === "images" && pruneRuntime.kind === "podman";
+      title.textContent = podmanImages ? "housekeeping · prune old dangling images" : `housekeeping · prune unused ${pruneTarget}`;
+      const note = el("div", null, podmanImages
+        ? `${pruneRuntime.label}: remove old untagged images that no container uses. Podman may also remove unused parent layers. This can affect build cache in other workspaces and cannot be undone.`
+        : `The container engine decides which unused ${pruneTarget} to remove across the whole engine, including outside this workspace. This cannot be undone.`);
+      note.style.color = "var(--k-muted)";
+      body.append(note);
+      let age;
+      if (podmanImages) {
+        age = el("select", "k-field"); age.id = "kPruneAge";
+        for (const [hours, label] of [[1, "1 hour"], [24, "1 day"], [168, "7 days"], [720, "30 days"]]) {
+          const option = el("option", null, label); option.value = String(hours); age.append(option);
+        }
+        age.value = "168";
+        const label = el("label", "k-field-label", "Remove images older than"); label.htmlFor = age.id;
+        body.append(label, age);
+      }
+      // The drawer can only show candidates in its current view, especially for volumes.
+      const shown = podmanImages ? [] : pruneTarget === "volumes"
         ? (wiring().volumes || []).filter((v) => v.kind === "volume" && !(v.containerIds || []).length)
         : images().filter(isUnusedImg);
-      title.textContent = target === "volumes" ? "housekeeping · prune unused volumes" : "housekeeping · prune unused";
-      // The topology only carries volumes a container mounts, so a count of them would always read
-      // zero however many dangling volumes the engine holds. The sheet names what Docker will do instead.
-      const note = el("div", null, target === "volumes"
-        ? "Docker will remove anonymous and unused volumes not referenced by any container. This cannot be undone."
-        : unused.length
-          ? `Reclaim ${fmtBytes(unused.reduce((a, i) => a + reclaimBytes(i), 0))} from ${unused.length} unused image(s). Running containers are never touched.`
-          : "Nothing to prune — workspace is clean.");
-      note.style.color = "var(--k-muted)"; body.append(note);
-      const list = el("div", "k-kv-list");
-      if (target === "volumes") unused.forEach((v) => list.append(kvRow(v.destination || "—", v.source || v.id)));
-      else unused.forEach((i) => list.append(kvRow(`${fmtBytes(reclaimBytes(i))} · ${fmtDate(i.created)}`, `${i.repo || "<none>"}:${i.tag || "<none>"} (${i.shortId || i.id})`)));
-      body.append(list, out);
-      finish(target === "volumes" ? "prune unused volumes" : `prune ${unused.length} image(s)`,
-        () => postAction({ action: "prune", target }, target === "volumes" ? "pruned unused volumes" : "pruned unused images"));
+      if (shown.length) {
+        const list = el("div", "k-kv-list");
+        if (pruneTarget === "volumes") shown.forEach((v) => list.append(kvRow(v.destination || "—", v.source || v.id)));
+        else shown.forEach((i) => list.append(kvRow(`${fmtBytes(reclaimBytes(i))} · ${fmtDate(i.created)}`, `${i.repo || "<none>"}:${i.tag || "<none>"} (${i.shortId || i.id})`)));
+        body.append(el("div", "k-field-label", "Unused items shown in this view"), list);
+      }
+      body.append(out);
+      const runPrune = async () => {
+        const payload = { action: "prune", target: pruneTarget, runtime: pruneRuntime.id, runtimeSocket: pruneRuntime.socketPath };
+        if (!age) return postAction(payload, `pruned unused ${pruneTarget}`);
+        const result = await postAction({ ...payload, olderThanHours: Number(age.value) }, "prune old dangling images");
+        return `Podman reclaimed ${fmtBytes(result.reclaimedBytes)}.`;
+      };
+      const confirm = finish(podmanImages ? "prune old dangling images" : `prune unused ${pruneTarget}`, runPrune);
+      setConfirmationHotkeys(dialog, { confirm, cancel });
+      dialog.onkeydown = (event) => {
+        if (event.key !== "Tab") return;
+        event.preventDefault();
+        const stops = [$("kSheetClose"), age, cancel, confirm].filter((control) => control && !control.disabled);
+        const at = stops.indexOf(document.activeElement);
+        const step = event.shiftKey ? -1 : 1;
+        stops[at < 0 ? (event.shiftKey ? stops.length - 1 : 0) : (at + step + stops.length) % stops.length].focus();
+      };
     } else if (tool === "df") {
       title.textContent = "system df";
       body.append(out);
@@ -1333,7 +1395,8 @@ export function createKontainerDrawer({ workspace, typingSomewhere, openTerminal
         .catch((e) => { out.hidden = false; out.classList.add("k-err"); out.textContent = e.message; });
     }
     sheet.hidden = false;
-    body.querySelector("input")?.focus();
+    if (tool === "prune") cancel.focus();
+    else body.querySelector("input")?.focus();
   }
   $("kSheetClose").onclick = () => { sheet.hidden = true; };
   sheet.addEventListener("click", (e) => { if (e.target === sheet) sheet.hidden = true; });
@@ -1353,7 +1416,9 @@ export function createKontainerDrawer({ workspace, typingSomewhere, openTerminal
     item("pull / push / search…", "r", () => openSheet("registry"));
     item("registry login…", "", () => openSheet("registry"));
     sep(); section("Housekeeping");
-    item("prune unused images", fmtBytes(images().filter(isUnusedImg).reduce((a, i) => a + reclaimBytes(i), 0)), () => openSheet("prune"), true);
+    const podman = activeRuntime()?.kind === "podman";
+    item(podman ? "prune old dangling images…" : "prune unused images",
+      podman ? "shared store" : fmtBytes(images().filter(isUnusedImg).reduce((a, i) => a + reclaimBytes(i), 0)), () => openSheet("prune"), true);
     item("disk usage (system df)", "", () => openSheet("df"));
   }
   toolsBtn.onclick = (e) => { e.stopPropagation(); buildToolsMenu(); const opening = toolsMenu.hidden; toolsMenu.hidden = !opening; toolsBtn.setAttribute("aria-expanded", String(opening)); };
@@ -1433,6 +1498,7 @@ export function createKontainerDrawer({ workspace, typingSomewhere, openTerminal
     afterClose() {
       // The menu is a page element now, so the roll has to take it down itself.
       scrim.hidden = true; stopLive(); ctxClose(); taskDetail.hide();
+      sheet.hidden = true;
       if (!panelNameBefore) return;
       panelName.textContent = panelNameBefore.text;
       panelName.hidden = panelNameBefore.hidden;
@@ -1455,7 +1521,7 @@ export function createKontainerDrawer({ workspace, typingSomewhere, openTerminal
   window.addEventListener("keydown", (event) => {
     if (!sliding.isOpen()) return;
     if (event.key === "Escape" && handleEscape()) { event.preventDefault(); event.stopPropagation(); return; }
-    if (event.key === "/" && !typingSomewhere()) { event.preventDefault(); searchInput.focus(); }
+    if (event.key === "/" && sheet.hidden && !typingSomewhere()) { event.preventDefault(); searchInput.focus(); }
   }, true);
 
   function render() { renderBar(); renderTopology(); renderInspector(false); }

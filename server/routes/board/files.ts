@@ -57,6 +57,7 @@ import {
 	constants as fsConstants,
 	createReadStream,
 	fchmodSync,
+	fstatSync,
 	fsyncSync,
 	lstatSync,
 	mkdirSync,
@@ -1521,14 +1522,15 @@ export async function onFileRead(url: URL, res: ServerResponse, board: BoardFold
  * The type comes from the name and is pinned with `nosniff`: a file called `page.png` that holds HTML
  * is decoded as a picture and fails as one, rather than being sniffed into a page. Vector graphics get
  * a sandbox of their own, because an SVG opened as a document can carry a script and this one is only
- * ever meant to be drawn.
+ * ever meant to be drawn. Downloads serve any regular file as an attachment, with its original name.
  */
 export async function onFileRaw(req: IncomingMessage, url: URL, res: ServerResponse, board: BoardFolder): Promise<void> {
 	const root = realRoot(board);
 	if (!root) return void fail(res, 409, `no such folder: ${board.folder}`);
 	const wanted = normalizeRel(url.searchParams.get("path"));
 	if ("error" in wanted) return void fail(res, 400, wanted.error);
-	const type = previewType(wanted.rel);
+	const download = url.searchParams.get("download") === "1";
+	const type = download ? "application/octet-stream" : previewType(wanted.rel);
 	if (!type) return void fail(res, 415, `${wanted.rel} cannot be previewed here`);
 	const leaf = leafOf(root, wanted.rel);
 	if ("error" in leaf) return void fail(res, 409, leaf.error);
@@ -1544,46 +1546,61 @@ export async function onFileRaw(req: IncomingMessage, url: URL, res: ServerRespo
 		return void fail(res, 404, `no such file: ${wanted.rel}`);
 	}
 	if (!inside(root, real)) return void fail(res, 409, `${wanted.rel} is outside the workspace`);
-	let stat: Stats;
+	if (download && relativeRel(root, real).split("/").includes(".git")) {
+		return void fail(res, 409, "the repository's own folder is not part of the explorer");
+	}
+	let fd: number | undefined;
 	try {
-		stat = statSync(real);
+		const entry = lstatSync(real);
+		if (!entry.isFile()) return void fail(res, 404, `${wanted.rel} is not a file`);
+		fd = openSync(real, fsConstants.O_RDONLY | fsConstants.O_NOFOLLOW | fsConstants.O_NONBLOCK);
+		const stat = fstatSync(fd);
+		// Check the open file before using it. The stream must never open the pathname again.
+		if (!stat.isFile() || stat.dev !== entry.dev || stat.ino !== entry.ino || realpathSync(leaf.abs) !== real) {
+			return void fail(res, 409, `${wanted.rel} changed while opening it`);
+		}
+		const headers: Record<string, string> = {
+			"Content-Type": type,
+			"Cache-Control": "no-store",
+			"X-Content-Type-Options": "nosniff",
+			"Accept-Ranges": "bytes",
+		};
+		if (download) {
+			const name = encodeURIComponent(leaf.name).replace(/[!'()*]/g, (c) => `%${c.charCodeAt(0).toString(16).toUpperCase()}`);
+			headers["Content-Disposition"] = `attachment; filename*=UTF-8''${name}`;
+		}
+		if (type === "image/svg+xml") headers["Content-Security-Policy"] = "default-src 'none'; sandbox";
+		if (req.method === "HEAD") {
+			res.writeHead(200, { ...headers, "Content-Length": stat.size });
+			res.end();
+			return;
+		}
+		const range = parseRange(req.headers.range, stat.size);
+		if (range && "error" in range) {
+			res.writeHead(416, { ...headers, "Content-Range": `bytes */${stat.size}`, "Content-Type": "text/plain" });
+			res.end(range.error);
+			return;
+		}
+		const start = range?.start ?? 0;
+		const end = range?.end ?? stat.size - 1;
+		const length = stat.size === 0 ? 0 : end - start + 1;
+		res.writeHead(range ? 206 : 200, {
+			...headers,
+			"Content-Length": length,
+			...(range ? { "Content-Range": `bytes ${start}-${end}/${stat.size}` } : {}),
+		});
+		if (stat.size === 0) return void res.end();
+		const stream = createReadStream(real, { fd, start, end });
+		fd = undefined; // The stream now owns the descriptor.
+		res.once("close", () => stream.destroy());
+		stream.on("error", () => res.destroy());
+		stream.pipe(res);
 	} catch {
-		return void fail(res, 404, `no such file: ${wanted.rel}`);
+		if (res.headersSent) res.destroy();
+		else fail(res, 404, `could not open file: ${wanted.rel}`);
+	} finally {
+		if (fd !== undefined) closeSync(fd);
 	}
-	if (!stat.isFile()) return void fail(res, 404, `${wanted.rel} is not a file`);
-	const headers: Record<string, string> = {
-		"Content-Type": type,
-		"Cache-Control": "no-store",
-		"X-Content-Type-Options": "nosniff",
-		"Accept-Ranges": "bytes",
-	};
-	if (type === "image/svg+xml") headers["Content-Security-Policy"] = "default-src 'none'; sandbox";
-	if (req.method === "HEAD") {
-		res.writeHead(200, { ...headers, "Content-Length": stat.size });
-		res.end();
-		return;
-	}
-	const range = parseRange(req.headers.range, stat.size);
-	if (range && "error" in range) {
-		res.writeHead(416, { ...headers, "Content-Range": `bytes */${stat.size}`, "Content-Type": "text/plain" });
-		res.end(range.error);
-		return;
-	}
-	const start = range?.start ?? 0;
-	const end = range?.end ?? stat.size - 1;
-	const length = stat.size === 0 ? 0 : end - start + 1;
-	res.writeHead(range ? 206 : 200, {
-		...headers,
-		"Content-Length": length,
-		...(range ? { "Content-Range": `bytes ${start}-${end}/${stat.size}` } : {}),
-	});
-	if (stat.size === 0) {
-		res.end();
-		return;
-	}
-	const stream = createReadStream(real, { start, end });
-	stream.on("error", () => res.destroy());
-	stream.pipe(res);
 }
 
 /**

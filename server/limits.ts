@@ -108,7 +108,7 @@ export const SPAWN_TIMEOUT_MS = 10 * 60_000;
 
 
 /** Compaction is one summarising call in the child, and the button waits on the child's answer. */
-export const COMPACT_TIMEOUT_MS = 2 * 60_000;
+export const COMPACT_TIMEOUT_MS = 5 * 60_000;
 
 
 /** A child asked to stop still reports what it had, so the kill waits a moment for that. */

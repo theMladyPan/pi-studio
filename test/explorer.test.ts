@@ -91,6 +91,7 @@ type ExCore = {
 	sortEntries(entries: ExSortable[]): ExSortable[];
 	dotName(name: string): boolean;
 	ancestors(path: string): string[];
+	parentOf(path: string): string;
 	basename(path: string): string;
 	shortPath(path: string, home: string): string;
 	listing(): ExListing;
@@ -200,6 +201,78 @@ const page = (entries: ExEntry[], extra: Partial<ExPage> = {}): ExPage => ({
 	entries,
 	total: entries.length,
 	...extra,
+});
+
+test("revealing a file link refreshes stale listings from its first missing ancestor", async () => {
+	const source = readFileSync(BOARD, "utf8");
+	const start = source.indexOf("async function exReveal(");
+	const end = source.indexOf("\n}\n", start);
+	assert.ok(start >= 0 && end > start);
+	const path = "reports/new/build #1.md";
+	const folders = new Map<string, ExEntry[]>([["", [entry("reports", true)]], ["reports", []]]);
+	const loaded: string[] = [];
+	const warnings: string[] = [];
+	const exState = { expanded: new Set<string>(), sel: core.selection(), filter: "" };
+	const reveal: (path: string) => Promise<void> = new Function("ports", `
+		const { explorerCore, exState, exFolder, exEntry, exLoad, footNote } = ports;
+		let exRevealSeq = 0, exRevealTimer;
+		const clearTimeout = () => {}, setTimeout = () => {}, exPaint = () => {};
+		${source.slice(start, end + 2)}
+		return exReveal;
+	`)({
+		explorerCore: core,
+		exState,
+		exFolder: (dir: string) => ({ state: folders.has(dir) ? "ready" : "new" }),
+		exEntry: (name: string) => folders.get(core.parentOf(name))?.find((row) => row.path === name),
+		exLoad: async (dir: string) => {
+			loaded.push(dir);
+			folders.set(dir, dir === "reports" ? [entry("reports/new", true)] : [entry(path)]);
+		},
+		footNote: (warning: string) => { warnings.push(warning); },
+	});
+	await reveal(path);
+	assert.deepEqual(loaded, ["reports", "reports/new"]);
+	assert.equal(exState.sel.lead, path);
+	assert.deepEqual(warnings, []);
+	await reveal(path);
+	assert.deepEqual(loaded, ["reports", "reports/new"], "a known path does not reload its folders");
+});
+
+test("the file menu downloads one file and omits the action for folders or multi-selection", () => {
+	const source = readFileSync(BOARD, "utf8");
+	const start = source.indexOf("const exIsDir =");
+	const end = source.indexOf('exMenuEl.addEventListener("click"', start);
+	assert.ok(start >= 0 && end > start);
+	const path = "docs/résumé #1.html";
+	const rows = new Map([entry(path), entry("docs", true)].map((row) => [row.path, row]));
+	const activations: string[] = [];
+	const { open, run, buttons } = new Function("ports", `
+		const { explorerCore, exEntry, exRawUrl, saveDownload } = ports;
+		const exState = { clip: explorerCore.clipboard(), menu: null };
+		const window = { innerWidth: 1000, innerHeight: 800 };
+		const exMenuEl = {
+			buttons: [], style: {},
+			replaceChildren(...items) { this.buttons = items.filter(item => item.tag === "button"); },
+			getBoundingClientRect: () => ({ width: 100, height: 100 }),
+			querySelector: () => null,
+		};
+		const el = (tag) => ({ tag, dataset: {}, setAttribute() {}, append() {} });
+		${source.slice(start, end)}
+		return { open: paths => exOpenMenu(paths, 100, 100), run: exMenuRun, buttons: () => exMenuEl.buttons };
+	`)({
+		explorerCore: core,
+		exEntry: (path: string) => rows.get(path),
+		exRawUrl: (path: string) => `/files/raw?path=${encodeURIComponent(path)}`,
+		saveDownload: (url: string) => activations.push(url),
+	});
+	for (const paths of [["docs"], [path, "docs"]]) {
+		open(paths);
+		assert.ok(!buttons().some((button: { dataset: { ex: string } }) => button.dataset.ex === "download"));
+	}
+	open([path]);
+	assert.ok(buttons().some((button: { dataset: { ex: string }; disabled: boolean }) => button.dataset.ex === "download" && !button.disabled));
+	run("download");
+	assert.deepEqual(activations, ["/files/raw?path=docs%2Fr%C3%A9sum%C3%A9%20%231.html&download=1"]);
 });
 
 // ---------------------------------------------------------------- drawers

@@ -13,7 +13,7 @@ import { field, refusal } from "./thread.ts";
 import { randomUUID } from "node:crypto";
 import { cleanBoard, clearBoard, cardFor, plainCardFor, stopQueue, sweepTrees } from "../../cards.ts";
 import { existsSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
-import { finished } from "../../waiters.ts";
+import { finished, hasThreadInput } from "../../waiters.ts";
 import { liveThoughts, settleRows } from "../../thought.ts";
 import { settleTreeBranch } from "../../worktrees/name.ts";
 import { discardBranch, discardTree, retireWorktree, treeBranch, treeRepo } from "../../worktrees/retire.ts";
@@ -262,6 +262,7 @@ export function autoCloseRefusal(board, thread) {
 	if (thread.pinned === true) return "that card is pinned";
 	if (thread.status !== "idle") return "the child is not finished";
 	if (thread.answering) return "the child is answering";
+	if (hasThreadInput(thread)) return "the child has a follow-up being prepared";
 	if (thread.queued?.length) return "the child has work waiting";
 	// A run the board timed out is not an answer, however much of the last turn arrived before the abort: a
 	// timeout that lands after the last `turn_end` leaves it reading `answered`, and the parent is told the
@@ -771,6 +772,7 @@ export function removeThreadWhole(board, thread, mode = "force", options = {}) {
 		path: path || null,
 		cards: owned.length,
 		...(retired?.ignoredPaths ? { ignoredPaths: retired.ignoredPaths } : {}),
+		...(retired?.discardedChanges ? { discardedChanges: retired.discardedChanges } : {}),
 		steps,
 		note: stepsNote(steps) ?? retiredNote,
 	};
@@ -791,35 +793,45 @@ export async function onRemove(req, res, board) {
 
 
 
-/** The closed threads this board lists, newest first, as `closedCards` orders them. */
-function closedThreads(board) {
-	const listed = new Set(closedCards(board).map((card) => card.id));
-	return [...board.threads.values()].filter((thread) => listed.has(thread.id));
+/** A closed child, or one whose successful answer already queued the auto-close. */
+function readyToCollect(thread) {
+	return (thread.hidden && thread.closedAt) || closeTimers.has(thread);
 }
 
 
 
-/**
- * Retire the closed threads `pick` names, one at a time, and report what went and what stayed. A thread whose
- * child still holds it is kept: the tree is where that child is writing, and a sweep never runs beside one.
- */
-function retireClosed(board, pick, options) {
+function collectRefusal(board, thread) {
+	if (thread.pinned) return "its card is pinned";
+	if (hasThreadInput(thread)) return "it has a follow-up being prepared";
+	if (thread.status !== "idle" || thread.answering || thread.queued?.length) return "it is not idle";
+	if (!readyToCollect(thread)) return "its card is open and it is not waiting to auto-close";
+	if (ownedCards(board, thread.id).length) return "it still owns cards on the board";
+	return "";
+}
+
+
+
+/** Retire selected threads and report what went and what stayed. Never remove a running child's tree. */
+function retireThreads(board, threads, options = {}, refusalOf = () => "") {
 	const removed = [];
 	const kept = [];
-	for (const thread of closedThreads(board)) {
-		if (!pick(thread)) continue;
-		const tree = treeOf(board, thread);
-		const repo = tree ? treeRepo(board, tree) : repoOf(board.folder);
-		const branch = (tree ? treeBranch(repo, tree) : "") || tree?.branch || "";
-		const path = tree?.path ?? "";
-		if (board.children.has(thread.id)) {
-			kept.push({ id: thread.id, title: thread.title, path, branch, reason: "its child is still running" });
+	for (const thread of threads) {
+		const { id, title } = thread;
+		const reason = board.children.has(id) ? "its child is still running" : refusalOf(thread);
+		if (reason) {
+			const tree = treeOf(board, thread);
+			const branch = (tree ? treeBranch(treeRepo(board, tree), tree) : "") || tree?.branch || "";
+			kept.push({ id, title, path: tree?.path ?? "", branch, reason });
 			continue;
 		}
 		const gone = removeThreadWhole(board, thread, "retire", options);
-		if (gone.kept) kept.push({ id: thread.id, title: thread.title, path: gone.path, branch: gone.branch, reason: gone.kept });
-		// A thread with no tree record has nothing to prove, so it is simply dropped.
-		else removed.push({ id: thread.id, title: thread.title, path: gone.path, branch: gone.branch, cards: gone.cards, ignoredPaths: gone.ignoredPaths, note: gone.note });
+		if (gone.kept) {
+			kept.push({ id, title, path: gone.path, branch: gone.branch, reason: gone.kept });
+		} else {
+			const { path, branch, cards, ignoredPaths, discardedChanges, note } = gone;
+			const warning = stepsNote(gone.steps);
+			removed.push({ id, title, path, branch, cards, ignoredPaths, discardedChanges, note, ...(warning ? { warning } : {}) });
+		}
 	}
 	return { removed, kept };
 }
@@ -834,7 +846,7 @@ function retireClosed(board, pick, options) {
  */
 export async function onCleanClosed(req, res, board) {
 	req.resume();
-	const result = retireClosed(board, () => true, {});
+	const result = retireThreads(board, [...board.threads.values()].filter((thread) => thread.hidden && thread.closedAt));
 	// The panel and the rail both draw from the snapshot, so the redraw is the answer to a clean, not a patch.
 	resync(board);
 	scheduleSave(board);
@@ -843,27 +855,39 @@ export async function onCleanClosed(req, res, board) {
 
 
 
-/**
- * The agent side of the same action: a thread retires the closed children it spawned, with the proof
- * `retireWorktree` asks for, and reads back what went and what stayed. The caller's own branch is offered as
- * a second place its children's work may have landed, which is what lets a parent that cherry-picked a
- * child's commit into its own branch retire that child instead of reading it as unmerged for ever.
- */
-export async function onThreadCollect(req, res, board, caller = { human: false }) {
-	req.resume();
-	const own = caller.human ? "" : String(caller.thread?.id ?? "");
-	const mine = caller.thread ?? null;
-	// A collect is scoped to the caller the way a close is: a thread retires the children it spawned and
-	// nothing else, and its own card is not one of them. A thread whose own card is in the closed list is
-	// refused outright, because the thread that would come back is the one making the request.
-	if (!caller.human && own && closedThreads(board).some((thread) => thread.id === own)) {
-		return void fail(res, 409, "a thread cannot clean its own card");
+/** Collect the caller's own children. Force can discard files in one tree, never bypass Git's proof. */
+export async function onThreadCollect(req, res, board, caller: { human: boolean; thread?: { id: string; parentThread?: string; hidden?: boolean; closedAt?: number } } = { human: false }) {
+	const body = await readJson(req, res);
+	if (body === null) {
+		if (!res.headersSent) fail(res, 400, "expected a JSON object");
+		return;
 	}
-	const tree = mine ? treeOf(board, mine) : undefined;
+	if (typeof body !== "object" || Array.isArray(body)) return void fail(res, 400, "expected a JSON object");
+	// The bridge also sends threadRoot. Identity comes from the authenticated caller, never the body.
+	if (Object.keys(body).some((key) => key !== "childId" && key !== "force" && key !== "threadRoot")) {
+		return void fail(res, 400, "unknown collection option");
+	}
+	const { childId, force } = body;
+	if (childId !== undefined && (typeof childId !== "string" || !childId.trim())) {
+		return void fail(res, 400, "childId must be a full child thread ID");
+	}
+	if (force !== undefined && typeof force !== "boolean") return void fail(res, 400, "force must be a boolean");
+	if (force && !childId) return void fail(res, 400, "force requires one childId");
+
+	const mine = caller.thread;
+	if (caller.human || !mine || mine.parentThread || board.threads.get(mine.id) !== mine) {
+		return void fail(res, 403, "collection is for the parent thread");
+	}
+	if (mine.hidden && mine.closedAt) return void fail(res, 409, "a thread cannot clean its own card");
+	const owns = (thread) => thread && thread.id !== mine.id && thread.collectParent === mine.id;
+	const target = childId ? board.threads.get(childId.trim()) : undefined;
+	if (childId && !owns(target)) return void fail(res, 404, "no such child of this thread");
+	const candidates = target ? [target] : [...board.threads.values()].filter((thread) => owns(thread) && readyToCollect(thread));
+
+	// A parent may have cherry-picked the work into its own branch instead of merging it into the trunk.
+	const tree = treeOf(board, mine);
 	const branch = tree ? treeBranch(treeRepo(board, tree), tree) || tree.branch || "" : "";
-	const result = retireClosed(board, (thread) => thread.parentThread === own && thread.id !== own, { alsoUp: branch ? [branch] : [] });
-	resync(board);
-	scheduleSave(board);
+	const result = retireThreads(board, candidates, { alsoUp: branch ? [branch] : [], discardUncommitted: force === true }, (thread) => collectRefusal(board, thread));
 	answer(res, 200, result);
 }
 

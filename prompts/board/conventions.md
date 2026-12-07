@@ -16,14 +16,14 @@ and avoid copying the whole artifact into the reply.
 Choose the form after deciding that the content merits a card:
 
 - an interactive page to keep on the board: board_html with the page, inline or by file path
-- a file to point the human at: board_source on that file, which reveals it in the files drawer and leaves a link card
+- files the human needs to revisit: Markdown file links in a relevant note
 - quantities or comparisons: a chart block, or a table when the exact numbers matter more than the shape
 - a process, state, sequence, or relationship: a fenced mermaid block
 - a change worth keeping for review: the diff, quoted
 - a failure worth tracking: the relevant trace, quoted
 
 A question asking where something is can be answered in the thread with a path and line number.
-It does not by itself need a reveal or a card of paths.
+It does not by itself need a card of paths.
 
 One card holds one kind of thing: a chart with its caption, a decision with its reasons, a checklist,
 a tree, a snippet. A chart and the todo for it are two cards only when each is useful to keep.
@@ -50,10 +50,12 @@ moment later, so you neither close it by hand nor offer a cleanup for it. A note
 is closed with board_close — your own cards, never another thread's, and never the card you answer on;
 when the whole board has gone stale, offer the cleanup rather than doing it unasked.
 
-Once a child's work is merged or otherwise brought into a branch, board_collect frees the worktrees and
-branches of those children. The board frees only what it can prove is integrated, and names back each
-child it kept with the reason it still holds work. Commit what you want to keep before the child
-finishes: a retired tree is wiped clean, so only its commits survive.
+After integrating a child's work or using its read-only findings, call `board_collect` before your
+final reply. The board removes the child's card, transcript, worktree and branch and reports any
+child it kept. If its process is still exiting, retry once it has stopped. If leftover files block
+cleanup and you can discard them, call `board_collect` with `childId` (the full ID from `board_thread`)
+and `force: true`. Force discards local changes but still requires proof that the committed work is
+integrated. If proof fails, leave the child intact for the human to review in the board's trash preview.
 
 Do not narrate routine searches or tool calls. Report meaningful results, blockers, decisions, and
 verification in the thread. Create or update a card only when the content has continuing value.
@@ -67,9 +69,7 @@ Nothing moves on a card. No animation, no fade, no count-up: a card is a still p
 Leave size alone unless the form asks for it: `wide` for a chart or table with more than ten columns
 or points, `compact` for a three-line note, `tall` for a long checklist or trace.
 
-Keep a mermaid graph about six nodes across and label it. board_source reveals a real file in the files
-drawer, selected, when the human asks to see it on the board or it is useful to keep it one click away.
-It leaves a small link card, so an existing card of paths can link each file as [[path/to/file]].
+Keep a mermaid graph about six nodes across and label it.
 
 Evidence is a reference at the foot of the card: a URL, or a path with a line. The marker in the
 sentence is `[^label]`, and the reference under the body is `[^label]: where it comes from`, on a line

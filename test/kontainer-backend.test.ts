@@ -37,6 +37,7 @@ const OUTSIDE_LABELS = {
 
 let eventsOpened = 0;
 let eventsClosed = 0;
+const pruneCalls: Array<{ method: string; url: string }> = [];
 
 const IMAGES = [
 	{ Id: "sha256:aaa111", RepoTags: ["app:latest"], Size: 1000, Created: NOW - 100 },
@@ -87,13 +88,15 @@ const CONTAINERS = [
 	},
 ];
 
+let versionPayload: unknown = { Version: "26.0.0" };
+
 const server = createServer((req: IncomingMessage, res: ServerResponse) => {
 	const url = req.url ?? "";
 	const json = (payload: unknown) => {
 		res.writeHead(200, { "Content-Type": "application/json" });
 		res.end(JSON.stringify(payload));
 	};
-	if (url === "/version") return json({ Version: "26.0.0" });
+	if (url === "/version") return json(versionPayload);
 	if (url.startsWith("/images/json")) return json(IMAGES);
 	if (url.startsWith("/containers/json")) return json(CONTAINERS);
 	if (url === "/networks") return json([{ Name: "front", Driver: "bridge", IPAM: { Config: [{ Subnet: "172.20.0.0/16" }] } }]);
@@ -131,6 +134,10 @@ const server = createServer((req: IncomingMessage, res: ServerResponse) => {
 		res.end();
 		return;
 	}
+	if (req.method === "POST" && (url === "/images/prune" || url.startsWith("/images/prune?") || url === "/containers/prune" || url === "/volumes/prune")) {
+		pruneCalls.push({ method: req.method, url });
+		return json({ SpaceReclaimed: url.startsWith("/images") ? 1234 : 100, ImagesDeleted: [] });
+	}
 	res.writeHead(404, { "Content-Type": "application/json" });
 	res.end(JSON.stringify({ message: "no such route" }));
 });
@@ -154,6 +161,12 @@ after(async () => {
 
 function mockRuntime(): Runtime {
 	const runtimes = discoverRuntimes({ candidates: [{ path: sockPath, kind: "docker", cli: "docker" }] });
+	assert.equal(runtimes.length, 1);
+	return runtimes[0];
+}
+
+function mockPodmanRuntime(): Runtime {
+	const runtimes = discoverRuntimes({ candidates: [{ path: sockPath, kind: "podman", cli: "podman" }] });
 	assert.equal(runtimes.length, 1);
 	return runtimes[0];
 }
@@ -449,6 +462,195 @@ test("compose up builds only when asked, stays detached, and down cleans only wh
 	assert.equal(badRmi.ok, false);
 	assert.match(badRmi.error ?? "", /rmi must be/);
 	assert.equal(calls.length, 2, "a bogus rmi value never reaches the CLI");
+});
+
+test("prune with olderThanHours sends the exact filtered socket request and names the age in the log", async () => {
+	const podman = mockPodmanRuntime();
+	const before = pruneCalls.length;
+	const result = await handleAction({ folder: "/ws/myproj" }, { action: "prune", target: "images", olderThanHours: 168, runtime: podman.id, runtimeSocket: podman.socketPath }, { runtimes: [podman] });
+	assert.equal(result.ok, true);
+	assert.equal(result.reclaimedBytes, 1234);
+	assert.match(String(result.output), /^images: \{"SpaceReclaimed":1234/);
+	assert.equal(pruneCalls.length, before + 1);
+	const expectedFilters = encodeURIComponent(JSON.stringify({ dangling: ["true"], until: ["168h"] }));
+	assert.deepEqual(pruneCalls[before], { method: "POST", url: `/images/prune?filters=${expectedFilters}` });
+	const line = snapshot().find((entry) => entry.message.includes("168h"));
+	assert.ok(line, "the filtered prune is in the ring with its age");
+	assert.equal(line.message, "prune dangling images older than 168h");
+
+	for (const hours of [1, 8760]) {
+		const at = pruneCalls.length;
+		const edge = await handleAction({ folder: "/ws/myproj" }, { action: "prune", target: "images", olderThanHours: hours, runtime: podman.id, runtimeSocket: podman.socketPath }, { runtimes: [podman] });
+		assert.equal(edge.ok, true, `${hours}h is a valid age`);
+		assert.equal(pruneCalls[at]?.url, `/images/prune?filters=${encodeURIComponent(JSON.stringify({ dangling: ["true"], until: [`${hours}h`] }))}`);
+	}
+});
+
+test("prune with olderThanHours rejects invalid ages, wrong targets and unrequested runtimes without touching the engine", async () => {
+	const podman = mockPodmanRuntime();
+	const docker = mockRuntime();
+	const before = pruneCalls.length;
+	const cases: Array<{ body: Record<string, unknown>; runtimes: Runtime[] }> = [
+		{ body: { action: "prune", target: "images", olderThanHours: 0, runtime: podman.id }, runtimes: [podman] },
+		{ body: { action: "prune", target: "images", olderThanHours: 8761, runtime: podman.id }, runtimes: [podman] },
+		{ body: { action: "prune", target: "images", olderThanHours: 1.5, runtime: podman.id }, runtimes: [podman] },
+		{ body: { action: "prune", target: "images", olderThanHours: "168", runtime: podman.id }, runtimes: [podman] },
+		{ body: { action: "prune", target: "containers", olderThanHours: 168, runtime: podman.id }, runtimes: [podman] },
+		{ body: { action: "prune", target: "volumes", olderThanHours: 168, runtime: podman.id }, runtimes: [podman] },
+		{ body: { action: "prune", target: "all", olderThanHours: 168, runtime: podman.id }, runtimes: [podman] },
+		{ body: { action: "prune", target: "images", olderThanHours: 168, runtime: docker.id }, runtimes: [docker] },
+		{ body: { action: "prune", target: "images", olderThanHours: 168 }, runtimes: [podman] },
+		{ body: { action: "prune", target: "images", olderThanHours: 168, runtime: "docker" }, runtimes: [podman] },
+	];
+	for (const { body, runtimes } of cases) {
+		const result = await handleAction({ folder: "/ws/myproj" }, body, { runtimes });
+		assert.equal(result.ok, false, JSON.stringify(body));
+		assert.match(result.error ?? "", /olderThanHours/);
+	}
+	assert.equal(pruneCalls.length, before, "no rejected prune ever reached the engine");
+});
+
+test("Docker prune stays unfiltered and Podman images require an age", async () => {
+	const docker = mockRuntime();
+	const podman = mockPodmanRuntime();
+	const before = pruneCalls.length;
+	const plain = await handleAction({ folder: "/ws/myproj" }, { action: "prune", target: "images", runtime: docker.id }, { runtimes: [docker] });
+	assert.equal(plain.ok, true);
+	assert.equal(plain.reclaimedBytes, 1234);
+	assert.deepEqual(pruneCalls[before], { method: "POST", url: "/images/prune" });
+
+	// User approved age-filtered Podman only: an unfiltered Podman image/all prune is refused before touching the engine.
+	const podmanPlain = await handleAction({ folder: "/ws/myproj" }, { action: "prune", target: "images", runtime: podman.id }, { runtimes: [podman] });
+	assert.equal(podmanPlain.ok, false);
+	assert.match(podmanPlain.error ?? "", /Podman/);
+	assert.equal(pruneCalls.length, before + 1, "a refused Podman prune never reached the engine");
+
+	const all = await handleAction({ folder: "/ws/myproj" }, { action: "prune", target: "all", runtime: docker.id }, { runtimes: [docker] });
+	assert.equal(all.ok, true);
+	assert.equal(all.reclaimedBytes, 1434);
+	assert.deepEqual(pruneCalls.slice(before + 1).map((call) => call.url), ["/images/prune", "/containers/prune", "/volumes/prune"]);
+
+	// Volume and container prune stay unaffected on Podman.
+	const podmanVolumes = await handleAction({ folder: "/ws/myproj" }, { action: "prune", target: "volumes", runtime: podman.id }, { runtimes: [podman] });
+	assert.equal(podmanVolumes.ok, true);
+	assert.deepEqual(pruneCalls[before + 4], { method: "POST", url: "/volumes/prune" });
+});
+
+test("runtimeSocket guards a recycled runtime id across two sockets with no retry or fallback", async () => {
+	const podman = mockPodmanRuntime();
+	const docker = mockRuntime();
+	const before = pruneCalls.length;
+	// Age-based prune now requires the pair: a missing socket capture fails before touching the engine.
+	const missing = await handleAction({ folder: "/ws/myproj" }, { action: "prune", target: "images", olderThanHours: 168, runtime: podman.id }, { runtimes: [podman] });
+	assert.equal(missing.ok, false);
+	assert.match(missing.error ?? "", /olderThanHours.*runtimeSocket|runtimeSocket.*olderThanHours/);
+	assert.equal(pruneCalls.length, before);
+	// Reallocation: the drawer saw `podman` at the old socket, the id now resolves to a different socket.
+	const reallocated = podman;
+	const stale = await handleAction({ folder: "/ws/myproj" }, { action: "prune", target: "images", olderThanHours: 168, runtime: "podman", runtimeSocket: "/old/podman.sock" }, { runtimes: [reallocated] });
+	assert.equal(stale.ok, false);
+	assert.match(stale.error ?? "", /runtimeSocket/);
+	assert.equal(pruneCalls.length, before, "a recycled id never reaches the new socket");
+	// Any action carrying a mismatched socket fails before mutations or handoff, with no fallback to the first runtime.
+	const start = await handleAction({ folder: "/ws/myproj" }, { action: "start", id: "111111aaaaaa", runtime: docker.id, runtimeSocket: "/wrong/docker.sock" }, { runtimes: [docker] });
+	assert.equal(start.ok, false);
+	assert.match(start.error ?? "", /runtimeSocket/);
+	const runCalls: unknown[] = [];
+	const run = async () => {
+		runCalls.push(true);
+		return { code: 0, output: "" };
+	};
+	const compose = await handleAction({ folder: "/ws/myproj" }, { action: "compose.up", build: true, runtime: podman.id, runtimeSocket: "/wrong/podman.sock" }, { runtimes: [podman], run });
+	assert.equal(compose.ok, false);
+	assert.match(compose.error ?? "", /runtimeSocket/);
+	assert.equal(runCalls.length, 0, "a mismatched compose never reaches the CLI");
+	const handoff = await handleAction({ folder: "/ws/myproj" }, { action: "exec.cmd", mode: "compose-up", build: true, runtime: podman.id, runtimeSocket: "/wrong/podman.sock" }, { runtimes: [podman] });
+	assert.equal(handoff.ok, false);
+	assert.match(handoff.error ?? "", /runtimeSocket/);
+	assert.equal(handoff.command, undefined, "a mismatched handoff returns no command");
+	// A recycled id that no longer exists must not fall back to the first runtime even when its socket matches that runtime.
+	const fallback = await handleAction({ folder: "/ws/myproj" }, { action: "exec.cmd", mode: "compose-up", runtime: "podman-99", runtimeSocket: docker.socketPath }, { runtimes: [docker] });
+	assert.equal(fallback.ok, false);
+	assert.match(fallback.error ?? "", /runtimeSocket/);
+	assert.equal(fallback.command, undefined);
+	assert.equal(pruneCalls.length, before);
+});
+
+test("Podman socket aliases cannot bypass age filtering", async () => {
+	const aliasPath = join(tmp, "alias.sock");
+	symlinkSync(sockPath, aliasPath);
+	const aliased = discoverRuntimes({ candidates: [{ path: aliasPath, kind: "docker", cli: "docker" }, { path: sockPath, kind: "podman", cli: "podman" }] });
+	assert.equal(aliased.length, 1);
+	assert.equal(aliased[0]?.kind, "podman");
+	assert.equal(aliased[0]?.cli, "podman");
+	assert.equal(aliased[0]?.id, "podman");
+	assert.equal(aliased[0]?.socketPath, sockPath, "actions bind to the resolved socket rather than the mutable alias");
+	// A Docker-classified socket whose /version reports Podman is a rogue alias: refuse unfiltered image/all, keep volume.
+	const docker = mockRuntime();
+	const before = pruneCalls.length;
+	const previous = versionPayload;
+	versionPayload = { Version: "5.0.0", GitCommit: "0", Components: [{ Name: "Podman Engine", Version: "5.0.0" }] };
+	try {
+		const images = await handleAction({ folder: "/ws/myproj" }, { action: "prune", target: "images", runtime: docker.id, runtimeSocket: docker.socketPath }, { runtimes: [docker] });
+		assert.equal(images.ok, false);
+		assert.match(images.error ?? "", /Podman/);
+		assert.equal(pruneCalls.length, before, "a rogue Podman endpoint is never pruned unfiltered");
+		const all = await handleAction({ folder: "/ws/myproj" }, { action: "prune", target: "all", runtime: docker.id }, { runtimes: [docker] });
+		assert.equal(all.ok, false);
+		assert.match(all.error ?? "", /Podman/);
+		assert.equal(pruneCalls.length, before);
+		const volumes = await handleAction({ folder: "/ws/myproj" }, { action: "prune", target: "volumes", runtime: docker.id }, { runtimes: [docker] });
+		assert.equal(volumes.ok, true, "volume prune is unaffected by the Podman report");
+		assert.deepEqual(pruneCalls[before], { method: "POST", url: "/volumes/prune" });
+	} finally {
+		versionPayload = previous;
+	}
+	// Fail closed: a Docker-classified socket that cannot prove itself Docker via /version is refused before mutating.
+	const brokenRuntime: Runtime = { id: "docker", label: `Docker (${brokenSockPath})`, kind: "docker", socketPath: brokenSockPath, cli: "docker" };
+	const unverified = await handleAction({ folder: "/ws/myproj" }, { action: "prune", target: "images", runtime: brokenRuntime.id }, { runtimes: [brokenRuntime] });
+	assert.equal(unverified.ok, false);
+	assert.match(unverified.error ?? "", /cannot verify.*\/version|\/version.*cannot verify/i);
+});
+
+test("Podman build compose pins the confirmed socket for detached and terminal, and stays legacy without it", async () => {
+	const podman = mockPodmanRuntime();
+	const docker = mockRuntime();
+	const url = `unix://${podman.socketPath}`;
+	const calls: Array<{ cli: string; args: string[]; env?: Record<string, string | undefined> }> = [];
+	const run = async (cli: string, args: string[], opts: { cwd: string; timeoutMs: number; env?: Record<string, string | undefined> }) => {
+		calls.push({ cli, args, env: opts.env });
+		return { code: 0, output: "" };
+	};
+	// Without socket confirmation the existing programmatic behaviour stands: no --url, no env pin.
+	const legacy = await handleAction({ folder: "/ws/myproj" }, { action: "compose.up", build: true, runtime: podman.id }, { runtimes: [podman], run });
+	assert.equal(legacy.ok, true);
+	assert.deepEqual(calls[0]?.args, ["compose", "up", "-d", "--build"]);
+	assert.equal(calls[0]?.env, undefined);
+	// With an explicit matched socket the forced rebuild is pinned for parent and child CLI.
+	const pinned = await handleAction({ folder: "/ws/myproj" }, { action: "compose.up", build: true, runtime: podman.id, runtimeSocket: podman.socketPath }, { runtimes: [podman], run });
+	assert.equal(pinned.ok, true);
+	assert.deepEqual(calls[1]?.args, ["--url", url, "compose", "up", "-d", "--build", "--force-recreate"]);
+	assert.equal(calls[1]?.env?.CONTAINER_HOST, url);
+	assert.equal(calls[1]?.env?.DOCKER_HOST, url);
+	assert.equal(calls[1]?.env?.CONTAINER_CONNECTION, undefined);
+	assert.equal(calls[1]?.env?.DOCKER_CONTEXT, undefined);
+	// Plain starts and Docker are unchanged even with a matched socket.
+	const plain = await handleAction({ folder: "/ws/myproj" }, { action: "compose.up", runtime: podman.id, runtimeSocket: podman.socketPath }, { runtimes: [podman], run });
+	assert.equal(plain.ok, true);
+	assert.deepEqual(calls[2]?.args, ["compose", "up", "-d"]);
+	assert.equal(calls[2]?.env, undefined);
+	const dockerPinned = await handleAction({ folder: "/ws/myproj" }, { action: "compose.up", build: true, runtime: docker.id, runtimeSocket: docker.socketPath }, { runtimes: [docker], run });
+	assert.equal(dockerPinned.ok, true);
+	assert.deepEqual(calls[3]?.args, ["compose", "up", "-d", "--build"]);
+	assert.equal(calls[3]?.env, undefined);
+	// Terminal handoff: the same pin as a shell-quoted env prefix plus the native --url.
+	const shell = buildExecCommand({ mode: "compose-up", build: true, composeFile: "compose.yaml" }, { cli: "podman", folder: "/ws/myproj", podmanSocketPath: podman.socketPath });
+	assert.deepEqual(shell, { ok: true, command: `env -u CONTAINER_CONNECTION -u DOCKER_CONTEXT CONTAINER_HOST='${url}' DOCKER_HOST='${url}' podman --url '${url}' compose -f '/ws/myproj/compose.yaml' up --build --force-recreate` });
+	assert.deepEqual(buildExecCommand({ mode: "compose-up", build: true, runtimeSocket: podman.socketPath }, { cli: "podman" }), { ok: true, command: "podman compose up --build" });
+	assert.deepEqual(buildExecCommand({ mode: "compose-up" }, { cli: "podman", podmanSocketPath: podman.socketPath }), { ok: true, command: "podman compose up" });
+	const handedOff = await handleAction({ folder: "/ws/myproj" }, { action: "exec.cmd", mode: "compose-up", build: true, runtime: podman.id, runtimeSocket: podman.socketPath }, { runtimes: [podman] });
+	assert.deepEqual(handedOff, { ok: true, command: `env -u CONTAINER_CONNECTION -u DOCKER_CONTEXT CONTAINER_HOST='${url}' DOCKER_HOST='${url}' podman --url '${url}' compose up --build --force-recreate` });
+	assert.equal(calls.length, 4, "no extra CLI call was made");
 });
 
 // ---------- workspace sources ----------

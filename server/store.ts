@@ -6,6 +6,7 @@
 import { join } from "node:path";
 import { STATE_VERSION, boardFile, isScratchFolder, readJsonFile, writeJsonFile } from "./paths.ts";
 import { card, diskRow } from "./bus.ts";
+import { retainedCardLinks } from "./card-links.ts";
 import { ownedCards } from "./routes/board/message.ts";
 import { activeConfig, homeDefaults, workspaceById } from "./workspaces.ts";
 import { answer, fail } from "./http.ts";
@@ -95,8 +96,10 @@ export function saveBoard(board) {
 		console.error(`pi-studio: not saving the board of ${board.folder}: the project folder is gone`);
 		return;
 	}
+	const cardLinks = retainedCardLinks(board, board.cardLinks);
 	const payload = {
 		version: STATE_VERSION,
+		...(cardLinks.length ? { cardLinks } : {}),
 		workspace: { id: board.id, folder: board.folder, name: board.name },
 		savedAt: Date.now(),
 		activity: board.activity.slice(-MAX_ACTIVITY).map(diskRow),
@@ -117,6 +120,7 @@ export function saveBoard(board) {
 			...(thread.mini ? { mini: true } : {}),
 			...(thread.threadRoot ? { threadRoot: thread.threadRoot } : {}),
 			...(thread.parentThread ? { parentThread: thread.parentThread } : {}),
+			...(thread.collectParent ? { collectParent: thread.collectParent } : {}),
 			...(Number.isFinite(thread.depth) ? { depth: thread.depth } : {}),
 			...(thread.after?.length ? { after: thread.after } : {}),
 			...(thread.role ? { role: thread.role } : {}),
@@ -263,6 +267,7 @@ export function restoredThread(raw, folder) {
 		...(raw.mini ? { mini: true } : {}),
 		...(typeof raw.threadRoot === "string" && raw.threadRoot ? { threadRoot: raw.threadRoot } : {}),
 		...(typeof raw.parentThread === "string" && raw.parentThread ? { parentThread: raw.parentThread } : {}),
+		...(raw.collectParent && raw.collectParent === raw.parentThread ? { collectParent: raw.collectParent } : {}),
 		...(Number.isFinite(raw.depth) ? { depth: raw.depth } : {}),
 		...(Array.isArray(raw.after) ? { after: raw.after.filter((id) => typeof id === "string") } : {}),
 		...(ROLE_NAMES.includes(raw.role) ? { role: raw.role } : {}),
@@ -412,6 +417,7 @@ export function boardFor(workspace) {
 		name: workspace.name,
 		threads: new Map(),
 		cards: new Map(),
+		cardLinks: [],
 		askers: new Map(),
 		activity: [],
 		children: new Map(),
@@ -476,6 +482,7 @@ export function boardFor(workspace) {
 		// A card and the child that answers for it belong together, and pruning can part them. Repair it
 		// here rather than let a card quietly re-fork because a thread id in it means nothing.
 		pruneHiddenThreads(board);
+		board.cardLinks = retainedCardLinks(board, saved.cardLinks);
 		// The tree is the board's record, so a thread points at that object rather than a copy of it.
 		for (const thread of board.threads.values()) {
 			const held = thread.worktree?.path ? board.trees.find((tree) => tree.path === thread.worktree.path) : null;

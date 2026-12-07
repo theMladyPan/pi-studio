@@ -9,6 +9,7 @@
  */
 import { answer, fail, readJson } from "../../http.ts";
 import { STATUS_NOTE_CHARS } from "../../limits.ts";
+import { cardLinkPage } from "../../card-links.ts";
 
 
 
@@ -146,5 +147,12 @@ export async function onStatus(req, res, board, caller = { human: true }) {
 export async function onBoardStatus(req, res, board) {
 	const body = await readJson(req, res);
 	if (!body) return;
-	answer(res, 200, { threads: boardStatuses(board) });
+	const offset = body.linkOffset ?? 0;
+	if (!Number.isSafeInteger(offset) || offset < 0) return void fail(res, 400, "linkOffset must be a nonnegative integer");
+	const { links, nextLinkOffset } = cardLinkPage(board, offset);
+	answer(res, 200, {
+		threads: boardStatuses(board),
+		...(links ? { links } : {}),
+		...(nextLinkOffset !== undefined ? { nextLinkOffset } : {}),
+	});
 }

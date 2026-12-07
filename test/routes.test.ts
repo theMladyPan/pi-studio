@@ -564,32 +564,18 @@ describe("routes", { concurrency: 8 }, () => {
 		}
 	});
 
-	test("a reveal names a workspace file and leaves a link card, and an html card takes the page inline or from a file", async () => {
+	test("the html bridge still reveals files and leaves link cards after the standalone reveal route is removed", async () => {
 		const folder = mkdtempSync(join(tmpdir(), "pi-studio-routes-reveal-"));
-		writeFileSync(join(folder, "note.ts"), "export const note = 1;\n");
+		writeFileSync(join(folder, "note #1.ts"), "export const note = 1;\n");
 		writeFileSync(join(folder, "page.html"), "<p>from a file</p>\n");
 		const daemon = await boot(folder);
+		let socket: WebSocket | undefined;
 		try {
 			const opened = await post(daemon, "/workspace", { folder });
 			assert.equal(opened.status, 200);
 			const board = JSON.parse(opened.body).board;
 
-			const revealed = await postTo(daemon, board.id, "/card/reveal", { path: "note.ts" });
-			assert.equal(revealed.status, 200, revealed.body.slice(0, 200));
-			const revealedBody = JSON.parse(revealed.body);
-			assert.equal(revealedBody.revealed, true);
-			assert.equal(revealedBody.path, "note.ts");
-			assert.equal(revealedBody.card.markdown, "[note.ts](file:note.ts)");
-			assert.equal(revealedBody.card.type, "note");
-
-			// A second reveal of the same file revises the same link card instead of stacking another.
-			const again = JSON.parse((await postTo(daemon, board.id, "/card/reveal", { path: "note.ts" })).body);
-			assert.equal(again.cardId, revealedBody.cardId);
-			assert.equal(again.updated, true);
-
-			assert.equal((await postTo(daemon, board.id, "/card/reveal", { path: "../outside.ts" })).status, 409);
-			assert.equal((await postTo(daemon, board.id, "/card/reveal", { path: "gone.ts" })).status, 409);
-			assert.equal((await postTo(daemon, board.id, "/card/reveal", {})).status, 400);
+			assert.equal((await postTo(daemon, board.id, "/card/reveal", { path: "note #1.ts" })).status, 404);
 
 			const inline = await postTo(daemon, board.id, "/card/html", { html: "<button>hi</button>", key: "inline" });
 			assert.equal(inline.status, 200, inline.body.slice(0, 200));
@@ -609,7 +595,37 @@ describe("routes", { concurrency: 8 }, () => {
 			assert.equal(ping.status, 200, ping.body.slice(0, 200));
 			assert.deepEqual(JSON.parse(ping.body), { ok: true });
 			assert.equal((await postTo(daemon, board.id, "/card/html/bridge", { method: "shell", params: {} })).status, 400);
+
+			const cardId = JSON.parse(inline.body).cardId;
+			const reveal = (path?: string) => postTo(daemon, board.id, "/card/html/bridge", { cardId, method: "reveal", params: { path } });
+			socket = await openLive(daemon, `/events?token=${daemon.token}&workspace=${board.id}`);
+			const revealedPath = new Promise<string>((resolve, reject) => {
+				const timer = setTimeout(() => reject(new Error("no reveal event arrived")), 5_000);
+				socket?.addEventListener("message", (event) => {
+					const payload = JSON.parse(String(event.data));
+					if (payload.type !== "reveal") return;
+					clearTimeout(timer);
+					resolve(payload.path);
+				});
+			});
+			const [revealed, path] = await Promise.all([reveal("note #1.ts"), revealedPath]);
+			assert.equal(revealed.status, 200, revealed.body.slice(0, 200));
+			const revealedBody = JSON.parse(revealed.body);
+			assert.equal(revealedBody.revealed, true);
+			assert.equal(revealedBody.path, "note #1.ts");
+			assert.equal(path, revealedBody.path);
+			assert.equal(revealedBody.card.markdown, "[note #1.ts](file:note%20%231.ts)");
+			assert.equal(revealedBody.card.type, "note");
+
+			// A second reveal of the same file revises the same link card instead of stacking another.
+			const again = JSON.parse((await reveal("note #1.ts")).body);
+			assert.equal(again.cardId, revealedBody.cardId);
+			assert.equal(again.updated, true);
+			assert.equal((await reveal("../outside.ts")).status, 409);
+			assert.equal((await reveal("gone.ts")).status, 409);
+			assert.equal((await reveal()).status, 400);
 		} finally {
+			socket?.close();
 			daemon.child.kill();
 			await removeTree(folder);
 		}
@@ -1272,6 +1288,55 @@ describe("routes", { concurrency: 8 }, () => {
 		}
 	});
 
+	test("manual card links survive restart and undo without changing agent arrows", async () => {
+		const root = mkdtempSync(join(tmpdir(), "pi-studio-card-links-"));
+		const folder = join(root, "project");
+		mkdirSync(folder);
+		const daemon = await boot(join(root, "state"));
+		let restarted: Awaited<ReturnType<typeof boot>> | undefined;
+		try {
+			const board = JSON.parse((await post(daemon, "/workspace", { folder })).body).board;
+			const note = async (key: string, after?: string[]) => JSON.parse((await postTo(daemon, board.id, "/card/note", { key, markdown: key, after })).body).cardId;
+			const from = await note("source");
+			const to = await note("target", ["source"]);
+			const link = (details: object) => postTo(daemon, board.id, "/card/link", details);
+			assert.equal((await link({ from, to: from })).status, 400);
+			assert.equal((await link({ from, to: "missing" })).status, 409);
+			assert.equal((await link({ from, to, label: "too early" })).status, 409);
+			assert.equal((await link({ from, to })).status, 200);
+			assert.equal((await link({ from, to, label: "x".repeat(121) })).status, 400);
+			assert.equal((await link({ from, to, label: "  this fix resulted in  " })).status, 200);
+			assert.equal((await link({ from, to })).status, 200, "dragging again preserves the label");
+			assert.equal((await link({ from: to, to: from })).status, 200);
+			assert.equal((await postTo(daemon, board.id, "/close", { cardId: from })).status, 200);
+			assert.equal((await link({ from, to, label: "not visible" })).status, 409);
+			assert.equal((await postTo(daemon, board.id, "/undo", {})).status, 200);
+			const state = async (used: Daemon) => JSON.parse((await get(used, `/state?token=${used.token}&workspace=${board.id}`)).body);
+			const pairs = [{ from, to, label: "this fix resulted in" }, { from: to, to: from, label: "" }];
+			assert.deepEqual((await state(daemon)).cardLinks, pairs);
+			const file = join(folder, ".pi-studio", "board.json");
+			let saved;
+			for (let tries = 0; tries < 60 && !saved?.cardLinks; tries++) {
+				if (existsSync(file)) saved = JSON.parse(readFileSync(file, "utf8"));
+				if (!saved?.cardLinks) await new Promise((done) => setTimeout(done, 50));
+			}
+			assert.deepEqual(saved?.cardLinks, pairs);
+			const closed = new Promise((done) => daemon.child.once("close", done));
+			daemon.child.kill();
+			await closed;
+			restarted = await boot(join(root, "state"));
+			assert.deepEqual((await state(restarted)).cardLinks, pairs);
+			assert.equal((await postTo(restarted, board.id, "/card/link", { from, to, label: null })).status, 200);
+			const after = await state(restarted);
+			assert.deepEqual(after.cardLinks, [pairs[1]]);
+			assert.deepEqual(after.cards.find((card: any) => card.id === to).after, [from]);
+		} finally {
+			restarted?.child.kill();
+			daemon.child.kill();
+			await removeTree(root);
+		}
+	});
+
 	test("a pinned card makes room by evicting the second-oldest note", async () => {
 		const folder = mkdtempSync(join(tmpdir(), "pi-studio-pinned-"));
 		const daemon = await boot(folder);
@@ -1571,6 +1636,7 @@ describe("routes", { concurrency: 8 }, () => {
 				if (!line.trim()) continue;
 				const frame = JSON.parse(line);
 				if (frame.type !== "get_commands") continue;
+				if (existsSync(join(__dirname, "fail-probe"))) process.exit(1);
 				// A skill and a prompt template are commands with a file behind them: the daemon reads that file to
 				// carry the text into a message. So the stub writes the files it points at, beside itself.
 				const skillFile = join(__dirname, "skill-probe.md");
@@ -1603,6 +1669,8 @@ describe("routes", { concurrency: 8 }, () => {
 		thread: process.env.PI_STUDIO_THREAD,
 		provider: process.argv[process.argv.indexOf("--provider") + 1],
 		model: process.argv[process.argv.indexOf("--model") + 1],
+		pid: process.pid,
+		session: process.argv.includes("--session") ? process.argv[process.argv.indexOf("--session") + 1] : null,
 	}));
 
 	const say = (frame) => process.stdout.write(JSON.stringify(frame) + "\n");
@@ -1877,6 +1945,10 @@ describe("routes", { concurrency: 8 }, () => {
 			const layout = await postAs(daemon, child.token, board.id, "/layout", { id: board.id, view: { x: 1, y: 1, k: 1 } });
 			assert.equal(layout.status, 403);
 			assert.equal(layout.body, "a thread may not use that");
+			for (const path of ["/source-control/stage", "/source-control/unstage", "/source-control/discard/preview", "/source-control/discard"]) {
+				const refused = await postAs(daemon, child.token, board.id, path, { all: true });
+				assert.equal(refused.status, 403, path);
+			}
 			const audio = await postAs(daemon, child.token, board.id, "/settings/audio", { transcriptionModel: "openai/example-transcriber" });
 			assert.equal(audio.status, 403);
 			assert.equal(audio.body, "a thread may not use that");
@@ -2156,6 +2228,60 @@ describe("routes", { concurrency: 8 }, () => {
 			assert.equal(card.turns[at].reply, undefined, "a run that said nothing left an answer");
 		} finally {
 			tab?.stop();
+			daemon.child.kill();
+			for (const gone of [stateHome, folder, stub.root]) await removeTree(gone);
+		}
+	});
+
+	test("agents and delegated children receive fresh manual card link labels", async () => {
+		const stateHome = mkdtempSync(join(tmpdir(), "pi-studio-link-context-"));
+		const folder = mkdtempSync(join(tmpdir(), "pi-studio-link-context-work-"));
+		const stub = stubPi(mkdtempSync(join(tmpdir(), "pi-studio-stub-pi-")));
+		const daemon = await bootWithModel(stateHome, stub.root);
+		try {
+			const board = JSON.parse((await post(daemon, "/workspace", { folder })).body).board;
+			const parent = JSON.parse((await postTo(daemon, board.id, "/thread", { title: "the parent" })).body).threadId;
+			const note = async (key: string) => JSON.parse((await postTo(daemon, board.id, "/card/note", { key, markdown: key })).body).cardId;
+			const from = await note("source");
+			const to = await note("target");
+			assert.equal((await postTo(daemon, board.id, "/message", { cardId: parent, text: "first turn" })).status, 200);
+			const caller = await childEnvOf(daemon, stub.envFile);
+			await settledThread(daemon, board.id, parent, 1);
+			assert.equal((await postAs(daemon, caller.token, board.id, "/card/link", { from, to })).status, 403);
+			assert.equal((await postTo(daemon, board.id, "/card/link", { from, to })).status, 200);
+			assert.equal((await postTo(daemon, board.id, "/card/link", { from, to, label: "depends on" })).status, 200);
+			const status = await postAs(daemon, caller.token, board.id, "/thread/board-status", {});
+			const annotated = `"source" ("${from}") → "target" ("${to}"): "depends on"`;
+			assert.ok(JSON.parse(status.body).links.includes(annotated));
+			assert.equal((await postTo(daemon, board.id, "/message", { cardId: parent, text: "second turn" })).status, 200);
+			await settledThread(daemon, board.id, parent, 2);
+			const result = await postTo(daemon, board.id, "/thread/spawn", { task: "read the board", parentThread: parent, timeoutSeconds: 30 });
+			assert.equal(result.status, 200, result.body);
+			const [first, second, child] = framesOf(stub).filter((frame: any) => frame.type === "prompt");
+			assert.doesNotMatch(first.message, /\[board links/);
+			assert.ok(second.message.includes(annotated));
+			assert.ok(child.message.includes(annotated));
+			assert.match(child.message, /read the board$/);
+			for (let index = 0; index < 12; index++) {
+				const other = await note(`another-${index}`);
+				assert.equal((await postTo(daemon, board.id, "/card/link", { from: other, to })).status, 200);
+				assert.equal((await postTo(daemon, board.id, "/card/link", { from: other, to, label: "a".repeat(120) })).status, 200);
+			}
+			let visible = "";
+			let offset: number | undefined = 0;
+			for (let page = 0; offset !== undefined && page < 13; page++) {
+				const response = await postAs(daemon, caller.token, board.id, "/thread/board-status", { linkOffset: offset });
+				assert.equal(response.status, 200);
+				const data = JSON.parse(response.body);
+				visible += data.links;
+				offset = data.nextLinkOffset;
+			}
+			assert.equal(offset, undefined);
+			assert.equal(visible.match(/ → /g)?.length, 13);
+			assert.ok(visible.includes(annotated));
+			assert.equal((await postTo(daemon, board.id, "/close", { cardId: to })).status, 200);
+			assert.equal(JSON.parse((await postAs(daemon, caller.token, board.id, "/thread/board-status", {})).body).links, undefined);
+		} finally {
 			daemon.child.kill();
 			for (const gone of [stateHome, folder, stub.root]) await removeTree(gone);
 		}
@@ -3472,6 +3598,7 @@ describe("routes", { concurrency: 8 }, () => {
 			const listed = JSON.parse((await get(daemon, `/commands?token=${daemon.token}&workspace=${board.id}&cardId=${threadId}`)).body);
 			assert.equal(listed.trouble, "", `the probe's answer was read as trouble: ${listed.trouble}`);
 			assert.deepEqual(listed.commands, [
+				{ name: "reload", description: "Refresh the slash menu and reload Pi before the next message", source: "studio", scope: "" },
 				{ name: "ext_cmd", description: "an extension command", source: "extension", scope: "user" },
 				{ name: "probe_template", description: "a prompt template", source: "prompt", scope: "project" },
 				{ name: "skill:probe", description: "a skill the stub offers", source: "skill", scope: "user" },
@@ -3517,6 +3644,74 @@ describe("routes", { concurrency: 8 }, () => {
 			assert.equal(unknown.status, 409, unknown.body);
 			assert.equal((await postTo(daemon, board.id, "/command", { cardId: "nobody", name: "ext_cmd" })).status, 409);
 			assert.equal((await postTo(daemon, board.id, "/command", { name: "ext_cmd" })).status, 400);
+		} finally {
+			daemon.child.kill();
+			for (const gone of [stateHome, folder, stub.root]) await removeTree(gone);
+		}
+	});
+
+	test("quick reload refreshes the command cache and resumes the same session without prompting Pi", async () => {
+		const stateHome = mkdtempSync(join(tmpdir(), "pi-studio-reload-"));
+		const folder = mkdtempSync(join(tmpdir(), "pi-studio-reload-work-"));
+		const stub = stubPi(mkdtempSync(join(tmpdir(), "pi-studio-stub-reload-")));
+		const daemon = await bootWithModel(stateHome, stub.root);
+		try {
+			const board = JSON.parse((await post(daemon, "/workspace", { folder })).body).board;
+			const cardId = JSON.parse((await postTo(daemon, board.id, "/thread", { title: "reload me" })).body).threadId;
+			const query = `token=${daemon.token}&workspace=${board.id}`;
+			const names = async () => JSON.parse((await get(daemon, `/commands?${query}&cardId=${cardId}`)).body)
+				.commands.map((one: { name: string }) => one.name);
+			const state = async () => JSON.parse((await get(daemon, `/state?${query}`)).body)
+				.threads.find((one: { id: string }) => one.id === cardId);
+			const command = (name: string, args?: string) => postTo(daemon, board.id, "/command", { cardId, name, args });
+			const child = () => JSON.parse(readFileSync(stub.envFile, "utf8"));
+			const flags = dirname(stub.envFile);
+
+			assert.ok(!(await names()).includes("template_long"));
+			writeFileSync(join(flags, "template-long.md"), "new prompt");
+			assert.ok(!(await names()).includes("template_long"), "the probe should still be cached");
+			assert.equal((await command("reload", "extra")).status, 400);
+			assert.equal((await command("reload")).status, 200);
+			assert.ok((await names()).includes("template_long"));
+			assert.equal(existsSync(stub.envFile), false, "reload must not start a conversation");
+
+			assert.equal((await command("ext_cmd")).status, 200);
+			const unsaved = child();
+			assert.equal((await command("reload")).status, 200);
+			assert.equal((await state()).sessionId, null, "Pi can assign an ID before it saves a session");
+			assert.equal((await command("ext_cmd")).status, 200);
+			assert.notEqual(child().pid, unsaved.pid);
+			assert.equal(child().session, null, "a fresh Pi cannot resume a session that was never saved");
+
+			const before = await state();
+			const previous = child();
+			const sessions = join(folder, ".pi-studio", "sessions");
+			mkdirSync(sessions, { recursive: true });
+			writeFileSync(join(sessions, `recording_${before.sessionId}.jsonl`), `${JSON.stringify({ cwd: folder })}\n`);
+			writeFileSync(join(flags, "fail-probe"), "1");
+			const failed = await command("reload");
+			assert.equal(failed.status, 502, failed.body);
+			assert.match(failed.body, /^Reload failed:/);
+			assert.ok((await names()).includes("reload"), "the retry is still discoverable after a failed probe");
+			await removeTree(join(flags, "fail-probe"));
+			assert.equal((await command("ext_cmd")).status, 200);
+			assert.equal(child().pid, previous.pid, "a failed refresh must leave the idle process alone");
+			const refreshed = await command("reload");
+			assert.equal(refreshed.status, 200, refreshed.body);
+			assert.equal(JSON.parse(refreshed.body).disposition, "reloaded");
+			assert.deepEqual((await state()).turns, before.turns);
+			assert.deepEqual(framesOf(stub).filter(({ type }) => type === "prompt").map(({ message }) => message), ["/ext_cmd", "/ext_cmd", "/ext_cmd"]);
+
+			writeFileSync(join(flags, "hold"), "1");
+			assert.equal((await postTo(daemon, board.id, "/message", { cardId, text: "continue after reload" })).status, 200);
+			await promptFrames(stub, 4);
+			assert.notEqual(child().pid, previous.pid);
+			assert.equal(child().session, before.sessionId);
+			const busy = await command("reload");
+			assert.equal(busy.status, 409, busy.body);
+			assert.match(busy.body, /wait for the current Pi work/i);
+			assert.equal((await state()).status, "running");
+			assert.equal(framesOf(stub).filter(({ type }) => type === "prompt").length, 4);
 		} finally {
 			daemon.child.kill();
 			for (const gone of [stateHome, folder, stub.root]) await removeTree(gone);
@@ -3825,6 +4020,52 @@ describe("routes", { concurrency: 8 }, () => {
 			const refused = await postTo(daemon, board.id, "/source-control/commit", { message: "feat: nothing staged" });
 			assert.equal(refused.status, 409);
 			assert.match(JSON.parse(refused.body).error, /nothing is staged/);
+		} finally {
+			daemon.child.kill();
+			for (const gone of [stateHome, folder]) await removeTree(gone);
+		}
+	});
+
+	test("source control batches enforce preview and write action outcomes to Logs", async () => {
+		const stateHome = mkdtempSync(join(tmpdir(), "pi-studio-source-batch-state-"));
+		const folder = mkdtempSync(join(tmpdir(), "pi-studio-source-batch-work-"));
+		execFileSync("git", ["init", "-qb", "dev", folder]);
+		const daemon = await boot(stateHome);
+		try {
+			const board = JSON.parse((await post(daemon, "/workspace", { folder })).body).board;
+			const status = async () => JSON.parse((await get(daemon, `/source-control/status?token=${daemon.token}&workspace=${board.id}`)).body);
+			const action = (path: string, body: Record<string, unknown>) => postTo(daemon, board.id, `/source-control/${path}`, body);
+			writeFileSync(join(folder, "a.txt"), "first");
+			writeFileSync(join(folder, "b.txt"), "second");
+			const { changesSnapshot } = await status();
+			const mixed = JSON.parse((await action("stage", { all: true, paths: ["a.txt"], snapshot: changesSnapshot })).body);
+			assert.equal(mixed.state, "refused");
+			const staged = JSON.parse((await action("stage", { all: true, snapshot: changesSnapshot })).body);
+			assert.equal(staged.count, 2);
+			const unstaged = JSON.parse((await action("unstage", { all: true, snapshot: staged.stagedSnapshot })).body);
+			assert.equal(unstaged.count, 2);
+			assert.equal((await action("discard", { path: "a.txt" })).status, 409, "an unconfirmed path is not a discard");
+
+			const all = { all: true, stagedSnapshot: unstaged.stagedSnapshot, changesSnapshot: unstaged.changesSnapshot };
+			const first = JSON.parse((await action("discard/preview", all)).body);
+			assert.equal(first.count, 2);
+			writeFileSync(join(folder, "a.txt"), "changed since preview");
+			const stale = await action("discard", { planId: first.planId });
+			assert.equal(stale.status, 409);
+			assert.equal(JSON.parse(stale.body).state, "refused");
+			assert.equal(readFileSync(join(folder, "a.txt"), "utf8"), "changed since preview");
+			const second = JSON.parse((await action("discard/preview", all)).body);
+			assert.equal(JSON.parse((await action("discard", { planId: second.planId })).body).count, 2);
+			assert.equal((await status()).changes.length, 0);
+			const logs = JSON.parse((await get(daemon, `/logs?token=${daemon.token}`)).body).entries;
+			const source = logs.filter((entry: { source: string }) => entry.source === "source-control");
+			assert.deepEqual(source.at(-1).meta.paths, { count: 2, paths: ["a.txt", "b.txt"] });
+			const outcomes = source.map((entry: { meta: { action: string; state: string; count?: number } }) => [entry.meta.action, entry.meta.state, entry.meta.count]);
+			assert.deepEqual(outcomes, [
+				["Stage all", "refused", undefined], ["Stage all", "done", 2], ["Unstage all", "done", 2],
+				["Discard", "refused", undefined], ["Preview discard all", "done", 2], ["Discard", "refused", undefined],
+				["Preview discard all", "done", 2], ["Discard", "done", 2],
+			]);
 		} finally {
 			daemon.child.kill();
 			for (const gone of [stateHome, folder]) await removeTree(gone);

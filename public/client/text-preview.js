@@ -291,18 +291,16 @@ export function createTextPreview(container, { readOnly = false, onInput = null 
     const padTop = Number.parseFloat(style?.paddingTop ?? "") || 8;
     return { each, padTop };
   };
-  const syncLane = () => {
+  const syncScroll = () => {
+    const { scrollLeft, scrollTop } = area;
+    // The textarea's horizontal scrollbar can let it scroll farther down than the mirror.
+    // Move the text directly so a second scroll range cannot clamp either offset.
+    lines.style.transform = `translate(${-scrollLeft}px, ${-scrollTop}px)`;
     const { padTop } = lineMetrics();
-    laneInner.style.transform = `translateY(${padTop - area.scrollTop}px)`;
-    laneInner.style.left = "0";
-    laneInner.style.right = "0";
+    laneInner.style.transform = `translateY(${padTop - scrollTop}px)`;
   };
 
-  area.addEventListener("scroll", () => {
-    pre.scrollTop = area.scrollTop;
-    pre.scrollLeft = area.scrollLeft;
-    syncLane();
-  });
+  area.addEventListener("scroll", syncScroll);
   area.addEventListener("input", () => {
     paint();
     if (typeof onInput === "function") onInput(area.value);
@@ -320,7 +318,7 @@ export function createTextPreview(container, { readOnly = false, onInput = null 
       text = String(next.content ?? "");
       area.value = text;
       paint();
-      syncLane();
+      syncScroll();
     },
     /**
      * The tinted blocks behind the text: one per range, `{from, to}` 1-based and inclusive, its
@@ -339,7 +337,7 @@ export function createTextPreview(container, { readOnly = false, onInput = null 
           return block;
         }),
       );
-      syncLane();
+      syncScroll();
     },
     /** Put the reader on a range: its first line scrolls into view and the whole range is selected. */
     revealRange(from, to) {
@@ -370,8 +368,7 @@ export function createTextPreview(container, { readOnly = false, onInput = null 
       const at = Math.max(1, Math.trunc(Number(line) || 1));
       const { each } = lineMetrics();
       area.scrollTop = (at - 1) * each;
-      pre.scrollTop = area.scrollTop;
-      syncLane();
+      syncScroll();
     },
     /** What the surface is showing, for a caller that wants to name it. */
     getPath() {

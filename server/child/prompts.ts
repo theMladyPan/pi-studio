@@ -73,19 +73,30 @@ const NO_CONVENTIONS =
 
 
 
+/** Workspace and UI mechanics apply even when the board conventions are overridden. */
+function sharedWorkspacePrompt(board) {
+	return `The shared workspace is ${board.folder}. You share it and the Studio UI with the user and other threads. Your working directory may be your own worktree.`;
+}
+
+const FILE_LINKS = [
+	"In Markdown file links, use `file:` followed by a path relative to the board workspace, even when your working directory is a worktree. Clicking the link selects the file in the Files drawer.",
+	"Encode special characters in the path but keep the slashes: `[Build report](file:reports/build%20%231.md)` points to `reports/build #1.md`.",
+	"For a file in a worktree under the workspace, include the worktree directory in the link path. Warn that a worktree-only file can disappear when that worktree is retired.",
+].join("\n");
+
+
+
 /**
  * The thread's own card, and the board around it, said plainly enough that an agent uses it.
  *
  * Replies belong in the thread; cards hold useful artifacts beside the conversation. The editable
  * conventions decide when content earns a card, while this frame identifies both places.
  *
- * A spawned child is told none of this. It draws nothing — the bridge is not loaded for it and every card
- * route refuses it — so the instruction and the tools agree, and `childPrompt` is what it gets.
+ * A spawned child gets `childPrompt` instead. It draws nothing: the bridge is not loaded for it and
+ * every card route refuses it.
  *
- * What stays here is the fact of where the thread works and the two mechanics the board enforces: a
- * `[[key]]` resolves to the card whose key is that same string, and the card rules are the last thing a
- * thread reads. The advice — when to use a card, one kind of thing per card, mermaid before svg — is
- * `prompts/board/conventions.md`, because a human may want it in their own words.
+ * The workspace and link mechanics stay here. Advice on when to use a card and what it should hold
+ * lives in `prompts/board/conventions.md`, where the user can edit it.
  *
  * A workspace adds one file of its own to that, `STUDIO.md` in its folder: the studio's own instructions
  * for that project, which pi does not read on its own account. It is read here rather than kept, so an
@@ -98,15 +109,17 @@ export function boardPrompt(board, thread) {
 	const integration = integrationOf(board.config);
 	return [
 		`You are thread "${thread.title}" on a board, working in the folder ${workdir}.`,
-		`The workspace this board opened is ${board.folder}, which is where the rest of the board reads files from.`,
+		sharedWorkspacePrompt(board),
 		"The human reads your replies in the thread window and keeps useful artifacts on the board.",
 		// A board whose conventions file was deleted still has every mechanic below, so it still gets told
 		// what to do with a card rather than being left with the identity lines and nothing else.
 		promptText("board", "conventions") || NO_CONVENTIONS,
 		// The workspace's own words to the studio, from the folder rather than from a value on the board.
 		workspacePromptText(board, STUDIO_FILE),
+		"When the user needs a file one click away, put a Markdown file link in your reply or a relevant note.",
+		FILE_LINKS,
 		"A [[key]] only works if the card carries that exact key, so pass a short key to board_note every time and name the card by it.",
-		"Once the children you spawned are merged or otherwise brought in, board_collect frees their worktrees and branches.",
+		"After integrating work from children you spawned or using their read-only findings, call board_collect before your final reply. Read what it kept and why; if a child is still exiting, retry once it has stopped. Use force only for one named child whose leftover files you can discard. If Studio cannot verify integration, ask the human to review the child in the board's trash preview.",
 		"To act after another thread finishes, board_wait waits for it; on a timeout it answers timeout rather than failing.",
 		"Report the work phase with report_status (reading, writing, merging, system) and pull get_board_status before any merge, rebase or other operation that touches every worktree.",
 		"How many cards this thread writes, and what may be inside one, is set at the end of this prompt.",
@@ -129,9 +142,11 @@ export function childPrompt(board, thread) {
 	const workdir = workdirOf(board, thread);
 	return [
 		`You are thread "${thread.title}" on a board, working in the folder ${workdir}.`,
-		`The workspace this board opened is ${board.folder}, which is where the rest of the board reads files from.`,
+		sharedWorkspacePrompt(board),
 		"You draw nothing on that board: no note, no html card, no question to the human. The thread that spawned you reads your last message and decides what belongs in its reply or on a card, so that message is the whole report.",
 		"Say what you found, where it is, what you changed, and what you would do next, in short prose or bullets, with paths and line numbers where they matter. Quote the exact text when the exact text is the finding.",
+		"When the user needs a file one click away, give the parent thread a Markdown file link in your report to pass on.",
+		FILE_LINKS,
 		worktreePrompt(board, thread),
 	].join("\n");
 }

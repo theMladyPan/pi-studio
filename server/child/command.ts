@@ -36,20 +36,28 @@ export type Disposition = { disposition: string } | { error: string; status: num
 type Waiting = {
 	board: any;
 	thread: any;
+	child: object | undefined;
 	rowId: string;
 	label: string;
 	startedAt: number;
 	finish: (outcome: Disposition) => void;
 	clock: ReturnType<typeof setTimeout>;
+	timedOut?: boolean;
 };
 
 const waiting = new Map<string, Waiting>();
+
+export function hasPendingCommands(child: object | undefined): boolean {
+	if (!child) return false;
+	for (const held of waiting.values()) if (held.child === child) return true;
+	return false;
+}
 
 /**
  * A command about to be sent: its row on the rail, the id its frame carries, and the promise its answer
  * arrives on. The row is written here so the human sees what ran before pi has said anything back.
  */
-export function beginCommand(board: any, thread: any, label: string): { id: string; outcome: Promise<Disposition> } {
+export function beginCommand(board: any, thread: any, label: string, child?: object): { id: string; outcome: Promise<Disposition> } {
 	const id = `${COMMAND_PREFIX}${randomUUID()}`;
 	const startedAt = Date.now();
 	const rowId = randomUUID();
@@ -64,10 +72,14 @@ export function beginCommand(board: any, thread: any, label: string): { id: stri
 	});
 	const outcome = new Promise<Disposition>((finish) => {
 		const clock = setTimeout(() => {
-			settleCommand(id, { error: `pi did not answer /${label.replace(/^\//, "")} in ${Math.round(COMMAND_WAIT_MS / 1000)}s`, status: 504 });
+			// The HTTP wait ended; Pi may still be working or waiting on a dialog.
+			const held = waiting.get(id);
+			if (!held) return;
+			held.timedOut = true;
+			report(held, { error: `pi did not answer /${label.replace(/^\//, "")} in ${Math.round(COMMAND_WAIT_MS / 1000)}s`, status: 504 });
 		}, COMMAND_WAIT_MS);
 		clock.unref?.();
-		waiting.set(id, { board, thread, rowId, label, startedAt, finish, clock });
+		waiting.set(id, { board, thread, child, rowId, label, startedAt, finish, clock });
 	});
 	return { id, outcome };
 }
@@ -81,15 +93,19 @@ export function settleCommand(id: string, outcome: Disposition): boolean {
 	if (!held) return false;
 	waiting.delete(id);
 	clearTimeout(held.clock);
+	if (!held.timedOut) report(held, outcome);
+	if (!("error" in outcome)) beganRun(held, outcome.disposition);
+	return true;
+}
+
+function report(held: Waiting, outcome: Disposition): void {
 	const said = "error" in outcome ? outcome.error : outcome.disposition;
 	patchRow(held.board, held.rowId, {
 		status: "error" in outcome ? "error" : "ok",
 		durationMs: Date.now() - held.startedAt,
 		summary: said,
 	});
-	if (!("error" in outcome)) beganRun(held, outcome.disposition);
 	held.finish(outcome);
-	return true;
 }
 
 
@@ -120,9 +136,9 @@ function beganRun(held: Waiting, disposition: string): void {
  * The commands this thread's child will never answer, settled with the reason it is gone: the route that
  * sent one hears the exit rather than waiting out its own clock for an answer that cannot come.
  */
-export function flushCommands(thread: any, reason: string): void {
+export function flushCommands(child: object, reason: string): void {
 	for (const [id, held] of waiting) {
-		if (held.thread !== thread) continue;
+		if (held.child !== child) continue;
 		settleCommand(id, { error: reason, status: 409 });
 	}
 }

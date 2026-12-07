@@ -5,6 +5,7 @@
  */
 import { childArgv, piCli } from "./argv.ts";
 import { CARD_SHOWS, cardSettings } from "../card-settings.ts";
+import { withCardLinks } from "../card-links.ts";
 import { spawn } from "node:child_process";
 import { ensureWorktree, shortId, workdirOf } from "../worktrees/make.ts";
 import { handleChildLine, thinkingRuns } from "../thought.ts";
@@ -21,9 +22,27 @@ import { MODEL_UNASSIGNED } from "../models.ts";
 import { logChild } from "../logs.ts";
 import { beginCommand, flushCommands, settleCommand } from "./command.ts";
 import { cancelDialogs } from "./dialog.ts";
+import { cancelAutoClose } from "../routes/board/lifecycle.ts";
 import { randomUUID } from "node:crypto";
 import { randomToken } from "../paths.ts";
 import { join } from "node:path";
+import { sessionFile } from "../session.ts";
+import { scheduleSave } from "../store.ts";
+
+// A fresh child used only for standalone commands can have a session ID but no saved session.
+const commandOnlyChildren = new WeakSet();
+
+export function closeIdleChildForReload(board, thread) {
+	const child = board.children.get(thread.id);
+	if (!child?.stdin?.writable) return;
+	if (commandOnlyChildren.has(child) && thread.sessionId && !sessionFile(board, thread.sessionId)) {
+		// Never discard an established session ID: a missing transcript with history must stay an error.
+		thread.sessionId = null;
+		update(board, thread);
+		scheduleSave(board);
+	}
+	child.stdin.end();
+}
 
 
 
@@ -70,6 +89,7 @@ export function ensureChild(board, thread) {
 		},
 	});
 	board.children.set(thread.id, child);
+	if (!thread.sessionId && thread.status !== "running") commandOnlyChildren.add(child);
 	// What this process was told to be. The next message compares it with the mode the thread has by then,
 	// which is the only moment a change made mid-run can be seen and told to the model. A choice that was
 	// waiting has landed here, and the board has to hear it now: nothing else speaks until the child's first
@@ -80,9 +100,12 @@ export function ensureChild(board, thread) {
 	// A child that died between two messages turns the next write into EPIPE. That is a card error,
 	// not a daemon crash.
 	child.stdin.on("error", (error) => threadError(board, thread, `child stdin failed: ${error.message}`));
+	// A child replaced by a fresh one is not this thread's voice any more: its frames and exit are its own business.
+	const mine = () => board.children.get(thread.id) === child;
 	const decoder = new StringDecoder("utf8");
 	let buffer = "";
 	child.stdout.on("data", (chunk) => {
+		if (!mine()) return;
 		buffer += decoder.write(chunk);
 		const lines = buffer.split("\n");
 		buffer = lines.pop() ?? "";
@@ -98,22 +121,19 @@ export function ensureChild(board, thread) {
 		// what a stopped run is explained by, and they were only ever visible in the daemon's terminal.
 		logChild(thread.id, text);
 	});
-	// A child replaced by a fresh one is not this thread's voice any more: its exit is its own business.
-	const mine = () => board.children.get(thread.id) === child;
 	child.on("error", (error) => {
+		flushCommands(child, `the child failed before it answered the command: ${error.message}`);
 		if (!mine()) return;
 		board.children.delete(thread.id);
 		threadError(board, thread, `child failed to start: ${error.message}`);
 	});
 	child.on("close", (code, signal) => {
+		flushCommands(child, `the child exited before it answered the command (${signal ?? code})`);
 		if (!mine()) return;
 		board.children.delete(thread.id);
 		// A compaction waits on this child's answer, and a child that exits first will never give one.
 		// Nobody waiting means nothing happens, so this is said for every exit rather than guessed at.
 		compacted(thread, { error: `the child exited before it answered (${signal ?? code})` });
-		// A command waits on an answer from this child too, and a route with one in hand would sit out its
-		// own clock for it. The exit is the answer, and it says so before the orderly-shutdown return below.
-		flushCommands(thread, `the child exited before it answered the command (${signal ?? code})`);
 		// A dialog this child was blocked on can never be answered now, so the question leaves the board.
 		cancelDialogs(thread);
 		// An exit after `agent_settled` is the orderly shutdown this daemon asked for. An exit while a
@@ -168,7 +188,7 @@ export function prompt(board, thread, text, target = null, images = [], said = t
 		update(board, thread);
 		void nameThread(board, thread, said);
 	}
-	const message = wireText(thread, text);
+	const message = wireText(thread, withCardLinks(board, text));
 	// The turn this run answers, named here and not at the moment it is sent: a steer that joins the run
 	// is kept on this turn, and a message sent again after a provider error has to land back on the words
 	// that are being repeated.
@@ -305,7 +325,13 @@ function resend(board, thread, pending, failed, whenSpent) {
  * `turn_end` that has to land on a named turn and an `agent_settled` that settles it, so the two paths are
  * one rather than two that have to be kept in step.
  */
-export function beginRun(board, thread, target = null) {
+export function beginRun(board, thread, target: { turn: number; cardId?: string } | null = null) {
+	commandOnlyChildren.delete(board.children.get(thread.id));
+	// A run cancels any put-away the previous answer queued: the previous clock would hide the
+	// card while this run is answering, and a follow-up that is then stopped would be put away on
+	// the old clock, since a stopped run queues nothing of its own. A follow-up that does answer
+	// queues a fresh one when it settles, so nothing is lost here.
+	cancelAutoClose(thread);;
 	// The run in flight remembers which turn it is writing, so the reply lands under the words that
 	// asked for it. That is a card's turn when a hidden child answers for a card, and one of the
 	// thread's own turns otherwise — by index, because a queue can hold more than one message.
@@ -359,9 +385,15 @@ export function beginRun(board, thread, target = null) {
  * where it is not yet known whether a run will follow at all.
  */
 export function sendCommand(board, thread, text) {
-	const { id, outcome } = beginCommand(board, thread, text);
+	let child, failure;
 	try {
-		const child = ensureChild(board, thread);
+		child = ensureChild(board, thread);
+	} catch (error) {
+		failure = error;
+	}
+	const { id, outcome } = beginCommand(board, thread, text, child);
+	try {
+		if (!child) throw failure;
 		child.stdin.write(`${JSON.stringify({ id, type: "prompt", message: text })}\n`);
 	} catch (error) {
 		// The row is written and the promise is pending: a write that failed is this command's answer.

@@ -3,17 +3,20 @@
 // with this one are a single subject, and this file is long enough already. The daemon serves every
 // `/client/*.js` by one rule, so a new module beside this one loads without a table to edit.
 import { bindDragHeight, createDetailSheet, detailBlock, detailSection, setTermHeight } from "./drawer-common.js";
+import { setConfirmationHotkeys } from "./dialog-hotkeys.js";
 import { createGitDrawer } from "./git-drawer.js";
 // The terminal drawer is a module of its own beside it: the panel, the socket to the daemon's
 // shell and the vendored terminal screen are a single subject, served by the same one rule.
 import { createTerminalDrawer } from "./terminal-drawer.js";
 import { createDictation } from "./dictation.js";
+import { createCardLinkControls } from "./card-link-controls.js";
 // The kontainer drawer is the third of its kind: the Docker/Podman topology, the stats cadence the
 // human picked and the sheets that act on a container are one subject, behind the same one rule.
 import { createKontainerDrawer } from "./kontainer-drawer.js";
 // The logs drawer is the fourth of its kind: the daemon's own log, in a strip on the right edge, from a
 // stream the daemon publishes. It owns no keyboard of its own — `l` and Escape are answered here.
 import { createLogsDrawer } from "./logs-drawer.js";
+import { sourcePicks, sourceRows } from "./source-control-model.js";
 // The tokenizer and the text surface are shared with the git graph's reader, so both pages colour a
 // file the same way: one implementation, imported by each.
 import { createTextPreview, escapeHtml, highlight } from "./text-preview.js";
@@ -1543,7 +1546,18 @@ const dotKind = (kind) =>
  * offsets too, hence dividing the pan by the scale.
  */
 const ZOOM_SUPPORTED = typeof CSS !== "undefined" && typeof CSS.supports === "function" && CSS.supports("zoom", "2");
+// Keep each wheel delta and pivot, but share one viewport measure and one DOM update per frame.
+let viewFrame = 0;
+let wheelBox = null;
+const wheelCanvas = () => (wheelBox ??= { rect: viewport.getBoundingClientRect(), height: viewport.clientHeight });
+let arrowZoom;
 const applyView = () => {
+  // A direct pan, fit or zoom lands now: a wheel frame still queued would only write it again.
+  if (viewFrame) {
+    cancelAnimationFrame(viewFrame);
+    viewFrame = 0;
+  }
+  wheelBox = null;
   if (ZOOM_SUPPORTED) {
     world.style.zoom = view.k;
     world.style.left = `${view.x / view.k}px`;
@@ -1557,6 +1571,10 @@ const applyView = () => {
   // The board's zoom scales the focus ring drawn inside it too, so the rule in index.html
   // divides the ring by this to keep it the same thickness at every zoom.
   document.documentElement.style.setProperty("--zoom", String(view.k));
+  if (arrowZoom !== view.k) {
+    arrowZoom = view.k;
+    if (manualLinks.length || previewLink) scheduleArrows();
+  }
   // Every pan, zoom and fit comes through here, so the minimap has one place to hear about them.
   scheduleMap();
   // A drawing hung off a chip is part of the board it hangs off: a pan or a zoom carries its chip
@@ -1566,6 +1584,14 @@ const applyView = () => {
     placeFlowPeek();
   }
 };
+
+function applyViewSoon() {
+  if (viewFrame) return;
+  viewFrame = requestAnimationFrame(() => {
+    viewFrame = 0;
+    applyView();
+  });
+}
 
   // ---------- predecessor arrows -------------------------------------------
   // A card may arrive with `after`: the ids of the cards its work follows from. One arrow each,
@@ -1588,7 +1614,32 @@ const applyView = () => {
   const arrowGroup = document.createElementNS(ARROW_NS, "g");
   arrowGroup.classList.add("links");
   arrows.append(arrowGroup);
+  const linkHits = document.createElementNS(ARROW_NS, "g");
+  linkHits.classList.add("card-link-hits");
+  const linkPreview = document.createElementNS(ARROW_NS, "path");
+  linkPreview.classList.add("card-link-preview");
+  linkPreview.setAttribute("marker-end", "url(#predHead)");
+  arrows.append(linkHits, linkPreview);
   world.insertBefore(arrows, world.firstChild);
+
+  let manualLinks = [];
+  let previewLink = null;
+  const pairKey = (from, to) => JSON.stringify([from, to]);
+  const linkControls = createCardLinkControls({
+    world,
+    boardPoint,
+    updatePreview: (preview) => { previewLink = preview; scheduleArrows(); },
+    cardTitle: (id) => byId.get(id)?.data.title || id,
+    writeLink: async (link) => {
+      const response = await fetch(`/card/link?${auth}`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(link),
+      });
+      await checkResponse(response);
+    },
+    onError: (error) => footNote(`Could not link cards: ${error.message}`, true),
+  });
 
   /** The ids of the cards a card follows from, kept on the element so a redraw reads no map. */
   function setAfter(card, after) {
@@ -1612,7 +1663,7 @@ const applyView = () => {
    * The line from one card to the card that follows it: out of the facing edges, with a slight S so
    * a long hop reads as a route rather than a straight rule.
    */
-  function arrowPath(a, b) {
+  function arrowPoints(a, b) {
     const dx = b.x + b.w / 2 - (a.x + a.w / 2);
     const dy = b.y + b.h / 2 - (a.y + a.h / 2);
     // Mostly under or over: the arrow leaves a bottom edge and lands on a top edge.
@@ -1621,19 +1672,69 @@ const applyView = () => {
       const sx = a.x + a.w / 2;
       const ex = b.x + b.w / 2;
       const my = (sy + ey) / 2;
-      return `M${sx},${sy} C${sx},${my} ${ex},${my} ${ex},${ey}`;
+      return [[sx, sy], [sx, my], [ex, my], [ex, ey]];
     }
     const [sx, ex] = dx > 0 ? [a.x + a.w, b.x] : [a.x, b.x + b.w];
     const sy = a.y + a.h / 2;
     const ey = b.y + b.h / 2;
     const mx = (sx + ex) / 2;
-    return `M${sx},${sy} C${mx},${sy} ${mx},${ey} ${ex},${ey}`;
+    return [[sx, sy], [mx, sy], [mx, ey], [ex, ey]];
   }
 
-  /** Rebuild the group: one path per predecessor that still has a card on the board. */
+  const arrowPath = ([a, b, c, d]) => `M${a} C${b} ${c} ${d}`;
+  const halfway = ([ax, ay], [bx, by]) => [(ax + bx) / 2, (ay + by) / 2];
+
+  /** For two opposite links on the same curve, the half near each arrowhead edits that link. */
+  function linkHitPoints([a, b, c, d]) {
+    const mid = halfway(b, c);
+    const end = halfway(c, d);
+    return [halfway(a, d), halfway(mid, end), end, d];
+  }
+
+  function linkHitsFor(link, points, hasReverse) {
+    const hit = document.createElementNS(ARROW_NS, "path");
+    hit.classList.add("card-link-hit");
+    hit.setAttribute("d", arrowPath(hasReverse ? linkHitPoints(points) : points));
+    const title = document.createElementNS(ARROW_NS, "title");
+    title.textContent = link.label || "Edit link";
+    hit.append(title);
+    const open = (event) => { event.stopPropagation(); linkControls.open(link); };
+    const keepBoardStill = (event) => { if (event.button === 0) event.stopPropagation(); };
+    hit.addEventListener("pointerdown", keepBoardStill);
+    hit.addEventListener("click", open);
+    if (!link.label) return [hit];
+    const text = document.createElementNS(ARROW_NS, "text");
+    const [a, b, , d] = points;
+    const [x, y] = halfway(a, d);
+    const vertical = a[0] === b[0];
+    const sign = (vertical ? d[1] - a[1] : d[0] - a[0]) >= 0 ? 1 : -1;
+    const gap = 9 / view.k;
+    text.classList.add("card-link-caption");
+    text.setAttribute("x", x + (vertical ? sign * gap : 0));
+    text.setAttribute("y", y - (vertical ? 0 : sign * gap));
+    text.setAttribute("text-anchor", vertical ? (sign > 0 ? "start" : "end") : "middle");
+    text.setAttribute("dominant-baseline", vertical ? "central" : (sign > 0 ? "auto" : "hanging"));
+    const characters = [...link.label];
+    text.textContent = characters.length > 32 ? `${characters.slice(0, 31).join("")}…` : link.label;
+    text.append(title.cloneNode(true));
+    text.addEventListener("pointerdown", keepBoardStill);
+    text.addEventListener("click", open);
+    return [hit, text];
+  }
+
+  /** Rebuild the arrows and their editing targets from the same geometry. */
   function paintArrows() {
     const lines = [];
+    const hits = [];
+    const agentPairs = new Set();
+    const manualPairs = new Set(manualLinks.map(({ from, to }) => pairKey(from, to)));
     let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
+    const extend = (at, to) => {
+      minX = Math.min(minX, at.x, to.x);
+      minY = Math.min(minY, at.y, to.y);
+      maxX = Math.max(maxX, at.x + at.w, to.x + to.w);
+      maxY = Math.max(maxY, at.y + at.h, to.y + to.h);
+    };
     for (const card of cards) {
       const after = card.dataset.after;
       if (!after) continue;
@@ -1647,14 +1748,37 @@ const applyView = () => {
         if (!from) continue;
         const at = cardBox(from.card);
         if (!drawable(at)) continue;
-        lines.push({ d: arrowPath(at, to), running });
-        minX = Math.min(minX, at.x, to.x);
-        minY = Math.min(minY, at.y, to.y);
-        maxX = Math.max(maxX, at.x + at.w, to.x + to.w);
-        maxY = Math.max(maxY, at.y + at.h, to.y + to.h);
+        lines.push({ d: arrowPath(arrowPoints(at, to)), running });
+        agentPairs.add(pairKey(id, card.dataset.id));
+        extend(at, to);
       }
     }
-    if (!lines.length) {
+    for (const link of manualLinks) {
+      const from = byId.get(link.from)?.card;
+      const target = byId.get(link.to)?.card;
+      if (!from || !target) continue;
+      const at = cardBox(from);
+      const to = cardBox(target);
+      if (!drawable(at) || !drawable(to)) continue;
+      const points = arrowPoints(at, to);
+      // A human link can annotate an existing arrow without making its stroke twice as dark.
+      if (!agentPairs.has(pairKey(link.from, link.to))) lines.push({ d: arrowPath(points), running: false });
+      const reverse = pairKey(link.to, link.from);
+      hits.push(...linkHitsFor(link, points, manualPairs.has(reverse) || agentPairs.has(reverse)));
+      extend(at, to);
+    }
+    linkHits.replaceChildren(...hits);
+    linkPreview.removeAttribute("d");
+    if (previewLink?.card.isConnected) {
+      const { card, target, point } = previewLink;
+      const at = cardBox(card);
+      const to = target?.isConnected ? cardBox(target) : { ...point, w: 0, h: 0 };
+      if (drawable(at)) {
+        linkPreview.setAttribute("d", arrowPath(arrowPoints(at, to)));
+        extend(at, to);
+      }
+    }
+    if (!Number.isFinite(minX)) {
       arrowGroup.replaceChildren();
       arrows.style.display = "none";
       return;
@@ -1738,6 +1862,44 @@ function inlineMd(text, notes = null) {
   out = out.replace(/\[([^\]]+)\]\(file:([^)]+)\)/g, '<a class="file-link" href="#" data-path="$2">$1</a>');
   out = out.replace(/\[([^\]]+)\]\(([^)]+)\)/g, '<a href="$2" target="_blank" rel="noreferrer">$1</a>');
   return out;
+}
+
+// Use the drawer's guarded raw route for files. Never insert SVG markup or load remote URLs here.
+function markdownImageSource(source) {
+  if (/^data:image\/(?:svg\+xml|png|jpeg|gif|webp|avif|bmp|x-icon|vnd\.microsoft\.icon);base64,[A-Za-z0-9+/]+={0,2}$/i.test(source)) {
+    return source;
+  }
+  if (!source.startsWith("file:")) return "";
+  let path;
+  try {
+    path = decodeURIComponent(source.slice(5));
+  } catch {
+    return "";
+  }
+  if (/^[\\/]|^[A-Za-z]:|[\\\u0000-\u001f\u007f]/.test(path) || path.split("/").includes("..")) return "";
+  const kind = exPreviewKind(path);
+  return kind === "image" || kind === "svg" ? exRawUrl(path) : "";
+}
+
+/** An image on its own Markdown line; use DOM properties so the label is always just text. */
+function markdownImage(line) {
+  const match = line.trim().match(/^!\[([^\]]*)\]\((.*)\)$/);
+  if (!match) return null;
+  const [, label, source] = match;
+  const wrap = el("p");
+  const unavailable = () => { wrap.textContent = label ? `Image unavailable: ${label}` : "Image unavailable"; };
+  const src = markdownImageSource(source.trim());
+  if (!src) {
+    unavailable();
+  } else {
+    const img = el("img", "markdown-image");
+    img.alt = label;
+    img.draggable = false;
+    img.addEventListener("error", unavailable, { once: true });
+    img.src = src;
+    wrap.appendChild(img);
+  }
+  return wrap;
 }
 
 function sanitizeSvg(svg) {
@@ -2361,6 +2523,11 @@ function renderMarkdown(markdown) {
       }
       list = null;
       if (!line.trim()) continue;
+      const image = markdownImage(line);
+      if (image) {
+        holder.appendChild(image);
+        continue;
+      }
       const heading = line.match(/^(#{1,6})\s+(.*)$/);
       if (heading) {
         // The level is kept up to h3: a deeper heading is as small as a card can show it.
@@ -3284,6 +3451,17 @@ function turnShape(turn) {
   ].join("\u0000");
 }
 
+// Give Chromium one visible layout to remember turn heights before it can skip old turns.
+function deferOldTurns(thread) {
+  const last = thread.lastElementChild;
+  if (mobileOn() || !last || thread.childElementCount < 8 || thread.classList.contains("defer-turn-layout")) return;
+  requestAnimationFrame(() => requestAnimationFrame(() => {
+    if (!mobileOn() && thread.lastElementChild === last && thread.offsetHeight > 0) {
+      thread.classList.add("defer-turn-layout");
+    }
+  }));
+}
+
 /**
  * Every programmatic scroll of a conversation column lands through here, and one card keeps one of them
  * pending: a new follow replaces the one still queued, and the card's release cancels it. A reader who
@@ -3408,7 +3586,9 @@ function paintThread(entry, data) {
     entry.threadHeldBack = true;
   } else {
     const nodes = rows.map(({ turn, index }) => turnNode(entry, turn, index));
+    entry.thread.classList.remove("defer-turn-layout");
     entry.thread.replaceChildren(...nodes);
+    deferOldTurns(entry.thread);
     entry.turnNodes = rows.map(({ turn }, at) => ({ turn: { ...turn }, node: nodes[at] }));
   }
   if (!firstPaint && !fresh && !(Boolean(last?.streaming) && atBottom)) return;
@@ -3710,6 +3890,7 @@ function makeCard(data, quiet = false) {
   scroll.append(body, thread);
   const grip = el("div", "resize");
   card.append(head, scroll, live, grip);
+  linkControls.addPort(card);
   world.appendChild(card);
   cards.push(card);
   scheduleMap();
@@ -3939,7 +4120,11 @@ function makeCard(data, quiet = false) {
     const move = (ev) => {
       // Past the breakpoint the canvas is hidden: stop measuring the presentation.
       if (mobileOn()) return;
-      card.style.width = `${Math.max(240, ow + (ev.clientX - sx) / view.k)}px`;
+      const width = `${Math.max(240, ow + (ev.clientX - sx) / view.k)}px`;
+      if (card.style.width !== width) {
+        entry.thread.classList.remove("defer-turn-layout");
+        card.style.width = width;
+      }
       card.style.height = `${Math.max(120, oh + (ev.clientY - sy) / view.k)}px`;
       // A size the user chose wins over growing to fit later answers.
       card.dataset.sized = "user";
@@ -4685,6 +4870,8 @@ function applyMessage(data, quiet = false) {
 }
 
 function clearBoard() {
+  linkControls.closeFor();
+  manualLinks = [];
   dictation.cancel();
   // The cards go with their chips, and a drawing left hanging off a detached chip would never hear the
   // pointer leave it: a removed element fires no `mouseleave`.
@@ -4774,7 +4961,9 @@ function dropCard(entry) {
     composers.delete(held.key);
     if (activeComposer === held) activeComposer = null;
   }
+  linkControls.closeFor(record.id);
   record.card.remove();
+  scheduleArrows();
   // A dropped card keeps no pin: the observer would otherwise hold the dead column in memory.
   cancelAnimationFrame(record.scrollFrame);
   record.pinWatch?.disconnect();
@@ -5475,7 +5664,13 @@ function mobileBreakpoint() {
   renderMobilePicker();
 }
 mobileMql.addEventListener("change", () => {
+  linkControls.closeFor();
   dictation.cancel();
+  // The mobile layout has a different text width. Remember fresh heights on return to the board.
+  for (const { thread } of byId.values()) {
+    thread.classList.remove("defer-turn-layout");
+    deferOldTurns(thread);
+  }
   mobileBreakpoint();
 });
 
@@ -5513,6 +5708,10 @@ function setMini(card, mini) {
     if (inst) dictation.cancel(inst);
   }
   card.classList.toggle("mini", mini);
+  if (!mini) {
+    const entry = byId.get(card.dataset.id);
+    if (entry) deferOldTurns(entry.thread);
+  }
   card.dataset.mini = mini ? "1" : "0";
   const button = card.querySelector(".min");
   if (button) {
@@ -5564,7 +5763,11 @@ function placeCard(record, rect) {
   const card = record.card;
   card.style.left = `${rect.x}px`;
   card.style.top = `${rect.y}px`;
-  if (rect.w) card.style.width = `${rect.w}px`;
+  if (rect.w && card.style.width !== `${rect.w}px`) {
+    record.thread.classList.remove("defer-turn-layout");
+    card.style.width = `${rect.w}px`;
+  }
+  deferOldTurns(record.thread);
   if (rect.h) card.style.height = `${rect.h}px`;
   if (rect.h) capField(card, rect.h);
   const old = card.dataset.rect ? JSON.parse(card.dataset.rect) : null;
@@ -5603,19 +5806,19 @@ function downloadName(response) {
   return named ? named[1] : "note.pdf";
 }
 
-/**
- * One file the browser takes: a link nobody sees, pressed once, is the one way a script asks a browser to
- * save a file, and the `download` name is what it saves it under. Returns the object url, which the caller
- * releases once the bytes are the browser's.
- */
-function saveBlob(name, blob) {
-  const url = URL.createObjectURL(blob);
+function saveDownload(url, name = "") {
   const link = el("a");
   link.href = url;
   link.download = name;
   document.body.appendChild(link);
   link.click();
   link.remove();
+}
+
+/** Returns the object URL for the caller to release after handing the download to the browser. */
+function saveBlob(name, blob) {
+  const url = URL.createObjectURL(blob);
+  saveDownload(url, name);
   return url;
 }
 
@@ -6221,9 +6424,9 @@ viewport.addEventListener("click", (event) => {
     .catch(() => footNote("the workspaces could not be read", true));
 });
 
-/** A wheel reports pixels, lines or pages, so one factor turns any of them into pixels. */
-const wheelPixels = (event, delta) =>
-  delta * (event.deltaMode === 1 ? 16 : event.deltaMode === 2 ? viewport.clientHeight : 1);
+/** Convert wheel deltas from pixels, lines or viewport pages. */
+const wheelPixels = (event, delta, canvasHeight) =>
+  delta * (event.deltaMode === 1 ? 16 : event.deltaMode === 2 ? (canvasHeight ?? viewport.clientHeight) : 1);
 
 /**
  * The open editor under the pointer, if any. It is a textarea with its own overflow, so a wheel
@@ -6268,7 +6471,7 @@ viewport.addEventListener("wheel", (event) => {
     event.preventDefault();
     view.x -= wheelPixels(event, event.deltaX);
     view.y -= wheelPixels(event, event.deltaY);
-    applyView();
+    applyViewSoon();
     return;
   }
   // Ctrl (or command) plus wheel zooms, so at a narrow width there is no canvas zoom to take.
@@ -6277,14 +6480,14 @@ viewport.addEventListener("wheel", (event) => {
     return;
   }
   event.preventDefault();
-  const k = Math.min(4, Math.max(0.25, view.k * Math.exp(-wheelPixels(event, event.deltaY) * 0.0015)));
-  const rect = viewport.getBoundingClientRect();
-  const px = event.clientX - rect.left;
-  const py = event.clientY - rect.top;
+  const canvas = wheelCanvas();
+  const k = Math.min(4, Math.max(0.25, view.k * Math.exp(-wheelPixels(event, event.deltaY, canvas.height) * 0.0015)));
+  const px = event.clientX - canvas.rect.left;
+  const py = event.clientY - canvas.rect.top;
   view.x = px - (px - view.x) * (k / view.k);
   view.y = py - (py - view.y) * (k / view.k);
   view.k = k;
-  applyView();
+  applyViewSoon();
 }, { passive: false });
 
 /** True once the middle drag that just ended actually moved, read by the `auxclick` below. */
@@ -6946,6 +7149,9 @@ for (const shut of document.querySelectorAll("#drawers .rail-close")) {
 const scMessage = document.getElementById("scMessage");
 const scDraftBtn = document.getElementById("scDraft");
 const scCommitBtn = document.getElementById("scCommit");
+const scCommitLabel = document.getElementById("scCommitLabel");
+const scBranch = document.getElementById("scBranch");
+const scBranchLine = document.getElementById("scBranchLine");
 const scNote = document.getElementById("scNote");
 const scStagedHead = document.getElementById("scStagedHead");
 const scStagedCount = document.getElementById("scStagedCount");
@@ -6957,8 +7163,29 @@ const scMergeCount = document.getElementById("scMergeCount");
 const scMerge = document.getElementById("scMerge");
 const scStageAll = document.getElementById("scStageAll");
 const scUnstageAll = document.getElementById("scUnstageAll");
+const scCheckoutActions = document.getElementById("scCheckoutActions");
+const scSelectionMenu = document.getElementById("scSelectionMenu");
+const scFlatBtn = document.getElementById("scFlat");
+const scTreeBtn = document.getElementById("scTree");
+const scSelectAll = document.getElementById("scSelectAll");
+const scClear = document.getElementById("scClear");
+const scPicked = document.getElementById("scPicked");
+const scSelectedActions = document.getElementById("scSelectedActions");
+const scStageSelected = document.getElementById("scStageSelected");
+const scUnstageSelected = document.getElementById("scUnstageSelected");
+const scSections = { staged: scStaged, changes: scChanges, merge: scMerge };
+const scSectionDoors = { staged: document.getElementById("scToggleStaged"), changes: document.getElementById("scToggleChanges") };
+const scClosedSections = new Set();
+const scSelection = { staged: explorerCore.selection(), changes: explorerCore.selection() };
+const scCollapsed = { staged: new Set(), changes: new Set(), merge: new Set() };
+const scVisible = { staged: [], changes: [] };
+const SC_MODE_KEY = "board.sourceControlView";
+let scMode = "tree";
+try { if (localStorage.getItem(SC_MODE_KEY) === "flat") scMode = "flat"; } catch {}
 let scState = { staged: [], changes: [], conflicts: [], merge: null, prefix: "" };
 let scBusy = false;
+let scReady = false;
+let scRead = 0;
 /** The merge the message field was prefilled for, so a refresh never overwrites typed text. */
 let scMergeSeen = "";
 
@@ -6972,96 +7199,169 @@ async function scPost(path, body) {
   try {
     data = await res.json();
   } catch {}
-  if (!res.ok || !data || !data.ok) throw new Error((data && data.error) || `the daemon answered ${res.status}`);
+  if (!res.ok || !data?.ok) throw Object.assign(new Error(data?.error || `the daemon answered ${res.status}`), { outcome: data });
   return data;
 }
 
-/** One row: the file's name, its folder, its letter, and the button that moves it across. */
-function scRow(file, scope) {
+function scBlocked() {
+  return !scReady || Boolean(scState.operation) || Boolean(scState.conflicts.length);
+}
+
+function scIcon(name) {
+  const icon = el("span", `codicon ${name}`);
+  icon.setAttribute("aria-hidden", "true");
+  return icon;
+}
+
+/** Both views share the file row. Its checkbox selects; its name still opens the diff. */
+function scRow(file, scope, depth) {
   const stage = scope === "changes";
+  const conflict = scope === "merge";
   const row = el("div", "sc-row");
+  row.dataset.path = file.path;
+  row.style.setProperty("--sc-depth", String(Math.min(depth, 8)));
+  if (!conflict) {
+    const check = el("input", "sc-check");
+    const selected = scSelection[scope];
+    check.type = "checkbox";
+    check.title = `Select ${file.path}${file.oldPath ? ` (from ${file.oldPath})` : ""}`;
+    check.setAttribute("aria-label", check.title);
+    check.addEventListener("click", (event) => {
+      if (event.shiftKey && scVisible[scope].includes(selected.anchor)) explorerCore.selectRange(selected, scVisible[scope], file.path);
+      else explorerCore.selectToggle(selected, file.path);
+      scPaintPicks();
+    });
+    row.append(check);
+  }
   const slash = file.path.lastIndexOf("/");
-  const name = el("span", "sc-name");
-  name.textContent = slash >= 0 ? file.path.slice(slash + 1) : file.path;
-  name.title = file.path;
-  row.append(name);
-  if (slash >= 0) {
+  const name = el(conflict ? "span" : "button", conflict ? "sc-name" : "sc-name sc-quiet studio-focus");
+  name.textContent = file.path.slice(slash + 1);
+  name.title = `${file.oldPath ? `${file.oldPath} → ` : ""}${file.path}${conflict ? "" : " — view diff"}`;
+  if (!conflict) {
+    name.type = "button";
+    name.addEventListener("click", () => void scOpenDiff(file, scope));
+  }
+  row.append(scIcon("codicon-file sc-file-icon"), name);
+  if (scMode === "flat" && slash >= 0) {
     const dir = el("span", "sc-dir");
     dir.textContent = file.path.slice(0, slash + 1);
+    dir.title = file.path;
     row.append(dir);
   }
   const badge = el("span", "sc-badge");
-  badge.textContent = file.kind || "M";
+  badge.textContent = conflict ? "!" : file.kind || "M";
+  badge.dataset.kind = badge.textContent;
   row.append(badge);
-  // Clicking the name reads the diff before anything is committed; the +/− button beside it
-  // still only moves the file, because its own press never reaches the row.
-  name.style.cursor = "pointer";
-  name.title = `${file.path} — view diff`;
-  name.addEventListener("click", () => void scOpenDiff(file, scope));
+  const move = el("button", `sc-quiet sc-row-action studio-focus${conflict ? "" : " sc-move"}`);
+  move.type = "button";
+  move.textContent = conflict ? "Open" : stage ? "+" : "−";
+  move.title = conflict ? `Resolve ${file.path} in the merge editor` : `${stage ? "Stage" : "Unstage"} ${file.path}`;
+  move.setAttribute("aria-label", move.title);
+  move.addEventListener("click", () => void (conflict ? scOpenConflict(file.path) : scMove({ paths: [file.path] }, stage)));
+  row.append(move);
   row.addEventListener("contextmenu", (event) => {
     event.preventDefault();
     scOpenMenu(event, file, scope);
   });
-  const move = el("button");
-  move.type = "button";
-  move.disabled = Boolean(scState.merge);
-  move.textContent = stage ? "+" : "−";
-  move.title = stage ? `stage ${file.path}` : `unstage ${file.path}`;
-  move.addEventListener("click", () => void scMove([file.path], stage));
-  row.append(move);
   return row;
 }
 
-// A conflicted file opens in the merge editor; there is no +/− press for it, because staging a
-// file with markers in it would stage the markers.
-function scConflictRow(file) {
-  const row = el("div", "sc-row");
-  const slash = file.path.lastIndexOf("/");
-  const name = el("span", "sc-name");
-  name.textContent = slash >= 0 ? file.path.slice(slash + 1) : file.path;
-  name.title = file.path;
-  row.append(name);
-  if (slash >= 0) {
-    const dir = el("span", "sc-dir");
-    dir.textContent = file.path.slice(0, slash + 1);
-    row.append(dir);
+function scPaintSection(scope) {
+  const host = scSections[scope];
+  const fragment = document.createDocumentFragment();
+  const files = scope === "merge" ? scState.conflicts : scState[scope];
+  const rows = sourceRows(files, scMode, scCollapsed[scope]);
+  if (scope !== "merge") scVisible[scope] = rows.flatMap(({ file }) => file ? [file.path] : []);
+  for (const { file, folder, depth } of rows) {
+    if (file) {
+      fragment.append(scRow(file, scope, depth));
+    } else {
+      const button = el("button", "sc-folder sc-quiet studio-focus");
+      button.type = "button";
+      button.dataset.folder = folder.path;
+      button.style.setProperty("--sc-depth", String(Math.min(depth, 8)));
+      button.setAttribute("aria-expanded", String(folder.open));
+      const name = el("span", "sc-folder-name");
+      name.textContent = folder.name;
+      button.append(scIcon("codicon-chevron-right sc-chevron"), scIcon("codicon-folder sc-file-icon"), name);
+      button.title = folder.path;
+      button.addEventListener("click", () => {
+        if (folder.open) scCollapsed[scope].add(folder.path);
+        else scCollapsed[scope].delete(folder.path);
+        scPaintSection(scope);
+        scPaintPicks();
+        host.querySelector(`[data-folder="${CSS.escape(folder.path)}"]`)?.focus({ preventScroll: true });
+      });
+      fragment.append(button);
+    }
   }
-  const badge = el("span", "sc-badge");
-  badge.textContent = "!";
-  row.append(badge);
-  const open = el("button");
-  open.type = "button";
-  open.textContent = "open";
-  open.title = `resolve ${file.path} in the merge editor`;
-  open.addEventListener("click", () => void scOpenConflict(file.path));
-  row.append(open);
-  row.addEventListener("contextmenu", (event) => {
-    event.preventDefault();
-    scOpenMenu(event, file, "merge");
-  });
-  return row;
+  host.replaceChildren(fragment);
 }
 
-/** Paint both lists, the counts, and whether Commit may be pressed. */
+function scPaintSectionDoors() {
+  for (const [scope, button] of Object.entries(scSectionDoors)) {
+    const closed = scClosedSections.has(scope);
+    button.setAttribute("aria-expanded", String(!closed));
+    scSections[scope].hidden = closed;
+  }
+}
+
+function scPaintPicks() {
+  const picked = sourcePicks(scSelection);
+  const locked = scBusy || scBlocked();
+  for (const scope of ["staged", "changes"]) {
+    for (const row of scSections[scope].children) {
+      if (!row.dataset.path) continue;
+      const selected = scSelection[scope].paths.has(row.dataset.path);
+      row.classList.toggle("sc-picked", selected);
+      const check = row.querySelector(".sc-check");
+      check.checked = selected;
+      check.disabled = scBusy || !scReady;
+      row.querySelector(".sc-move").disabled = locked;
+    }
+  }
+  scPicked.textContent = picked.count ? `${picked.count} selected` : "";
+  scSelectedActions.hidden = !picked.count;
+  const total = scState.staged.length + scState.changes.length;
+  scSelectAll.disabled = scBusy || !scReady || !total;
+  scSelectAll.setAttribute("aria-pressed", String(total > 0 && picked.count === total));
+  scClear.disabled = scBusy;
+  for (const [button, verb, count] of [[scStageSelected, "Stage", picked.changes.length], [scUnstageSelected, "Unstage", picked.staged.length]]) {
+    button.hidden = !count;
+    button.disabled = locked;
+    button.textContent = `${verb} ${count}`;
+    button.title = `${verb} ${count} selected ${count === 1 ? "file" : "files"}`;
+  }
+  scSelectionMenu.disabled = locked || !picked.count;
+  scCheckoutActions.disabled = locked || !total;
+  scStageAll.disabled = locked || !scState.changes.length;
+  scUnstageAll.disabled = locked || !scState.staged.length;
+}
+
+function scPaintCommit() {
+  scDraftBtn.disabled = !scReady || !scState.staged.length || scBusy || Boolean(scState.merge);
+  scCommitLabel.textContent = scState.merge ? "Continue" : "Commit";
+  scCommitBtn.title = `${scCommitLabel.textContent} with Ctrl+Enter or ⌘Enter`;
+  scCommitBtn.disabled = !scReady || scBusy || !scMessage.value.trim() || (scState.merge ? scState.conflicts.length > 0 : !scState.staged.length);
+  scMessage.disabled = scBusy;
+}
+
 function scPaint() {
-  scStaged.replaceChildren(...scState.staged.map((file) => scRow(file, "staged")));
-  scChanges.replaceChildren(...scState.changes.map((file) => scRow(file, "changes")));
-  scMerge.replaceChildren(...scState.conflicts.map((file) => scConflictRow(file)));
-  scStagedCount.textContent = scState.staged.length ? String(scState.staged.length) : "";
-  scChangesCount.textContent = scState.changes.length ? String(scState.changes.length) : "";
-  scMergeCount.textContent = scState.conflicts.length ? String(scState.conflicts.length) : "";
+  for (const scope of Object.keys(scSections)) scPaintSection(scope);
+  scStagedCount.textContent = String(scState.staged.length);
+  scChangesCount.textContent = String(scState.changes.length);
+  scMergeCount.textContent = String(scState.conflicts.length);
   scMergeHead.hidden = !scState.conflicts.length;
   scStagedHead.hidden = !scState.staged.length;
-  scStageAll.disabled = !scState.changes.length || scBusy || Boolean(scState.merge);
-  scUnstageAll.disabled = !scState.staged.length || scBusy || Boolean(scState.merge);
-  scDraftBtn.disabled = !scState.staged.length || scBusy || Boolean(scState.merge);
-  // During a merge the green press concludes it, and it needs no staged file of its own: the
-  // index as it stands is what Continue commits, once no conflict remains.
-  scCommitBtn.textContent = scState.merge ? "✓ Continue" : "✓ Commit";
-  scCommitBtn.disabled = scBusy || !scMessage.value.trim() || (scState.merge ? scState.conflicts.length > 0 : !scState.staged.length);
-  // The field is locked while a request is in flight, so a draft that lands late cannot
-  // overwrite text typed after the press.
-  scMessage.disabled = scBusy;
+  const branch = scState.detached ? `Detached HEAD${scState.head ? ` · ${scState.head.slice(0, 7)}` : ""}` : scState.branch;
+  scBranch.textContent = branch ?? "";
+  scBranch.title = branch ?? "";
+  scBranchLine.hidden = !branch;
+  scPaintSectionDoors();
+  scFlatBtn.setAttribute("aria-pressed", String(scMode === "flat"));
+  scTreeBtn.setAttribute("aria-pressed", String(scMode === "tree"));
+  scPaintPicks();
+  scPaintCommit();
 }
 
 /**
@@ -7074,100 +7374,153 @@ function scRel(path) {
   return path.startsWith(head) ? path.slice(head.length) : null;
 }
 
-async function scLoad() {
-  if (!workspace) {
-    scSay("this board has no folder of its own, so there is nothing to commit");
-    return;
+function scApply(data) {
+  scRead++;
+  const switched = scState.checkoutId !== data.checkoutId || scState.branch !== data.branch || scState.detached !== data.detached || (data.detached && scState.head !== data.head);
+  scState = data;
+  scReady = true;
+  for (const scope of ["staged", "changes"]) {
+    if (switched) explorerCore.select(scSelection[scope], "");
+    else explorerCore.selectKeep(scSelection[scope], new Set(scState[scope].map((file) => file.path)));
   }
-  let data;
-  try {
-    const res = await fetch(`/source-control/status?${auth}`);
-    data = await res.json();
-  } catch {
-    scSay("the daemon did not answer");
-    return;
+  if (switched) {
+    for (const folders of Object.values(scCollapsed)) folders.clear();
+    scClosedSections.clear();
   }
-  if (!data.ok) {
-    scSay(data.error || "git could not read this folder");
-    return;
-  }
-  scState = { staged: data.staged ?? [], changes: data.changes ?? [], conflicts: data.conflicts ?? [], merge: data.merge ?? null, prefix: data.prefix ?? "" };
   // A new merge brings its own message; a merge already seen keeps whatever the field holds.
   if (scState.merge && scState.merge.id !== scMergeSeen) {
     scMergeSeen = scState.merge.id;
     scMessage.value = scState.merge.message ?? "";
   }
   if (!scState.merge) scMergeSeen = "";
-  scSay("");
   scPaint();
 }
 
-/** The first read on open: the drawer always opens on the repository as it stands now. */
-function scPrime() {
-  void scLoad();
-}
-
-async function scMove(paths, stage) {
-  if (scBusy || !paths.length) return;
-  scBusy = true;
-  scPaint();
-  try {
-    const data = await scPost(stage ? `/source-control/stage?${auth}` : `/source-control/unstage?${auth}`, { paths });
-    scState = { staged: data.staged ?? [], changes: data.changes ?? [], conflicts: data.conflicts ?? [], merge: data.merge ?? null, prefix: data.prefix ?? "" };
-    scSay("");
-  } catch (error) {
-    scSay(error.message);
+async function scLoad() {
+  const check = ++scRead;
+  scReady = false;
+  scPaintPicks();
+  scPaintCommit();
+  if (!workspace) {
+    scSay("this board has no folder of its own, so there is nothing to commit");
+    return false;
   }
-  scBusy = false;
-  scPaint();
+  try {
+    const res = await fetch(`/source-control/status?${auth}`);
+    const data = await res.json();
+    if (check !== scRead) return false;
+    if (!data.ok) throw new Error(data.error || "git could not read this folder");
+    scApply(data);
+    scSay("");
+    return true;
+  } catch (error) {
+    if (check === scRead) {
+      scBranchLine.hidden = true;
+      scSay(error.message);
+    }
+    return false;
+  }
+}
+
+/** Re-opening reads current status unless the pending action already owns the refresh. */
+function scPrime() {
+  if (!scBusy) void scLoad();
+}
+
+function scLock(busy) {
+  scBusy = busy;
+  scPaintCommit();
+  scPaintPicks();
+}
+
+async function scBatchFailed(error, confirmationSent = true) {
+  const outcome = error.outcome;
+  if (outcome?.status) scApply(outcome.status);
+  else await scLoad();
+  let detail = "";
+  if (outcome?.state === "incomplete") {
+    detail = `${outcome.completed?.length ?? 0} completed, ${outcome.uncertain?.length ?? 0} uncertain, ${outcome.unattempted?.length ?? 0} not attempted. `;
+  } else if (!outcome?.state && confirmationSent) {
+    detail = "The outcome could not be verified. ";
+  }
+  const reason = error.message.split("\n", 1)[0].slice(0, 240);
+  scSay(`${detail}${reason}. See Logs for details.`);
+}
+
+async function scMove(selector, stage) {
+  if (scBusy || scBlocked() || (!selector.all && !selector.paths.length)) return;
+  const verb = stage ? "Staged" : "Unstaged";
+  scLock(true);
+  scSay(stage ? "Staging…" : "Unstaging…");
+  try {
+    const data = await scPost(stage ? `/source-control/stage?${auth}` : `/source-control/unstage?${auth}`, {
+      ...selector, snapshot: stage ? scState.changesSnapshot : scState.stagedSnapshot,
+    });
+    scApply(data);
+    scSay(`${verb} ${data.count} ${data.count === 1 ? "file" : "files"}.`);
+  } catch (error) {
+    await scBatchFailed(error);
+  } finally { scLock(false); }
 }
 
 async function scCommit() {
   const message = scMessage.value.trim();
   const merging = Boolean(scState.merge);
-  if (scBusy || !message || (merging ? scState.conflicts.length > 0 : !scState.staged.length)) return;
-  scBusy = true;
-  scPaint();
+  if (scBusy || !scReady || !message || (merging ? scState.conflicts.length > 0 : !scState.staged.length)) return;
+  scLock(true);
   try {
     if (merging) {
       const data = await scPost(`/source-control/continue?${auth}`, { message, mergeId: scState.merge.id });
-      scState = { staged: data.staged ?? [], changes: data.changes ?? [], conflicts: data.conflicts ?? [], merge: data.merge ?? null, prefix: data.prefix ?? "" };
+      scApply(data);
       scMessage.value = "";
       scSay("merge concluded");
     } else {
       await scPost(`/source-control/commit?${auth}`, { message });
       scMessage.value = "";
-      scSay("committed");
-      await scLoad();
+      const updated = await scLoad();
+      scSay(updated ? "Committed." : "Committed, but status could not refresh. See Logs.");
     }
   } catch (error) {
     scSay(error.message);
-  }
-  scBusy = false;
-  scPaint();
+  } finally { scLock(false); }
 }
 
-// ---------- the file menu -------------------------------------------------
-// Right-click a file: open its diff, open the file, stage or unstage it, discard it, ignore it
-// when it is untracked, or find it in the files drawer. Everything here is one of those, and
-// everything destructive still asks first; the graph's own entries (its diff view, history,
-// format, meld) stay in the graph drawer where they belong.
+// The checkout, selection, and file menus share the same popup and dismissal behavior.
 const scMenuEl = document.getElementById("scMenu");
-
 let scMenuPrior = null;
+let scMenuAnchor = null;
 
-function scCloseMenu() {
+function scCloseMenu(restoreFocus = true) {
   if (scMenuEl.hidden) return;
   scMenuEl.hidden = true;
   scMenuEl.replaceChildren();
+  scMenuAnchor?.setAttribute("aria-expanded", "false");
   const prior = scMenuPrior;
-  scMenuPrior = null;
-  if (prior instanceof HTMLElement && document.contains(prior)) prior.focus();
+  scMenuAnchor = scMenuPrior = null;
+  if (restoreFocus && prior instanceof HTMLElement && document.contains(prior)) prior.focus({ preventScroll: true });
+}
+
+function scShowMenu(items, label, x, y, anchor = null) {
+  scCloseMenu(false);
+  scMenuAnchor = anchor;
+  scMenuPrior = anchor || document.activeElement;
+  anchor?.setAttribute("aria-expanded", "true");
+  scMenuEl.setAttribute("aria-label", label);
+  scMenuEl.replaceChildren(...items);
+  scMenuEl.hidden = false;
+  const { width, height } = scMenuEl.getBoundingClientRect();
+  const bounds = anchor?.getBoundingClientRect();
+  const left = bounds ? bounds.right - width : x;
+  const top = bounds ? (bounds.bottom + height + 8 <= innerHeight ? bounds.bottom + 4 : bounds.top - height - 4) : y;
+  scMenuEl.style.left = `${Math.max(4, Math.min(left, innerWidth - width - 4))}px`;
+  scMenuEl.style.top = `${Math.max(4, Math.min(top, innerHeight - height - 4))}px`;
+  items[0].focus({ preventScroll: true });
 }
 
 function scMenuItem(label, run, danger = false) {
   const button = el("button");
   button.type = "button";
+  button.setAttribute("role", "menuitem");
   button.textContent = label;
   if (danger) button.className = "danger";
   button.addEventListener("click", () => {
@@ -7186,24 +7539,34 @@ function scOpenMenu(event, file, scope) {
     if (rel && file.kind !== "D") items.push(scMenuItem("Open File", () => exEditOpen(rel)));
     // An addition has no HEAD to read; a rename reads at the name it had there.
     if (scope === "staged" && file.kind !== "A") items.push(scMenuItem("Open File (HEAD)", () => scOpenHead(file)));
-    items.push(scMenuItem(scope === "staged" ? "Unstage Changes" : "Stage Changes", () => scMove([file.path], scope === "changes")));
-    items.push(scMenuItem("Discard Changes", () => scDiscard(file), true));
-    if (scope === "changes" && file.kind === "U") items.push(scMenuItem("Add to .gitignore", () => scIgnore(file)));
+    if (!scBusy && !scBlocked()) {
+      items.push(scMenuItem(scope === "staged" ? "Unstage Changes" : "Stage Changes", () => scMove({ paths: [file.path] }, scope === "changes")));
+      items.push(scMenuItem("Discard Changes…", () => scDiscard({ paths: [file.path] }), true));
+      if (scope === "changes" && file.kind === "U") items.push(scMenuItem("Add to .gitignore", () => scIgnore(file)));
+    }
     if (rel) items.push(scMenuItem("Reveal in Explorer", () => scReveal(file)));
   } else {
     items.push(scMenuItem("Open in Merge Editor", () => scOpenConflict(file.path)));
     if (rel) items.push(scMenuItem("Reveal in Explorer", () => scReveal(file)));
   }
-  scMenuEl.replaceChildren(...items);
-  scMenuEl.hidden = false;
-  const x = Math.min(event.clientX, innerWidth - 220);
-  const y = Math.min(event.clientY, innerHeight - items.length * 32 - 16);
-  scMenuEl.style.left = `${Math.max(4, x)}px`;
-  scMenuEl.style.top = `${Math.max(4, y)}px`;
-  scMenuPrior = document.activeElement instanceof HTMLElement ? document.activeElement : null;
-  items[0].focus();
+  scShowMenu(items, "File actions", event.clientX, event.clientY);
 }
+
+function scDiscardMenu(anchor, all) {
+  if (scMenuAnchor === anchor) return scCloseMenu();
+  const item = scMenuItem(all ? "Discard all…" : "Discard selected…", () => {
+    const selector = all ? { all: true } : { paths: sourcePicks(scSelection).paths };
+    return scDiscard(selector);
+  }, true);
+  item.id = all ? "scDiscardAll" : "scDiscardSelected";
+  scShowMenu([item], anchor.title, 0, 0, anchor);
+}
+
 scMenuEl.addEventListener("keydown", (event) => {
+  if (event.key === "Tab") {
+    scCloseMenu();
+    return;
+  }
   if (event.key !== "ArrowDown" && event.key !== "ArrowUp") return;
   event.preventDefault();
   const buttons = [...scMenuEl.querySelectorAll("button")];
@@ -7213,7 +7576,7 @@ scMenuEl.addEventListener("keydown", (event) => {
 });
 
 document.addEventListener("click", (event) => {
-  if (!scMenuEl.hidden && !event.target.closest("#scMenu")) scCloseMenu();
+  if (!scMenuEl.hidden && !scMenuEl.contains(event.target) && !scMenuAnchor?.contains(event.target)) scCloseMenu(false);
 });
 document.addEventListener(
   "keydown",
@@ -7228,14 +7591,15 @@ document.addEventListener(
 
 /** One untracked file into the repository's .gitignore, then the lists re-read. */
 async function scIgnore(file) {
+  if (scBusy || scBlocked()) return;
+  scLock(true);
   try {
     const data = await scPost(`/source-control/ignore?${auth}`, { path: file.path });
-    scState = { staged: data.staged ?? [], changes: data.changes ?? [], conflicts: data.conflicts ?? [], merge: data.merge ?? null, prefix: data.prefix ?? "" };
+    scApply(data);
     scSay(`${file.path} added to .gitignore`);
   } catch (error) {
-    scSay(error.message);
-  }
-  scPaint();
+    scSay(`${error.message}. See Logs for details.`);
+  } finally { scLock(false); }
 }
 
 /** The files drawer, opened on the folder that holds this file, every folder above it open. */
@@ -7400,97 +7764,104 @@ document.addEventListener(
   true,
 );
 
-/** The discard question, on the confirm modal the permanent delete uses. */
-function scAskDiscard(file) {
-  return new Promise((resolve) => {
-    const prior = document.activeElement;
-    const yesLabel = exConfirmYes.textContent;
-    const noLabel = exConfirmNo.textContent;
-    exConfirmTitle.textContent = "discard changes";
-    const note = el("p", "act-note");
-    note.textContent = file.kind === "U"
-      ? "this file is not tracked, so discarding removes it. Anything in it may not be recoverable."
-      : "the file goes back to its committed state, staged and unstaged alike. The changes may not be recoverable.";
-    const list = el("div", "cut");
-    list.textContent = file.path;
-    exConfirmBody.replaceChildren(note, list);
-    exConfirmYes.textContent = "discard";
-    exConfirmNo.textContent = "keep changes";
-    exConfirmEl.hidden = false;
-    exConfirmYes.focus();
-    const trap = (event) => {
-      if (event.key !== "Tab") return;
-      const stops = [...exConfirmEl.querySelectorAll("button:not([disabled])")];
-      if (!stops.length) return;
-      event.preventDefault();
-      const at = stops.indexOf(document.activeElement);
-      const step = event.shiftKey ? -1 : 1;
-      stops[(at + step + stops.length) % stops.length].focus();
-    };
-    exConfirmEl.addEventListener("keydown", trap);
-    const done = (answer) => {
-      exConfirmEl.removeEventListener("keydown", trap);
-      exConfirmEl.hidden = true;
-      exConfirmYes.onclick = null;
-      exConfirmNo.onclick = null;
-      exConfirmYes.textContent = yesLabel;
-      exConfirmNo.textContent = noLabel;
-      if (prior instanceof HTMLElement && document.contains(prior)) prior.focus();
-      resolve(answer);
-    };
-    exConfirmYes.onclick = () => done(true);
-    exConfirmNo.onclick = () => done(false);
-  });
+/** The confirmation lists the exact paths and effects returned by the daemon. */
+function scAskDiscard(preview, all) {
+  const labels = { restore: "Restore from last commit", "remove-added": "Remove added file", "delete-untracked": "Delete untracked file" };
+  const counts = { restore: 0, "remove-added": 0, "delete-untracked": 0 };
+  for (const { effect } of preview.targets) counts[effect]++;
+  const note = el("p", "act-note");
+  note.textContent = `${all ? "This applies to the whole Git checkout, including changes outside the board folder. " : ""}Discard resets both staged and unstaged changes for these paths. Deleted files and edits may not be recoverable.`;
+  const summary = el("p", "act-note");
+  summary.textContent = Object.entries(counts).filter(([, count]) => count).map(([effect, count]) => `${labels[effect]}: ${count}`).join(" · ");
+  const list = el("div", "cut");
+  list.textContent = preview.targets.map(({ path, effect }) => `${labels[effect]} — ${path}`).join("\n");
+  return exAskConfirm({ title: `Discard ${preview.count} ${preview.count === 1 ? "path" : "paths"}?`, body: [note, summary, list], yes: "Discard", no: "Keep changes", fallback: scMode === "tree" ? scTreeBtn : scFlatBtn });
 }
 
-/** Right-click a file: ask, then discard exactly it and re-read the lists. */
-async function scDiscard(file) {
-  if (scBusy) return;
-  if (!(await scAskDiscard(file))) return;
-  scBusy = true;
-  scPaint();
+async function scDiscard(selector) {
+  if (scBusy || scBlocked() || (!selector.all && !selector.paths.length)) return;
+  scLock(true);
+  scSay("Checking what would be discarded…");
+  let confirmed = false;
   try {
-    const data = await scPost(`/source-control/discard?${auth}`, { path: file.path });
-    scState = { staged: data.staged ?? [], changes: data.changes ?? [], conflicts: data.conflicts ?? [], merge: data.merge ?? null, prefix: data.prefix ?? "" };
-    scSay(`${file.path} discarded`);
+    const preview = await scPost(`/source-control/discard/preview?${auth}`, {
+      ...selector, stagedSnapshot: scState.stagedSnapshot, changesSnapshot: scState.changesSnapshot,
+    });
+    if (drawerState.open !== "source" || !(await scAskDiscard(preview, selector.all))) {
+      scSay("");
+      return;
+    }
+    confirmed = true;
+    scSay("Discarding…");
+    const data = await scPost(`/source-control/discard?${auth}`, { planId: preview.planId });
+    scApply(data);
+    scSay(`Discarded ${data.count} ${data.count === 1 ? "path" : "paths"}.`);
   } catch (error) {
-    scSay(error.message);
-  }
-  scBusy = false;
-  scPaint();
+    await scBatchFailed(error, confirmed);
+  } finally { scLock(false); }
 }
-
 
 async function scDraft() {
-  if (scBusy || !scState.staged.length) return;
-  scBusy = true;
-  scPaint();
-  scSay("drafting…");
+  if (scBusy || !scReady || !scState.staged.length) return;
+  scLock(true);
+  scSay("Drafting…");
   try {
     const data = await scPost(`/source-control/message?${auth}`, {});
     scMessage.value = data.message ?? "";
     scSay("");
   } catch (error) {
-    scSay(error.message);
-  }
-  scBusy = false;
+    scSay(`${error.message}. See Logs for details.`);
+  } finally { scLock(false); }
+}
+
+function scView(mode) {
+  if (scMode === mode) return;
+  scMode = mode;
+  try { localStorage.setItem(SC_MODE_KEY, mode); } catch {}
   scPaint();
 }
 
-scStageAll.addEventListener("click", () => void scMove(scState.changes.map((file) => file.path), true));
-scUnstageAll.addEventListener("click", () => void scMove(scState.staged.map((file) => file.path), false));
+scFlatBtn.addEventListener("click", () => scView("flat"));
+scTreeBtn.addEventListener("click", () => scView("tree"));
+document.getElementById("scLogs").addEventListener("click", () => {
+  closeDocks("right");
+  logsDrawer.open();
+});
+for (const [scope, button] of Object.entries(scSectionDoors)) {
+  button.addEventListener("click", () => {
+    if (!scClosedSections.delete(scope)) scClosedSections.add(scope);
+    scPaintSectionDoors();
+  });
+}
+function scClearPicks() {
+  for (const selected of Object.values(scSelection)) explorerCore.select(selected, "");
+  scPaintPicks();
+}
+scSelectAll.addEventListener("click", () => {
+  if (scSelectAll.getAttribute("aria-pressed") === "true") return scClearPicks();
+  for (const scope of ["staged", "changes"]) explorerCore.selectAll(scSelection[scope], scState[scope].map((file) => file.path));
+  scPaintPicks();
+});
+scClear.addEventListener("click", () => {
+  scClearPicks();
+  scSelectAll.focus();
+});
+scStageSelected.addEventListener("click", () => void scMove({ paths: sourcePicks(scSelection).changes }, true));
+scUnstageSelected.addEventListener("click", () => void scMove({ paths: sourcePicks(scSelection).staged }, false));
+scStageAll.addEventListener("click", () => void scMove({ all: true }, true));
+scUnstageAll.addEventListener("click", () => void scMove({ all: true }, false));
+scSelectionMenu.addEventListener("click", () => scDiscardMenu(scSelectionMenu, false));
+scCheckoutActions.addEventListener("click", () => scDiscardMenu(scCheckoutActions, true));
 scCommitBtn.addEventListener("click", () => void scCommit());
 scDraftBtn.addEventListener("click", () => void scDraft());
-// The message field is a field: while it holds the keyboard a `d` is a letter in it, not the
-// drawer's key, because `typingSomewhere` already reads it that way. Ctrl+Enter commits, the way
-// the placeholder promises and the way VS Code's panel does.
+// The message field keeps typing keys; Ctrl+Enter or ⌘Enter submits it.
 scMessage.addEventListener("keydown", (event) => {
   if (event.key === "Enter" && (event.ctrlKey || event.metaKey)) {
     event.preventDefault();
     void scCommit();
   }
 });
-scMessage.addEventListener("input", () => scPaint());
+scMessage.addEventListener("input", scPaintCommit);
 scPaint();
 
 // ---------- the conversation behind a thread ------------------------------
@@ -9041,8 +9412,13 @@ function wireComposer(inst) {
     // The `@` list owns the keys it puts on screen: Enter takes its row, Escape shuts it without
     // giving the keyboard back, and neither may reach the send and blur below.
     if (atPickKey(inst, event)) return;
-    // The `/` menu owns the same three keys, for the same reason: a pick writes the command into the
-    // field and the arguments are typed after it.
+    // Bare Enter submits an exact /reload even while the picker is still opening. Shift+Enter stays a newline.
+    if (event.key === "Enter" && !inst.dictated && /^\/reload[ \t]*$/.test(inst.msg.value) && cardOf(inst)) {
+      if (event.shiftKey) return;
+      event.preventDefault();
+      if (!event.ctrlKey && !event.altKey && !event.metaKey && !event.repeat) void sendMessage(inst);
+      return;
+    }
     if (cmdPickKey(inst, event)) return;
     // A `!` command is a terminal: a Tab that stands in one asks for a suggestion, and a Tab anywhere
     // else keeps the browser's meaning of walking the field along.
@@ -10650,6 +11026,13 @@ const SHORTCUTS = [
     ],
   },
   {
+    group: "confirming an action",
+    rows: [
+      { keys: "y", does: "confirm when cancel is the safe default" },
+      { keys: "n", does: "cancel the same confirmation" },
+    ],
+  },
+  {
     group: "answering a question",
     rows: [
       { keys: "↑ ↓", does: "walk the choices of the question on the selected card, wrapping at both ends" },
@@ -11361,6 +11744,7 @@ const removePanelBody = document.getElementById("removeDetailBody");
 const removePanelClose = document.getElementById("removeDetailClose");
 const removeKeep = document.getElementById("removeDetailKeep");
 const removeGo = document.getElementById("removeDetailGo");
+setConfirmationHotkeys(removePanel, { confirm: removeGo, cancel: removeKeep });
 
 /** The card the open sheet belongs to, and the trash the focus goes back to. */
 let removeCard = null;
@@ -12092,6 +12476,7 @@ const exConfirmTitle = document.getElementById("exConfirmTitle");
 const exConfirmBody = document.getElementById("exConfirmBody");
 const exConfirmYes = document.getElementById("exConfirmYes");
 const exConfirmNo = document.getElementById("exConfirmNo");
+setConfirmationHotkeys(exConfirmEl, { confirm: exConfirmYes, cancel: exConfirmNo });
 const exEditorEl = document.getElementById("exEditor");
 const exEditorTitle = document.getElementById("exEditorTitle");
 const exEditorBody = document.getElementById("exEditorBody");
@@ -12527,15 +12912,22 @@ async function exReveal(path, { expand = false } = {}) {
   if (!clean) return;
   const seq = ++exRevealSeq;
   clearTimeout(exRevealTimer);
-  for (const dir of explorerCore.ancestors(clean)) {
+  const dirs = explorerCore.ancestors(clean);
+  for (const [index, dir] of dirs.entries()) {
     exState.expanded.add(dir);
-    if (exFolder(dir).state === "new") await exLoad(dir, { quiet: true });
+    const child = dirs[index + 1] ?? clean;
+    // Links may name files or folders a thread created after the drawer last listed their parents.
+    if (exFolder(dir).state === "new" || !exEntry(child)) {
+      await exLoad(dir, { quiet: true });
+      if (seq !== exRevealSeq) return;
+    }
   }
   const held = exEntry(clean);
   if (expand && held?.dir) {
     exState.expanded.add(clean);
     if (exFolder(clean).state === "new") await exLoad(clean, { quiet: true });
   }
+  if (seq !== exRevealSeq) return;
   explorerCore.select(exState.sel, clean);
   exPaint();
   if (!exEntry(clean)) footNote(`${clean} is gone from the folder`, true);
@@ -12737,6 +13129,7 @@ function exOpenMenu(paths, x, y) {
     { id: "rename", label: "Rename…", keys: "F2", disabled: paths.length !== 1 },
     { id: "delete", label: "Delete", keys: "Del" },
     { sep: true },
+    ...(paths.length === 1 && exEntry(paths[0])?.dir === false ? [{ id: "download", label: "Download" }] : []),
     { id: "copyPath", label: "Copy Path" },
     { id: "copyRel", label: "Copy Relative Path" },
     { id: "reference", label: "Reference in Thread" },
@@ -12794,6 +13187,7 @@ function exMenuRun(id) {
     return;
   }
   if (id === "delete") return void exDelete(paths);
+  if (id === "download") return saveDownload(`${exRawUrl(paths[0])}&download=1`);
   if (id === "copyPath") return void exCopyPath(paths, true);
   if (id === "copyRel") return void exCopyPath(paths, false);
   if (id === "reference") return void exReference(paths);
@@ -13054,24 +13448,20 @@ async function exDelete(paths) {
   else footNote(`${permanent.length} ${permanent.length === 1 ? "path" : "paths"} deleted for good`);
 }
 
-/**
- * The question a permanent delete asks, in words a human can weigh. While it stands it holds the keyboard:
- * Tab moves between its own two buttons and nothing else, in either direction, and the focus the human had
- * before it was asked is handed back to them afterwards. Escape is the drawer's own: the modal is the first
- * name in its escape order, and cancelling is what that press does.
- */
-function exAskPermanent(paths) {
+/** Shared confirmation surface. Escape clicks No; a second caller cannot replace an open question. */
+function exAskConfirm({ title, body, yes, no, fallback }) {
+  if (!exConfirmEl.hidden) return Promise.resolve(false);
   return new Promise((resolve) => {
     const prior = document.activeElement;
-    exConfirmTitle.textContent = "delete for good";
-    const note = el("p", "act-note");
-    note.textContent =
-      "the trash bin refused these names, so they can only be removed outright. Anything Git has not committed may not be recoverable.";
-    const list = el("div", "cut");
-    list.textContent = paths.join("\n");
-    exConfirmBody.replaceChildren(note, list);
+    const yesLabel = exConfirmYes.textContent;
+    const noLabel = exConfirmNo.textContent;
+    exConfirmTitle.textContent = title;
+    exConfirmBody.replaceChildren(...body);
+    exConfirmBody.scrollTop = 0;
+    if (yes) exConfirmYes.textContent = yes;
+    if (no) exConfirmNo.textContent = no;
     exConfirmEl.hidden = false;
-    exConfirmYes.focus();
+    exConfirmNo.focus();
     // One press of Tab inside the question stays inside it: everything behind it is out of reach.
     const trap = (event) => {
       if (event.key !== "Tab") return;
@@ -13080,7 +13470,7 @@ function exAskPermanent(paths) {
       event.preventDefault();
       const at = stops.indexOf(document.activeElement);
       const step = event.shiftKey ? -1 : 1;
-      stops[(at + step + stops.length) % stops.length].focus();
+      stops[at < 0 ? (event.shiftKey ? stops.length - 1 : 0) : (at + step + stops.length) % stops.length].focus();
     };
     exConfirmEl.addEventListener("keydown", trap);
     const done = (answer) => {
@@ -13088,13 +13478,23 @@ function exAskPermanent(paths) {
       exConfirmEl.hidden = true;
       exConfirmYes.onclick = null;
       exConfirmNo.onclick = null;
-      if (prior instanceof HTMLElement && document.contains(prior)) prior.focus();
-      else exTreeEl.focus();
+      exConfirmYes.textContent = yesLabel;
+      exConfirmNo.textContent = noLabel;
+      if (prior instanceof HTMLElement && prior !== document.body && document.contains(prior) && !prior.matches(":disabled")) prior.focus();
+      else fallback?.focus();
       resolve(answer);
     };
     exConfirmYes.onclick = () => done(true);
     exConfirmNo.onclick = () => done(false);
   });
+}
+
+function exAskPermanent(paths) {
+  const note = el("p", "act-note");
+  note.textContent = "the trash bin refused these names, so they can only be removed outright. Anything Git has not committed may not be recoverable.";
+  const list = el("div", "cut");
+  list.textContent = paths.join("\n");
+  return exAskConfirm({ title: "delete for good", body: [note, list], fallback: exTreeEl });
 }
 
 // ---------- the text editor ----------------------------------------------
@@ -14139,50 +14539,17 @@ async function srOpenFile(file, line) {
 
 /** The question a batch replace asks, on the confirm sheet the permanent delete uses. */
 function srAskReplace(targets, matches) {
-  return new Promise((resolve) => {
-    const prior = document.activeElement;
-    const yesLabel = exConfirmYes.textContent;
-    const noLabel = exConfirmNo.textContent;
-    exConfirmTitle.textContent = `replace in ${targets.length} file${targets.length === 1 ? "" : "s"}`;
-    const note = el("p", "act-note");
-    const capped = srState.truncated || srState.scanTruncated ? " Only the files shown will be changed: the search was capped." : "";
-    note.textContent = `Replace ${matches} match${matches === 1 ? "" : "es"} of “${srQueryEl.value}” with “${srReplaceEl.value || "(nothing — the matches are deleted)"}” across ${targets.length} file${targets.length === 1 ? "" : "s"}.${capped}`;
-    const undo = el("p", "act-note");
-    undo.textContent = srState.repo
-      ? "There is no undo in the drawer. This workspace is a git repository, so tracked files can be reverted in Source Control or with git checkout."
-      : "There is no undo. This folder is not a git repository, so replaced files cannot be reverted automatically.";
-    const list = el("div", "cut");
-    const shown = targets.slice(0, 50).map((file) => `${file.path} (${file.count})`);
-    list.textContent = shown.join("\n") + (targets.length > 50 ? `\n…and ${targets.length - 50} more` : "");
-    exConfirmBody.replaceChildren(note, undo, list);
-    exConfirmYes.textContent = `replace ${matches} match${matches === 1 ? "" : "es"}`;
-    exConfirmNo.textContent = "cancel";
-    exConfirmEl.hidden = false;
-    exConfirmYes.focus();
-    const trap = (event) => {
-      if (event.key !== "Tab") return;
-      const stops = [...exConfirmEl.querySelectorAll("button:not([disabled])")];
-      if (!stops.length) return;
-      event.preventDefault();
-      const at = stops.indexOf(document.activeElement);
-      const step = event.shiftKey ? -1 : 1;
-      stops[(at + step + stops.length) % stops.length].focus();
-    };
-    exConfirmEl.addEventListener("keydown", trap);
-    const done = (answer) => {
-      exConfirmEl.removeEventListener("keydown", trap);
-      exConfirmEl.hidden = true;
-      exConfirmYes.onclick = null;
-      exConfirmNo.onclick = null;
-      exConfirmYes.textContent = yesLabel;
-      exConfirmNo.textContent = noLabel;
-      if (prior instanceof HTMLElement && document.contains(prior)) prior.focus();
-      else srQueryEl.focus();
-      resolve(answer);
-    };
-    exConfirmYes.onclick = () => done(true);
-    exConfirmNo.onclick = () => done(false);
-  });
+  const note = el("p", "act-note");
+  const capped = srState.truncated || srState.scanTruncated ? " Only the files shown will be changed: the search was capped." : "";
+  note.textContent = `Replace ${matches} match${matches === 1 ? "" : "es"} of “${srQueryEl.value}” with “${srReplaceEl.value || "(nothing — the matches are deleted)"}” across ${targets.length} file${targets.length === 1 ? "" : "s"}.${capped}`;
+  const undo = el("p", "act-note");
+  undo.textContent = srState.repo
+    ? "There is no undo in the drawer. This workspace is a git repository, so tracked files can be reverted in Source Control or with git checkout."
+    : "There is no undo. This folder is not a git repository, so replaced files cannot be reverted automatically.";
+  const list = el("div", "cut");
+  const shown = targets.slice(0, 50).map((file) => `${file.path} (${file.count})`);
+  list.textContent = shown.join("\n") + (targets.length > 50 ? `\n…and ${targets.length - 50} more` : "");
+  return exAskConfirm({ title: `replace in ${targets.length} file${targets.length === 1 ? "" : "s"}`, body: [note, undo, list], yes: `replace ${matches} match${matches === 1 ? "" : "es"}`, no: "cancel", fallback: srQueryEl });
 }
 
 /** The replace, confirmed: write the targets, say what landed and what did not, search again. */
@@ -14824,6 +15191,7 @@ let cmdSeq = 0;
 const CMD_CHIP_LIMIT = 5;
 /** One heading per source, in the order the list reads: what the board's extensions add first. */
 const CMD_GROUPS = [
+  ["studio", "Studio"],
   ["extension", "commands from extensions"],
   ["prompt", "prompt templates"],
   ["skill", "skills"],
@@ -14867,7 +15235,7 @@ function cmdRow(one) {
   row.tabIndex = -1;
   row.title = one.description ? `${one.name} — ${one.description}` : one.name;
   const name = el("span", "pick-name");
-  name.textContent = shownCommand(one.name);
+  name.textContent = one.source === "studio" ? `/${one.name}` : shownCommand(one.name);
   row.appendChild(name);
   if (one.description) {
     const said = el("span", "pick-meta");
@@ -15012,6 +15380,17 @@ function openCmdPick(inst, fromChip) {
 function takeCmdRow(one) {
   const inst = cmdInst;
   if (!inst) return;
+  if (one.source === "studio" && one.name === "reload") {
+    if (inst.send.disabled || dictation.owns(inst)) return;
+    if (cmdQuery(inst) !== null) {
+      inst.msg.value = "/reload";
+      growComposer(inst);
+    }
+    closeCmdPick();
+    inst.msg.focus();
+    void runSlash(inst, "/reload");
+    return;
+  }
   // A draft that is nothing but the command being named is the menu's own filter, and the pick has spent
   // it: left in the field, a send would run that `/name` by itself and the chips would go with nothing.
   if (cmdQuery(inst) !== null) {
@@ -15112,7 +15491,8 @@ function cmdPickKey(inst, event) {
   if (key !== "Enter") return false;
   event.preventDefault();
   event.stopPropagation();
-  const taken = inst.cmdRows[inst.cmdAt < 0 ? 0 : inst.cmdAt];
+  // Reload runs immediately, so never take it as the default row for a partial or empty query.
+  const taken = inst.cmdAt >= 0 ? inst.cmdRows[inst.cmdAt] : inst.cmdRows.find((one) => one.source !== "studio");
   // Nothing to take shuts the list rather than sending a line that names no command: the draft stays,
   // and the next press sends it.
   if (taken) takeCmdRow(taken);
@@ -15391,8 +15771,10 @@ async function runSlash(inst, draft) {
     hintLine("nothing to run after /", true, inst);
     return;
   }
+  const reload = name === "reload";
   inst.send.disabled = true;
-  hintLine(`running /${name.slice(0, 32)}`, false, inst);
+  if (reload && cmdInst === inst) closeCmdPick();
+  hintLine(reload ? "Refreshing Pi…" : `running /${name.slice(0, 32)}`, false, inst);
   try {
     const response = await fetch(`/command?${auth}`, {
       method: "POST",
@@ -15415,11 +15797,16 @@ async function runSlash(inst, draft) {
     }
     // The `/` draft is spent with the menu that led to it, so the next slash opens a fresh one.
     inst.cmdMute = false;
-    closeCmdPick();
-    hintLine(`/${name.slice(0, 32)} · ${ran.disposition || "sent"}`, false, inst);
+    if (reload) {
+      if (cmdInst === inst) void loadCmds(inst, false);
+      hintLine("Slash menu refreshed · Pi will reload on next use", false, inst);
+    } else {
+      closeCmdPick();
+      hintLine(`/${name.slice(0, 32)} · ${ran.disposition || "sent"}`, false, inst);
+    }
   } catch (error) {
     const gone = error instanceof TypeError; // fetch rejects like this when nothing answers
-    hintLine(gone ? "board connection lost — reload the page" : `could not run it: ${error.message || error}`, true, inst);
+    hintLine(reload ? "Reload failed. Retry /reload." : gone ? "board connection lost — reload the page" : `could not run it: ${error.message || error}`, true, inst);
   } finally {
     inst.send.disabled = false;
   }
@@ -16201,6 +16588,7 @@ function connect() {
       // A reconnect replays what is already on the board, and a draft survives it: every field puts its
       // words aside under its card before the cards go, and the rebuilt card picks them up again.
       clearBoard();
+      manualLinks = payload.cardLinks || [];
       replaying = true;
       // A card that throws mid-replay must not leave the flag set: the tab would then never
       // badge, centre or restore a target again.
@@ -16242,6 +16630,9 @@ function connect() {
         // The address names a card of this board, so it is asked for here and nowhere else.
         if (!jumpToKeyLocal(wanted)) footNote(`“${wanted}” is not on this board`);
       }
+    } else if (payload.type === "card-links") {
+      manualLinks = payload.cardLinks || [];
+      scheduleArrows();
     } else if (payload.type === "move") {
       const record = byId.get(payload.id);
       if (record && payload.rect) placeCard(record, payload.rect);

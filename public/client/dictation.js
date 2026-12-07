@@ -2,8 +2,10 @@ const WORKLET = new URL("./dictation-worklet.js", import.meta.url);
 const MAX_SECONDS = 60;
 const MAX_BUFFERED = 128 * 1024;
 const TAIL_MS = 300;
+const MIC_TAP_MS = 300;
 const STOP_HINT = {
   click: "click the mic to stop",
+  tap: "tap the mic to stop",
   key: "release M to stop",
   pointer: "release the mic to stop",
 };
@@ -215,13 +217,15 @@ export function createDictation({ workspace, canStart, onStatus, onFinal }) {
   }
 
   function bindButton(owner, button, mobileOn) {
-    let holdClick = false;
+    let pointerClick = false;
+    let press = null;
     button.addEventListener("pointerdown", (event) => {
       if (!event.isPrimary || event.button !== 0) return;
       // Keep the textarea's caret and the mobile keyboard where the user left them.
       event.preventDefault();
-      holdClick = mobileOn() || event.pointerType === "touch";
-      if (!holdClick || active || !available || !canStart(owner)) return;
+      pointerClick = mobileOn() || event.pointerType === "touch";
+      const stopping = active?.owner === owner && active.gesture === "tap";
+      if (!pointerClick || (active ? !stopping : !available || !canStart(owner))) return;
       const pointer = event.pointerId;
       try {
         button.setPointerCapture(pointer);
@@ -231,12 +235,37 @@ export function createDictation({ workspace, canStart, onStatus, onFinal }) {
       const releaseCapture = () => {
         if (button.hasPointerCapture(pointer)) button.releasePointerCapture(pointer);
       };
-      if (!start(owner, "pointer", pointer, releaseCapture)) releaseCapture();
+      // Start on press so a hold doesn't lose its first words. A short in-button release
+      // converts that same attempt into a toggle, even while permission is pending.
+      if (!stopping && !start(owner, "pointer", pointer, releaseCapture)) return releaseCapture();
+      if (active) press = { pointer, at: event.timeStamp, attempt: active, stopping, releaseCapture };
     });
-    button.addEventListener("pointerup", (event) => release("pointer", event.pointerId, owner));
+    button.addEventListener("pointerup", (event) => {
+      if (press?.pointer !== event.pointerId) return;
+      const { at, attempt, stopping, releaseCapture } = press;
+      press = null;
+      if (active !== attempt) return;
+      const { left, right, top, bottom } = button.getBoundingClientRect();
+      const tap = event.timeStamp - at < MIC_TAP_MS &&
+        event.clientX >= left && event.clientX < right && event.clientY >= top && event.clientY < bottom;
+      if (stopping) {
+        if (tap) stop(attempt);
+      } else if (tap && (attempt.phase === "starting" || attempt.phase === "recording")) {
+        attempt.gesture = "tap";
+        attempt.releaseCapture = null;
+        releaseCapture();
+        // Touch activation can arrive on pointerup rather than on pointerdown.
+        if (attempt.context && attempt.context.state !== "running") void attempt.context.resume().catch(() => {});
+        if (attempt.phase === "recording") state(attempt, "recording", `recording · ${STOP_HINT.tap}`);
+      } else {
+        release("pointer", event.pointerId, owner);
+      }
+    });
     const interrupt = (event) => {
-      const attempt = held("pointer", event.pointerId, owner);
-      if (attempt) settle(attempt);
+      if (press?.pointer !== event.pointerId) return;
+      const { attempt, stopping } = press;
+      press = null;
+      if (!stopping && active === attempt && !attempt.released) settle(attempt);
     };
     button.addEventListener("pointercancel", interrupt);
     button.addEventListener("lostpointercapture", interrupt);
@@ -244,11 +273,11 @@ export function createDictation({ workspace, canStart, onStatus, onFinal }) {
     button.addEventListener("keydown", (event) => {
       if (event.key !== "Enter" && event.key !== " ") return;
       if (event.repeat) event.preventDefault();
-      else holdClick = false;
+      else pointerClick = false;
     });
     button.addEventListener("click", (event) => {
-      if (holdClick || event.pointerType === "touch" || event.sourceCapabilities?.firesTouchEvents || (mobileOn() && event.detail)) {
-        holdClick = false;
+      if (pointerClick || event.pointerType === "touch" || event.sourceCapabilities?.firesTouchEvents || (mobileOn() && event.detail)) {
+        pointerClick = false;
         return;
       }
       if (!active) start(owner, "click");

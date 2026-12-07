@@ -4,8 +4,10 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync, mkdirSync } from "nod
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Readable } from "node:stream";
-import { duplicateOnBoard, onDuplicate } from "../server/routes/board/lifecycle.ts";
+import { duplicateOnBoard, onDuplicate, onThreadCollect } from "../server/routes/board/lifecycle.ts";
 import { sessionDir } from "../server/session.ts";
+import { restoredThread } from "../server/store.ts";
+import { jsonRequest, scratchRes } from "../test-support/board.ts";
 
 /**
  * Duplicating a card: a thread comes back as a new instance with a new id and a copied session, a
@@ -120,6 +122,25 @@ test("duplicating a thread forks it: new id, copied turns and session, cards lef
 	const before = readFileSync(join(sessionDir(board), "2026-01-01T00-00-00-000Z_session-1.jsonl"), "utf8");
 	assert.equal(JSON.parse(before.split("\n")[0]).id, "session-1", "the original session kept its id");
 	assert.equal(board.threads.size, 2, "the original is still on the board");
+});
+
+test("a human duplicate keeps its display parent without becoming collectible by that parent", async () => {
+	const board = fakeBoard();
+	const parent = thread(board, { id: "parent" });
+	const child = thread(board, { parentThread: parent.id, collectParent: parent.id });
+	assert.equal(restoredThread(child, folder)?.collectParent, parent.id);
+	const { cardId } = duplicateOnBoard(board, { cardId: child.id });
+	const copy = restoredThread(board.threads.get(cardId), folder);
+	assert.ok(copy);
+	board.threads.set(cardId, copy);
+	assert.equal(copy.parentThread, parent.id);
+	assert.equal(copy.collectParent, undefined);
+	copy.hidden = true;
+	copy.closedAt = Date.now();
+	const res = scratchRes();
+	await onThreadCollect(jsonRequest({ childId: cardId, force: true }), res, board, { human: false, thread: parent });
+	assert.equal(res.status, 404, res.body);
+	assert.equal(board.threads.get(cardId), copy);
 });
 
 test("a thread with no session yet forks without one", () => {

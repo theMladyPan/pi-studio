@@ -8,7 +8,7 @@ import { removeTree } from "../test-support/temp.ts";
 import { scratchRepo } from "../test-support/git.ts";
 import { writeManagedPi } from "../test-support/pi-stub.ts";
 import { ensureChild, prompt, wireText } from "../server/child/run.ts";
-import { beginCommand } from "../server/child/command.ts";
+import { beginCommand, COMMAND_WAIT_MS, flushCommands, hasPendingCommands, settleCommand } from "../server/child/command.ts";
 import { handleChildLine } from "../server/thought.ts";
 import { settleQuestion } from "../server/routes/board/answer.ts";
 import { modeChangeNote } from "../server/child/modes.ts";
@@ -21,7 +21,7 @@ const thread = { id: "abcdef123456", title: "a thread", folder: "/tmp/board", wo
 
 test("a child is started with the board bridge attached", () => {
 	const argv = childArgv(board, thread);
-	// The bridge is what gives a thread board_note, board_source and board_ask. Losing it is silent:
+	// The bridge is what gives a thread board_note, board_html and board_ask. Losing it is silent:
 	// the child still runs, and every tool that reaches the board is simply not there.
 	assert.ok(argv.includes("-e"), "no extension flag in argv");
 	assert.ok(argv.includes(BRIDGE), "the board bridge is not in argv");
@@ -145,7 +145,7 @@ test("the prompts tell the child which board it is drawing on", () => {
 	const plain = boardPrompt(board, thread);
 	// The board prompt is what a thread is told about the cards it draws on.
 	assert.ok(plain.includes("board_note"), "the board prompt does not mention board_note");
-	assert.ok(plain.includes("board_source"), "the board prompt does not mention board_source");
+	assert.doesNotMatch(plain, /board_source/);
 	assert.ok(plain.includes("board_html"), "the board prompt does not mention board_html");
 	// The card draws mermaid itself, so a thread that is never told leaves the cheaper drawing on the
 	// table and hand-places an svg instead: both words belong in the prompt, mermaid first.
@@ -420,6 +420,26 @@ test("a command's `handled` is settled, and a message's is still fatal", async (
 	// The board write is the daemon's, and this board has no file of its own to write.
 	clearTimeout(board.saveTimer);
 	board.saveTimer = null;
+});
+
+test("a command keeps its child busy after its HTTP timeout until Pi answers or exits", async (t) => {
+	t.mock.timers.enable({ apis: ["setTimeout"] });
+	const board = { id: "command-timeout", activity: [], clients: new Set() };
+	const thread = { id: "abcdef123456", title: "a thread", status: "idle", turns: [] };
+	const child = {};
+	const { id, outcome } = beginCommand(board, thread, "/slow", child);
+	t.mock.timers.tick(COMMAND_WAIT_MS);
+	const timedOut = await outcome;
+	assert.ok("error" in timedOut && timedOut.status === 504);
+	assert.equal(hasPendingCommands(child), true);
+	assert.equal(hasPendingCommands({}), false);
+	assert.equal(settleCommand(id, { disposition: "handled" }), true);
+	assert.equal(hasPendingCommands(child), false);
+
+	const leaving = beginCommand(board, thread, "/slow", child);
+	flushCommands(child, "child exited");
+	assert.deepEqual(await leaving.outcome, { error: "child exited", status: 409 });
+	assert.equal(hasPendingCommands(child), false);
 });
 
 test("a dialog pi asks through ctx.ui becomes a question card, and the answer goes back to the child", async () => {

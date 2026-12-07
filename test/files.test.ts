@@ -108,12 +108,12 @@ describe("the explorer's routes belong to the human", () => {
 	const child = { human: false, board: { id: "board-a" }, thread: { id: "t1" } };
 
 	test("none of them is a route a thread may reach, and the human is refused nothing", () => {
-		const reads = ["/files", "/files/find", "/files/search", "/files/read"];
+		const reads = ["/files", "/files/find", "/files/search", "/files/read", "/files/raw"];
 		const changes = ["/files/new", "/files/rename", "/files/move", "/files/copy", "/files/delete", "/files/write", "/files/replace"];
 		const routes = [...reads, ...changes];
 		for (const path of routes) assert.equal(THREAD_ROUTES.has(path), false, `${path} is in THREAD_ROUTES`);
 		// The list is compared whole too: a route added to THREAD_ROUTES widens what a child may reach.
-		assert.equal(THREAD_ROUTES.size, 12);
+		assert.equal(THREAD_ROUTES.size, 11);
 		for (const path of changes) assert.equal(threadRefusal(child, "POST", path, "board-a"), "a thread may not use that", path);
 		for (const path of reads) assert.equal(threadRefusal(child, "GET", path, "board-a"), "a thread may not use that", path);
 		assert.equal(threadRefusal({ human: true }, "GET", "/files", ""), null);
@@ -1152,6 +1152,53 @@ describe("serving one file as itself", () => {
 			rmSync(state, { recursive: true, force: true });
 		}
 	});
+});
+
+test("downloads preserve bytes and filenames and stay within the workspace", async () => {
+	const state = mkdtempSync(join(tmpdir(), "pi-studio-files-download-"));
+	const folder = join(state, "proj");
+	mkdirSync(join(folder, ".git"), { recursive: true });
+	const name = "résumé #1 (draft)'s.html";
+	const bytes = Buffer.concat([Buffer.from("<!doctype html>\r\n"), Buffer.alloc(600 * 1024, 0xff)]);
+	writeFileSync(join(folder, name), bytes);
+	writeFileSync(join(folder, "empty"), "");
+	mkdirSync(join(folder, "docs"));
+	writeFileSync(join(state, "outside"), "outside");
+	writeFileSync(join(folder, ".git", "HEAD"), "ref: refs/heads/main\n");
+	symlinkSync(name, join(folder, "inside-link"));
+	symlinkSync("../outside", join(folder, "outside-link"));
+	symlinkSync(".git/HEAD", join(folder, "git-link"));
+	const daemon = await boot(state);
+	try {
+		const board = await openWorkspace(daemon, folder);
+		const download = (path: string, token = daemon.token) =>
+			fetch(`${daemon.base}/files/raw?token=${token}&workspace=${board}&path=${encodeURIComponent(path)}&download=1`);
+		const file = await download(name);
+		assert.equal(file.status, 200);
+		assert.equal(file.headers.get("content-type"), "application/octet-stream");
+		assert.equal(file.headers.get("x-content-type-options"), "nosniff");
+		assert.equal(file.headers.get("content-disposition"), "attachment; filename*=UTF-8''r%C3%A9sum%C3%A9%20%231%20%28draft%29%27s.html");
+		assert.deepEqual(Buffer.from(await file.arrayBuffer()), bytes);
+
+		const empty = await download("empty");
+		assert.equal(empty.status, 200);
+		assert.equal((await empty.arrayBuffer()).byteLength, 0);
+		const link = await download("inside-link");
+		assert.equal(link.headers.get("content-disposition"), "attachment; filename*=UTF-8''inside-link");
+		assert.deepEqual(Buffer.from(await link.arrayBuffer()), bytes);
+		for (const [path, status] of [["docs", 404], ["missing", 404], ["outside-link", 409], ["../outside", 400], [".git/HEAD", 400], ["git-link", 409]] as const) {
+			const denied = await download(path);
+			assert.equal(denied.status, status, path);
+			assert.equal(denied.headers.get("content-disposition"), null);
+			await denied.text();
+		}
+		const unauthorized = await download(name, "wrong-token");
+		assert.equal(unauthorized.status, 403);
+		await unauthorized.text();
+	} finally {
+		daemon.child.kill();
+		rmSync(state, { recursive: true, force: true });
+	}
 });
 
 describe("saving one file", () => {

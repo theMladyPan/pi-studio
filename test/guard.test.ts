@@ -45,9 +45,10 @@ test("a thread that answers for a card may write on its own board, and may ask t
 	// daemon's log beside the daemon's own, for the human to read in the logs drawer.
 	// The html bridge is not here: it is relayed by the board page with the human's session, so a
 	// child may draw an html card but may not relay for one.
-	const allowed = ["/card/note", "/card/html", "/card/reveal", "/thread/spawn", "/thread/wait", "/thread/status", "/thread/board-status", "/card/ask", "/thread/collect", "/skill", "/close", "/log"];
+	const allowed = ["/card/note", "/card/html", "/thread/spawn", "/thread/wait", "/thread/status", "/thread/board-status", "/card/ask", "/thread/collect", "/skill", "/close", "/log"];
 	for (const path of allowed) assert.equal(threadRefusal(child, "POST", path, "board-a"), null, path);
 	assert.equal(threadRefusal(child, "POST", "/card/html/bridge", "board-a"), "a thread may not use that");
+	assert.equal(threadRefusal(child, "POST", "/card/reveal", "board-a"), "a thread may not use that");
 	// The list is compared whole, because a route added to it and not to this test would widen what a
 	// child may reach without a single case going red.
 	assert.deepEqual([...THREAD_ROUTES].sort(), [...allowed].sort());

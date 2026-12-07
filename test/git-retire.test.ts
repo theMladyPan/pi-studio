@@ -233,3 +233,82 @@ test("a branch whose name is also a tag, held by no other local branch, is kept"
 		rmSync(repo, { recursive: true, force: true });
 	}
 });
+
+test("force keeps a tree holding an ignored nested repository with a unique commit", () => {
+	const repo = scratchRepo();
+	try {
+		const { board, tree } = treeWithChildCommit(repo);
+		// The vendor folder is ignored, which `status` never lists and `git worktree remove` deletes anyway:
+		// the nested repository below has a commit no proof here can cover, so force must not take it.
+		writeFileSync(join(tree.path, ".gitignore"), "vendor/\n");
+		git(tree.path, "add", ".gitignore");
+		git(tree.path, "commit", "-m", "ignore the vendor folder");
+		git(repo, "merge", "--no-ff", childBranch, "-m", "merge the child");
+		const nested = join(tree.path, "vendor", "inner");
+		mkdirSync(nested, { recursive: true });
+		git(nested, "init", "-b", "dev");
+		git(nested, "config", "user.email", "test@example.invalid");
+		git(nested, "config", "user.name", "test");
+		writeFileSync(join(nested, "unique.txt"), "only in the nested repository\n");
+		git(nested, "add", ".");
+		git(nested, "commit", "-m", "a nested commit");
+		const unique = git(nested, "rev-parse", "HEAD");
+		const retired = retireWorktree(board, tree, { discardUncommitted: true });
+		assert.ok(retired, "the tree was not read at all");
+		assert.equal(retired.removed, undefined, `a tree holding a nested repository was removed: ${JSON.stringify(retired)}`);
+		assert.match(String(retired.kept), /nested/, `the reason does not name the nested repository: ${retired.kept}`);
+		assert.ok(existsSync(tree.path), "the folder of a kept tree is gone");
+		assert.equal(git(nested, "rev-parse", "HEAD"), unique, "the nested commit moved or went");
+		assert.ok(git(repo, "branch", "--list", childBranch).includes(childBranch), "the branch of a kept tree is gone");
+	} finally {
+		rmSync(repo, { recursive: true, force: true });
+	}
+});
+
+test("force keeps a tree holding a tracked gitlink", () => {
+	const repo = scratchRepo();
+	try {
+		const { board, tree } = treeWithChildCommit(repo);
+		git(repo, "merge", "--no-ff", childBranch, "-m", "merge the child");
+		// A submodule entry: its repository is elsewhere, but this tree's folder is what points at it.
+		git(tree.path, "update-index", "--add", "--cacheinfo", `160000,${git(tree.path, "rev-parse", "HEAD")},vendor/sub`);
+		const retired = retireWorktree(board, tree, { discardUncommitted: true });
+		assert.ok(retired, "the tree was not read at all");
+		assert.equal(retired.removed, undefined, `a tree holding a gitlink was removed: ${JSON.stringify(retired)}`);
+		assert.match(String(retired.kept), /nested/, `the reason does not name the gitlink: ${retired.kept}`);
+		assert.ok(existsSync(tree.path), "the folder of a kept tree is gone");
+		assert.ok(git(repo, "branch", "--list", childBranch).includes(childBranch), "the branch of a kept tree is gone");
+	} finally {
+		rmSync(repo, { recursive: true, force: true });
+	}
+});
+
+test("force keeps a tree holding a bare nested repository", () => {
+	const repo = scratchRepo();
+	const source = mkdtempSync(join(tmpdir(), "pi-studio-bare-source-"));
+	try {
+		const { board, tree } = treeWithChildCommit(repo);
+		git(repo, "merge", "--no-ff", childBranch, "-m", "merge the child");
+		const mirror = join(tree.path, "mirror.git");
+		mkdirSync(mirror, { recursive: true });
+		git(mirror, "init", "--bare", "-b", "dev");
+		git(source, "init", "-b", "dev");
+		git(source, "config", "user.email", "test@example.invalid");
+		git(source, "config", "user.name", "test");
+		writeFileSync(join(source, "only.txt"), "only in the bare repository\n");
+		git(source, "add", ".");
+		git(source, "commit", "-m", "a commit only the bare repository holds");
+		git(source, "push", "-q", mirror, "HEAD:refs/heads/unique");
+		const unique = git(mirror, "rev-parse", "refs/heads/unique");
+		const retired = retireWorktree(board, tree, { discardUncommitted: true });
+		assert.ok(retired, "the tree was not read at all");
+		assert.equal(retired.removed, undefined, `a tree holding a bare repository was removed: ${JSON.stringify(retired)}`);
+		assert.match(String(retired.kept), /nested/, `the reason does not name the bare repository: ${retired.kept}`);
+		assert.ok(existsSync(join(mirror, "HEAD")), "the bare repository is gone");
+		assert.equal(git(mirror, "rev-parse", "refs/heads/unique"), unique, "the bare commit moved or went");
+		assert.ok(git(repo, "branch", "--list", childBranch).includes(childBranch), "the branch of a kept tree is gone");
+	} finally {
+		rmSync(repo, { recursive: true, force: true });
+		rmSync(source, { recursive: true, force: true });
+	}
+});
