@@ -56,9 +56,30 @@ function shellQuote(value: string): string {
 	return `'${value.replace(/'/g, `'\\''`)}'`;
 }
 
+// Podman Compose can reuse a container after its image tag moves. Explicit rebuilds replace it.
+function composeUpFlags(opts: { build: boolean; detach: boolean; podman: boolean }): string[] {
+	const flags: string[] = [];
+	if (opts.detach) flags.push("-d");
+	if (opts.build) {
+		flags.push("--build");
+		if (opts.podman) flags.push("--force-recreate");
+	}
+	return flags;
+}
+
 export interface ExecCommandOptions {
 	cli?: string;
 	folder?: string;
+	podmanSocketPath?: string;
+}
+
+function unixUrl(socketPath: string): string {
+	return `unix://${socketPath}`;
+}
+
+function pinnedEnv(socketPath: string): Record<string, string | undefined> {
+	const url = unixUrl(socketPath);
+	return { CONTAINER_HOST: url, DOCKER_HOST: url, CONTAINER_CONNECTION: undefined, DOCKER_CONTEXT: undefined };
 }
 
 /** The safe shell command the terminal drawer runs for `exec.cmd` actions. */
@@ -96,9 +117,14 @@ export function buildExecCommand(body: Record<string, unknown>, opts: ExecComman
 			if (!inside) return { ok: false, error: "compose file must be inside the workspace folder" };
 			fileArg = ` -f ${shellQuote(inside)}`;
 		}
-		const detach = body.detach === true ? " -d" : "";
-		const build = body.build === true ? " --build" : "";
-		return { ok: true, command: `${cli} compose${fileArg} up${detach}${build}` };
+		const socket = cli === "podman" && body.build === true ? opts.podmanSocketPath : undefined;
+		const flags = composeUpFlags({ detach: body.detach === true, build: body.build === true, podman: !!socket });
+		const flagArg = flags.length > 0 ? ` ${flags.join(" ")}` : "";
+		if (socket) {
+			const url = unixUrl(socket);
+			return { ok: true, command: `env -u CONTAINER_CONNECTION -u DOCKER_CONTEXT CONTAINER_HOST=${shellQuote(url)} DOCKER_HOST=${shellQuote(url)} ${cli} --url ${shellQuote(url)} compose${fileArg} up${flagArg}` };
+		}
+		return { ok: true, command: `${cli} compose${fileArg} up${flagArg}` };
 	}
 	return { ok: false, error: `unknown exec mode: ${mode || "(none)"}` };
 }
@@ -110,13 +136,15 @@ export interface RunResult {
 	output: string;
 }
 
-export type Runner = (cli: string, args: string[], opts: { cwd: string; timeoutMs: number }) => Promise<RunResult>;
+interface RunOptions { cwd: string; timeoutMs: number; env?: NodeJS.ProcessEnv }
+export type Runner = (cli: string, args: string[], opts: RunOptions) => Promise<RunResult>;
 
-export function execFileRunner(cli: string, args: string[], opts: { cwd: string; timeoutMs: number }): Promise<RunResult> {
+export function execFileRunner(cli: string, args: string[], opts: RunOptions): Promise<RunResult> {
 	const command = [cli, ...args].join(" ");
 	const startedAt = Date.now();
+	const env = opts.env ? { ...process.env, ...opts.env } : undefined;
 	return new Promise((resolvePromise) => {
-		execFile(cli, args, { cwd: opts.cwd, timeout: opts.timeoutMs, maxBuffer: 16 * 1024 * 1024 }, (error, stdout, stderr) => {
+		execFile(cli, args, { cwd: opts.cwd, timeout: opts.timeoutMs, maxBuffer: 16 * 1024 * 1024, env }, (error, stdout, stderr) => {
 			const output = [stdout, stderr].filter((part) => part && part.length > 0).join("");
 			const code = error ? (typeof asRecord(error as unknown).code === "number" ? (asRecord(error as unknown).code as number) : 1) : 0;
 			// What the human's Docker or Podman was asked and what it answered. A failure carries the
@@ -202,20 +230,34 @@ async function imageTag(runtime: Runtime, id: string): Promise<string | null> {
 	}
 }
 
+// A custom Docker socket can forward to Podman without resolving to a known socket path.
+async function unfilteredPruneError(runtime: Runtime): Promise<string | null> {
+	const restricted = "unfiltered image prune is not allowed on Podman; select its Podman socket for age-based cleanup";
+	if (runtime.kind === "podman") return restricted;
+	try {
+		const version = asRecord(await requestJson(runtime, "/version"));
+		const components = Array.isArray(version.Components) ? version.Components : [];
+		if (components.some((component) => /podman/i.test(asString(asRecord(component).Name)))) return restricted;
+		if (asString(version.Version)) return null;
+	} catch {}
+	return "unfiltered prune refused: cannot verify runtime via /version";
+}
+
 export async function handleAction(board: KontainerBoardLike, rawBody: unknown, opts: HandleActionOptions = {}): Promise<ActionResult> {
 	const body = asRecord(rawBody);
 	const action = asString(body.action);
 	if (!action) return { ok: false, error: "an action is required" };
 	const folder = board.folder ?? "";
 
-	if (action === "exec.cmd") {
-		const runtimes = opts.runtimes ?? discoverRuntimes();
-		const runtime = resolveRuntime(runtimes, typeof body.runtime === "string" ? body.runtime : null);
-		return buildExecCommand(body, { cli: runtime?.cli ?? "docker", folder });
-	}
-
 	const runtimes = opts.runtimes ?? discoverRuntimes();
 	const runtime = resolveRuntime(runtimes, typeof body.runtime === "string" ? body.runtime : null);
+	// Discovery IDs can be reassigned. A confirmed action must still name the same socket.
+	const hasSocket = body.runtimeSocket !== undefined;
+	if (hasSocket && (!runtime || body.runtime !== runtime.id || body.runtimeSocket !== runtime.socketPath)) {
+		return { ok: false, error: "runtimeSocket does not match the selected runtime" };
+	}
+	const podmanSocketPath = hasSocket && runtime?.kind === "podman" ? runtime.socketPath : undefined;
+	if (action === "exec.cmd") return buildExecCommand(body, { cli: runtime?.cli ?? "docker", folder, podmanSocketPath });
 	if (!runtime) return { ok: false, error: "no Docker or Podman socket found" };
 	const run = opts.run ?? execFileRunner;
 	const cli = runtime.cli;
@@ -274,8 +316,7 @@ export async function handleAction(board: KontainerBoardLike, rawBody: unknown, 
 			// Attached `up` blocks, so a server call must stay detached; the drawer's
 			// attached variants go through the terminal (`exec.cmd` compose-up) instead.
 			if (body.detach === false) return { ok: false, error: "attached compose up runs in the terminal, not here" };
-			args.push("-d");
-			if (body.build === true) args.push("--build");
+			args.push(...composeUpFlags({ detach: true, build: body.build === true, podman: !!podmanSocketPath }));
 		}
 		if (verb === "down") {
 			if (body.volumes === true) args.push("-v");
@@ -289,6 +330,10 @@ export async function handleAction(board: KontainerBoardLike, rawBody: unknown, 
 		if (!folder) return { ok: false, error: "this workspace has no folder" };
 		// A build can legitimately run minutes; the plain verbs keep the short cap.
 		const timeoutMs = verb === "up" && body.build === true ? 600_000 : 120_000;
+		if (verb === "up" && body.build === true && podmanSocketPath) {
+			const url = unixUrl(podmanSocketPath);
+			return cliResult(await run(cli, ["--url", url, ...args], { cwd: folder, timeoutMs, env: pinnedEnv(podmanSocketPath) }));
+		}
 		return cliResult(await run(cli, args, { cwd: folder, timeoutMs }));
 	}
 
@@ -367,11 +412,35 @@ export async function handleAction(board: KontainerBoardLike, rawBody: unknown, 
 		if (!["images", "containers", "volumes", "all"].includes(target)) {
 			return { ok: false, error: 'target must be "images", "containers", "volumes" or "all"' };
 		}
+		// Never let an engine-wide age-filtered prune fall back to another socket.
+		let olderThanHours: number | null = null;
+		if (body.olderThanHours !== undefined) {
+			const raw = body.olderThanHours;
+			if (typeof raw !== "number" || !Number.isInteger(raw) || raw < 1 || raw > 8760) {
+				return { ok: false, error: "olderThanHours must be an integer between 1 and 8760" };
+			}
+			if (target !== "images") {
+				return { ok: false, error: 'olderThanHours is only allowed with target "images"' };
+			}
+			if (!podmanSocketPath) {
+				return { ok: false, error: "olderThanHours requires an explicitly requested Podman runtime and matching runtimeSocket" };
+			}
+			olderThanHours = raw;
+		}
+		if (olderThanHours === null && (target === "images" || target === "all")) {
+			const pruneError = await unfilteredPruneError(runtime);
+			if (pruneError) return { ok: false, error: pruneError };
+		}
 		let reclaimedBytes = 0;
 		const parts: string[] = [];
 		try {
 			for (const name of targets) {
-				const payload = asRecord(await requestJson(runtime, `/${name}/prune`, { method: "POST", body: "{}", cwd: folder || undefined }));
+				const age = olderThanHours === null ? null : `${olderThanHours}h`;
+				const query = age === null ? "" : `?filters=${encodeURIComponent(JSON.stringify({ dangling: ["true"], until: [age] }))}`;
+				const payload = asRecord(await requestJson(runtime, `/${name}/prune${query}`, {
+					method: "POST", body: "{}", cwd: folder || undefined,
+					...(age === null ? {} : { timeoutMs: 120_000, label: `dangling images older than ${age}` }),
+				}));
 				const space = payload.SpaceReclaimed;
 				if (typeof space === "number") reclaimedBytes += space;
 				parts.push(`${name}: ${JSON.stringify(payload)}`);

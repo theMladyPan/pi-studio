@@ -101,6 +101,7 @@ export function createKontainerDrawer({ workspace, typingSomewhere, openTerminal
   const containers = () => topo().containers || [];
   const wiring = () => topo().wiring || { ports: [], networks: [], volumes: [] };
   const summary = () => topo().summary || {};
+  const activeRuntime = () => state.data?.runtimes?.find((r) => r.id === state.data.activeRuntime);
   const findImage = (id) => images().find((i) => i.id === id);
   const findCtr = (id) => containers().find((c) => c.id === id);
   // Recognized workspace sources (Sources stratum). Older payloads carry only the file lists,
@@ -554,13 +555,16 @@ export function createKontainerDrawer({ workspace, typingSomewhere, openTerminal
       { sep: true },
     ];
     if (src.kind === "compose") {
+      const runtime = activeRuntime();
+      const podman = runtime?.kind === "podman";
+      const engine = runtime ? { runtime: runtime.id, runtimeSocket: runtime.socketPath } : {};
       // A verb family is one parent row; the flags live one level down. The first
       // child of each family is what the flat menu used to do, so nothing moves.
       items.push(
         { id: "up", label: "compose up", hint: "four ways to start this stack", children: [
           { id: "upDetached", label: "up -d", hint: "start detached (background); builds only if an image is missing, an edited Dockerfile is not rebuilt", run: run({ action: "compose.up", file: src.relPath }, "compose up") },
-          { id: "upDetachedBuild", label: "up -d --build", hint: "rebuild images from the Dockerfile, then start detached; picks up Dockerfile edits, slower", run: run({ action: "compose.up", file: src.relPath, build: true }, "compose up (built)") },
-          { id: "upBuildAttached", label: "up --build ↗", hint: "rebuild, then start attached (foreground) in the terminal; stopping the command stops the stack", run: () => execToTerminal({ mode: "compose-up", composeFile: src.relPath, build: true }) },
+          { id: "upDetachedBuild", label: podman ? "rebuild & replace (-d)" : "up -d --build", hint: podman ? "rebuild and recreate all containers in the background; changes made inside those containers are lost" : "rebuild images from the Dockerfile, then start detached", run: run({ action: "compose.up", file: src.relPath, build: true, ...engine }, "compose up (built)") },
+          { id: "upBuildAttached", label: podman ? "rebuild & replace ↗" : "up --build ↗", hint: podman ? "recreate all containers after rebuilding; changes made inside those containers are lost. Stopping the command stops the stack" : "rebuild, then start attached (foreground) in the terminal; stopping the command stops the stack", run: () => execToTerminal({ mode: "compose-up", composeFile: src.relPath, build: true, ...engine }) },
           { id: "upAttached", label: "up ↗", hint: "start attached (foreground) in the terminal, without rebuilding", run: () => execToTerminal({ mode: "compose-up", composeFile: src.relPath }) },
         ] },
         { id: "restart", label: "compose restart", hint: "restart the running stack containers in place", run: run({ action: "compose.restart", file: src.relPath }, "compose restarted") },
@@ -1264,6 +1268,8 @@ export function createKontainerDrawer({ workspace, typingSomewhere, openTerminal
   function openSheet(tool, preset) {
     toolsMenu.hidden = true; toolsBtn.setAttribute("aria-expanded", "false");
     const pruneTarget = tool === "prune" ? (preset?.target === "volumes" ? "volumes" : "images") : null;
+    const pruneRuntime = pruneTarget ? activeRuntime() : null;
+    if (pruneTarget && !pruneRuntime) { toast("no active container engine to prune"); return; }
     if (pendingPrunes.has(pruneTarget)) { toast(`already pruning ${pruneTarget}`); return; }
     const title = $("kSheetTitle"), body = $("kSheetBody"), foot = $("kSheetFoot");
     const dialog = sheet.querySelector('[role="dialog"]');
@@ -1336,12 +1342,25 @@ export function createKontainerDrawer({ workspace, typingSomewhere, openTerminal
         actBtn("push", "", async () => { try { out.hidden = false; await postAction({ action: "image.push", image: q.value.trim() }, `pushed ${q.value}`); } catch (e) { out.hidden = false; out.classList.add("k-err"); out.textContent = e.message; } }),
         actBtn("login", "k-primary", async () => { try { out.hidden = false; await postAction({ action: "registry.login", server: loginServer.value.trim(), username: loginUser.value.trim(), password: loginPass.value }, "logged in"); } catch (e) { out.hidden = false; out.classList.add("k-err"); out.textContent = e.message; } }));
     } else if (tool === "prune") {
-      title.textContent = `housekeeping · prune unused ${pruneTarget}`;
-      const note = el("div", null, `The container engine decides which unused ${pruneTarget} to remove across the whole engine, including outside this workspace. This cannot be undone.`);
+      const podmanImages = pruneTarget === "images" && pruneRuntime.kind === "podman";
+      title.textContent = podmanImages ? "housekeeping · prune old dangling images" : `housekeeping · prune unused ${pruneTarget}`;
+      const note = el("div", null, podmanImages
+        ? `${pruneRuntime.label}: remove old untagged images that no container uses. Podman may also remove unused parent layers. This can affect build cache in other workspaces and cannot be undone.`
+        : `The container engine decides which unused ${pruneTarget} to remove across the whole engine, including outside this workspace. This cannot be undone.`);
       note.style.color = "var(--k-muted)";
       body.append(note);
+      let age;
+      if (podmanImages) {
+        age = el("select", "k-field"); age.id = "kPruneAge";
+        for (const [hours, label] of [[1, "1 hour"], [24, "1 day"], [168, "7 days"], [720, "30 days"]]) {
+          const option = el("option", null, label); option.value = String(hours); age.append(option);
+        }
+        age.value = "168";
+        const label = el("label", "k-field-label", "Remove images older than"); label.htmlFor = age.id;
+        body.append(label, age);
+      }
       // The drawer can only show candidates in its current view, especially for volumes.
-      const shown = pruneTarget === "volumes"
+      const shown = podmanImages ? [] : pruneTarget === "volumes"
         ? (wiring().volumes || []).filter((v) => v.kind === "volume" && !(v.containerIds || []).length)
         : images().filter(isUnusedImg);
       if (shown.length) {
@@ -1351,13 +1370,18 @@ export function createKontainerDrawer({ workspace, typingSomewhere, openTerminal
         body.append(el("div", "k-field-label", "Unused items shown in this view"), list);
       }
       body.append(out);
-      const confirm = finish(`prune unused ${pruneTarget}`,
-        () => postAction({ action: "prune", target: pruneTarget }, `pruned unused ${pruneTarget}`));
+      const runPrune = async () => {
+        const payload = { action: "prune", target: pruneTarget, runtime: pruneRuntime.id, runtimeSocket: pruneRuntime.socketPath };
+        if (!age) return postAction(payload, `pruned unused ${pruneTarget}`);
+        const result = await postAction({ ...payload, olderThanHours: Number(age.value) }, "prune old dangling images");
+        return `Podman reclaimed ${fmtBytes(result.reclaimedBytes)}.`;
+      };
+      const confirm = finish(podmanImages ? "prune old dangling images" : `prune unused ${pruneTarget}`, runPrune);
       setConfirmationHotkeys(dialog, { confirm, cancel });
       dialog.onkeydown = (event) => {
         if (event.key !== "Tab") return;
         event.preventDefault();
-        const stops = [$("kSheetClose"), cancel, confirm].filter((button) => !button.disabled);
+        const stops = [$("kSheetClose"), age, cancel, confirm].filter((control) => control && !control.disabled);
         const at = stops.indexOf(document.activeElement);
         const step = event.shiftKey ? -1 : 1;
         stops[at < 0 ? (event.shiftKey ? stops.length - 1 : 0) : (at + step + stops.length) % stops.length].focus();
@@ -1392,7 +1416,9 @@ export function createKontainerDrawer({ workspace, typingSomewhere, openTerminal
     item("pull / push / search…", "r", () => openSheet("registry"));
     item("registry login…", "", () => openSheet("registry"));
     sep(); section("Housekeeping");
-    item("prune unused images", fmtBytes(images().filter(isUnusedImg).reduce((a, i) => a + reclaimBytes(i), 0)), () => openSheet("prune"), true);
+    const podman = activeRuntime()?.kind === "podman";
+    item(podman ? "prune old dangling images…" : "prune unused images",
+      podman ? "shared store" : fmtBytes(images().filter(isUnusedImg).reduce((a, i) => a + reclaimBytes(i), 0)), () => openSheet("prune"), true);
     item("disk usage (system df)", "", () => openSheet("df"));
   }
   toolsBtn.onclick = (e) => { e.stopPropagation(); buildToolsMenu(); const opening = toolsMenu.hidden; toolsMenu.hidden = !opening; toolsBtn.setAttribute("aria-expanded", String(opening)); };
