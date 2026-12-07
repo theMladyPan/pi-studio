@@ -2,22 +2,35 @@
 
 ## [Unreleased]
 
-- feat: Switch Source Control between a folder tree and a flat list, and select files across collapsible Staged and Changes sections. Bulk actions live beside their section or appear when files are selected. Discard previews exactly what will be restored or deleted before making changes; the Logs drawer records each command and its result. [t-808925a5]
-- feat: Tap the mic on mobile to start dictation hands-free, then tap again to stop. Press and hold to record until release as before; both modes add text to the draft without sending. [t-c93e3473]
-- fix: Ring the composer text field and mic together when focused, while keeping a separate keyboard focus indicator on the mic. [t-d79e4a03]
-- feat: `pi-studio doctor` reports optional Docker and Podman sockets, the browser for Markdown PDF figures, and the terminal drawer's PTY helper. Optional gaps explain what will not work without failing the check. [t-5eb057e3]
-- feat: Show SVG, PNG, JPEG, and other supported images in Markdown cards using an embedded base64 image or a file in the board workspace. [t-09ff58db]
-- feat: Retire `board_source` and `POST /card/reveal`. Use `[Report](file:docs/report.md)` in a reply or note to select a workspace file in the Files drawer. Update any saved conventions that still name the old tool. Thread instructions now explain the shared workspace and UI. [t-e39726a5] [t-09ff58db]
-- fix: Update the chart guide to distinguish tool warnings from board rendering and explain chart sizes, labels, and goal lines. [t-ef726df3] [t-09ff58db]
-- feat: Drag from a card’s hover dot to link it to another card. Click a manual arrow to add a free text label or remove the link. Links are saved with the board and shared with its agents. [t-d42e04d1]
-- feat: Press `Y` to confirm or `N` to cancel in dialogs where cancel is the safe default. [t-1464ad58]
-- feat: Enter `/reload` in an idle thread to refresh its slash menu and load fresh Pi resources on the next message. The conversation stays in place. [t-dbd5de06]
-- fix: Give manual compaction five minutes instead of two so long threads have more time to summarize. [t-8cbe84c0]
-- fix: Keep the file editor caret aligned with the text when scrolling to the bottom of files with long lines. [t-76f6bceb]
-- feat: Right-click a file in the Files drawer and choose Download to save a copy through your browser. [t-79ea168c]
-- fix: Smooth out Ctrl/Cmd + wheel zoom on boards with long conversations. The board updates once per frame and lays out older messages as you scroll to them. [t-01a250c6]
-- fix: Rebuild and replace a Podman Compose stack in one action. Kontainer also offers age-based cleanup for dangling images on the selected Podman engine, while keeping build caching enabled. [t-6856135b]
-- fix: Parent threads collect finished children after integrating their work, with a force option for one child's leftover files when Git verifies its commits landed. Use the Closed panel for older threads without a recorded spawner. [t-cedd1ace]
+## [0.13.0] - 2026-12-08
+
+Link cards with labeled arrows, show images directly on the board, and manage Git changes in bulk from the Source Control drawer. On mobile, tap the mic once to start dictating and again to stop.
+
+### Before you upgrade
+
+- **Breaking: `board_source` and `POST /card/reveal` were removed.** Replace them with a workspace-relative Markdown link such as `[Report](file:docs/report.md)` in a reply or note. Clicking the link selects the file in the Files drawer. Update any saved conventions that name the old tool. HTML cards can still reveal files through their bridge.
+
+### Board and Files
+
+- **Draw links between cards.** Hover over a card and drag from its dot to another card. Click the arrow to label or remove it. Links are saved with the board and visible to its agents.
+- **Show images in Markdown cards.** Add a workspace image or embed a base64 image. SVG, PNG, and JPEG are supported. Thread instructions now explain how agents share the workspace and Studio UI.
+- **Download files from the drawer.** Right-click a file and choose **Download** to save a copy through your browser.
+- **Smoother zoom on long boards.** Ctrl/Cmd + wheel updates once per frame, and older messages are laid out as you scroll to them. The file editor also keeps its caret aligned when you scroll through long lines.
+
+### Source Control and Kontainer
+
+- **Review and act on several files at once.** Switch between a folder tree and a flat list, and select files across the collapsible **Staged** and **Changes** sections. Bulk actions appear by the section or when files are selected. Before discarding, the preview lists what Git will restore or delete. The Logs drawer records each command and its result.
+- **Rebuild and replace a Podman Compose stack in one action.** Replacement discards changes made inside those containers. Kontainer can also prune dangling images older than a chosen age on the selected Podman engine. Build caching stays enabled.
+- **Check optional dependencies with `pi-studio doctor`.** It reports Docker and Podman sockets, a browser for Markdown PDF figures, and the terminal drawer’s PTY helper. Missing optional tools explain what will be unavailable without failing the check.
+
+### Composer and threads
+
+- **Dictate hands-free on mobile.** Tap the mic to start and tap again to stop, or press and hold to record until you release. Both gestures insert text into the draft without sending it. The composer now highlights the text field and mic together while keeping a separate keyboard focus ring on the mic.
+- **Refresh Pi in place.** Enter `/reload` in an idle thread to refresh its slash menu and load updated Pi resources on the next message. The conversation stays in place. Manual compaction now gets five minutes instead of two.
+- **Collect finished child threads after integrating their work.** A parent can remove a child’s worktree, branch, and transcript after Git verifies the commits landed. Force applies to one child with leftover files. Use the **Closed** panel for older threads without a recorded parent.
+- Press **Y** to confirm or **N** to cancel in dialogs where cancel is the safe default. The chart guide now explains how its tool warnings differ from what the board renders, and covers sizes, labels, and goal lines.
+
+**Update:** Run `pi-studio update` from an existing release install. [See all changes since v0.12.0](https://github.com/theMladyPan/pi-studio/compare/v0.12.0...v0.13.0).
 
 ## [0.12.0] - 2026-12-02
 
