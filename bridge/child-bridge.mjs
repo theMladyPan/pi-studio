@@ -377,12 +377,15 @@ const collectTool = defineTool({
 	name: "board_collect",
 	label: "Free merged children",
 	description:
-		"Ask the board to free the worktrees and branches of the children you spawned whose work you have already merged or otherwise brought in. Each child that goes takes its thread, its closed card and its transcript with it, so its conversation cannot be reopened: this cannot be undone from here. The board only frees what it can prove is integrated, and answers with what it kept and why. A retired tree is wiped clean, so only what the child committed survives: commit what you want to keep before the child finishes.",
-	parameters: Type.Object({}),
-	async execute(_id, _params) {
+		"After integrating work from children you spawned, call this before your final reply. An empty call collects eligible children; childId limits the call to one. Collection permanently removes the card, transcript, worktree and branch. Read the kept reasons and retry if a child is still exiting. If only leftover files block cleanup and you can discard them, use force: true with that child's full ID. Force still requires Git to verify the committed work is integrated. If proof fails, leave the child for the human to review in the board's trash preview.",
+	parameters: Type.Object({
+		childId: Type.Optional(Type.String({ description: "Full child ID returned by board_thread. Required for force." })),
+		force: Type.Optional(Type.Boolean({ description: "Permanently discard leftover local files in this one child's worktree after Git proves its commit is integrated." })),
+	}),
+	async execute(_id, params) {
 		if (!attached()) return { content: [{ type: "text", text: DETACHED }] };
 		try {
-			const result = await call("/thread/collect", {});
+			const result = await call("/thread/collect", params);
 			const removed = Array.isArray(result.removed) ? result.removed : [];
 			const kept = Array.isArray(result.kept) ? result.kept : [];
 			const named = (one) => one.title ?? one.id;
@@ -390,11 +393,13 @@ const collectTool = defineTool({
 				? `Freed ${removed.length} of this thread's children: ${removed.map(named).join(", ")}.`
 				: kept.length
 					? "Nothing was freed."
-					: "Nothing was freed: this thread has no closed child to collect.";
-			const held = kept.length
-				? ` Kept ${kept.length}: ${kept.map((one) => `${named(one)} (${one.reason})`).join("; ")}.`
-				: "";
-			return { content: [{ type: "text", text: `${freed}${held}` }], details: { removed, kept } };
+					: "Nothing was freed: this thread has no finished child ready to collect.";
+			const held = kept.map((one) => `Kept ${named(one)} [${one.id}]: ${one.reason}.`);
+			const receipts = removed.flatMap((one) => [
+				...(one.discardedChanges ? [`Discarded ${one.discardedChanges} uncommitted change(s) in ${named(one)}.`] : []),
+				...(one.warning ? [`Cleanup incomplete for ${named(one)}: ${one.warning}`] : []),
+			]);
+			return { content: [{ type: "text", text: [freed, ...held, ...receipts].join("\n") }], details: { removed, kept } };
 		} catch (error) {
 			return failure(error);
 		}

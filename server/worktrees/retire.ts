@@ -12,8 +12,8 @@ import { AGENTS_DIR } from "./make.ts";
 
 /**
  * Let a tree go, but only one whose work is already somewhere else: uncommitted changes, or commits no
- * other branch holds, are reported and never deleted. The sweep behind `clean`, the Closed panel's clean
- * and the collect a thread asks for are the callers. Work that was merged, fast-forwarded, rebased,
+ * other branch holds, are normally kept. A targeted collect may discard uncommitted changes, but still
+ * needs the same proof for the commit the tree stands on. Work that was merged, fast-forwarded, rebased,
  * cherry-picked or squashed is already integrated, so counting commits against the snapshot the tree
  * started from would keep such a tree for ever.
  *
@@ -30,11 +30,13 @@ export function retireWorktree(board, tree, options = {}) {
 	let branch = typeof tree.branch === "string" ? tree.branch : "";
 	let label = branch || `detached at ${tree.base}`;
 	if (!repo) return { path: tree.path, branch: label, kept: "not a repository any more" };
+	let uncommitted = 0;
 	if (present) {
 		const dirty = gitIn(tree.path, ["status", "--porcelain"]);
 		if (!dirty.ok) return { path: tree.path, branch: label, kept: "git could not read it" };
-		if (dirty.out) {
-			return { path: tree.path, branch: label, kept: `${dirty.out.split("\n").length} uncommitted change(s)` };
+		uncommitted = dirty.out ? dirty.out.split("\n").length : 0;
+		if (uncommitted && !options.discardUncommitted) {
+			return { path: tree.path, branch: label, kept: `${uncommitted} uncommitted change(s)` };
 		}
 	}
 	// The branch and the commit the tree stands on are read from the disk, so the record's branch is
@@ -179,8 +181,9 @@ export function retireWorktree(board, tree, options = {}) {
 	if (present || registered) {
 		const now = stillAt();
 		if (now !== head) return { path: tree.path, branch: label, kept: why(`its HEAD moved to ${now || "an unreadable commit"} after ${head} was proved integrated`) };
-		// Only this tree's registration goes, folder or no folder.
-		const removed = gitIn(repo, ["worktree", "remove", tree.path], 10_000);
+		// Only this tree's registration goes. Force can discard files, but proof and the HEAD recheck still apply.
+		const args = options.discardUncommitted ? ["--force", tree.path] : [tree.path];
+		const removed = gitIn(repo, ["worktree", "remove", ...args], 10_000);
 		if (!removed.ok) return { path: tree.path, branch: label, kept: why(removed.err.split("\n")[0] || "could not be removed") };
 	}
 	if (present) {
@@ -206,6 +209,7 @@ export function retireWorktree(board, tree, options = {}) {
 		proof,
 		...(present ? {} : { note: "the folder was already gone" }),
 		...(ignoredPaths ? { ignoredPaths } : {}),
+		...(uncommitted ? { discardedChanges: uncommitted } : {}),
 		...(branchGone.ok ? {} : { branchKept: branchGone.err.split("\n")[0] || "git refused" }),
 	};
 }

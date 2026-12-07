@@ -12,7 +12,7 @@ import { jsonRequest, scratchBoard, scratchRes, unschedule } from "../test-suppo
 process.env.PI_STUDIO_STATE = mkdtempSync(join(tmpdir(), "pi-studio-clean-closed-state-"));
 
 const { git, scratchRepo } = await import("../test-support/git.ts");
-const { onCleanClosed, onThreadCollect } = await import("../server/routes/board/lifecycle.ts");
+const { autoCloseChild, cancelAutoClose, onCleanClosed, onThreadCollect } = await import("../server/routes/board/lifecycle.ts");
 const { ensureWorktree } = await import("../server/worktrees/make.ts");
 const { sessionFile } = await import("../server/session.ts");
 
@@ -300,6 +300,137 @@ test("collect frees the caller's own spent children and leaves everyone else's a
 		assert.equal(board.threads.has(other.thread.id), true, "another thread's child was collected");
 		assert.ok(existsSync(other.tree.path), "another thread's child lost its folder");
 		assert.equal(hasBranch(repo, "feat/boss-work"), true, "the caller's own branch was deleted");
+	} finally {
+		rmSync(repo, { recursive: true, force: true });
+	}
+});
+
+async function collect(board: ReturnType<typeof scratchBoard>, parent: any, body: unknown = {}) {
+	const res = scratchRes();
+	await onThreadCollect(jsonRequest(body), res, board, { human: false, thread: parent });
+	unschedule(board);
+	return res;
+}
+
+test("collect can retire a finished child before auto-close but waits for its process to exit", async () => {
+	const repo = scratchRepo();
+	const board = scratchBoard(repo);
+	const parent = { id: "parent", status: "idle", turns: [] };
+	board.threads.set(parent.id, parent);
+	const { thread, tree } = treeThread(board, "3030abcd", "feat/finished-3030abcd", { parentThread: parent.id });
+	try {
+		git(repo, "merge", "--ff-only", tree.branch);
+		autoCloseChild(board, thread);
+		board.children.set(thread.id, {});
+		const running = await collect(board, parent);
+		assert.equal(running.status, 200, running.body);
+		assert.match(answered(running).kept[0]?.reason, /still running/);
+		assert.equal(thread.hidden, undefined);
+		assert.ok(existsSync(tree.path));
+
+		board.children.delete(thread.id);
+		const exited = await collect(board, parent);
+		assert.equal(exited.status, 200, exited.body);
+		assert.deepEqual(answered(exited).removed.map((entry: any) => entry.id), [thread.id]);
+		assert.equal(board.threads.has(thread.id), false);
+		assert.equal(existsSync(tree.path), false);
+		assert.equal(hasBranch(repo, tree.branch), false);
+	} finally {
+		cancelAutoClose(thread);
+		rmSync(repo, { recursive: true, force: true });
+	}
+});
+
+test("force discards leftover files from one integrated child and removes its transcript", async () => {
+	const repo = scratchRepo();
+	try {
+		const board = scratchBoard(repo);
+		const parent = { id: "parent", status: "idle", turns: [] };
+		board.threads.set(parent.id, parent);
+		const { thread, tree } = closedThread(board, "3131abcd", "feat/spent-3131abcd", { parentThread: parent.id });
+		git(repo, "merge", "--ff-only", tree.branch);
+		const other = closedThread(board, "3232abcd", "feat/other-child-3232abcd", { parentThread: parent.id });
+		git(repo, "merge", "--ff-only", other.tree.branch);
+		const file = sessionFile(board, thread.sessionId);
+		writeFileSync(join(tree.path, `${thread.id}.md`), "local edits\n");
+		writeFileSync(join(tree.path, "draft.md"), "untracked draft\n");
+
+		for (const body of [{ force: true }, { childId: [thread.id], force: true }, { childId: thread.id, force: "true" }]) {
+			assert.equal((await collect(board, parent, body)).status, 400);
+		}
+		const safe = await collect(board, parent, { childId: thread.id });
+		assert.equal(safe.status, 200, safe.body);
+		assert.match(answered(safe).kept[0]?.reason, /2 uncommitted/);
+		assert.ok(existsSync(tree.path));
+
+		const force = await collect(board, parent, { childId: thread.id, force: true });
+		assert.equal(force.status, 200, force.body);
+		const { removed, kept } = answered(force);
+		assert.deepEqual(kept, []);
+		assert.deepEqual(removed.map((entry: any) => entry.id), [thread.id]);
+		assert.equal(removed[0].discardedChanges, 2);
+		assert.equal(board.threads.has(thread.id), false);
+		assert.equal(existsSync(tree.path), false);
+		assert.equal(hasBranch(repo, tree.branch), false);
+		assert.equal(existsSync(file), false);
+		assert.ok(board.threads.has(other.thread.id));
+		assert.ok(existsSync(other.tree.path));
+		assert.ok(hasBranch(repo, other.tree.branch));
+	} finally {
+		rmSync(repo, { recursive: true, force: true });
+	}
+});
+
+test("force keeps unproven commits and local changes even for an idle closed child", async () => {
+	const repo = scratchRepo();
+	try {
+		const board = scratchBoard(repo);
+		const parent = { id: "parent", status: "idle", turns: [] };
+		board.threads.set(parent.id, parent);
+		const { thread, tree } = closedThread(board, "3333abcd", "feat/unmerged-3333abcd", { parentThread: parent.id });
+		const draft = join(tree.path, "draft.md");
+		writeFileSync(draft, "local changes\n");
+		const force = await collect(board, parent, { childId: thread.id, force: true });
+		assert.equal(force.status, 200, force.body);
+		assert.deepEqual(answered(force).removed, []);
+		assert.match(answered(force).kept[0]?.reason, /commit.*not in dev/);
+		assert.ok(existsSync(draft));
+		assert.ok(board.threads.has(thread.id));
+		assert.ok(hasBranch(repo, tree.branch));
+		assert.ok(existsSync(sessionFile(board, thread.sessionId)));
+	} finally {
+		rmSync(repo, { recursive: true, force: true });
+	}
+});
+
+test("parent collection protects unrelated, open, pinned, and active children", async () => {
+	const repo = scratchRepo();
+	try {
+		const board = scratchBoard(repo);
+		const parent = { id: "parent", status: "idle", turns: [] };
+		const stranger = { ...parent, id: "stranger" };
+		board.threads.set(parent.id, parent);
+		board.threads.set(stranger.id, stranger);
+		const { thread, tree } = treeThread(board, "3434abcd", "feat/protected-3434abcd", { parentThread: parent.id });
+		git(repo, "merge", "--ff-only", tree.branch);
+		const force = { childId: thread.id, force: true };
+		assert.equal((await collect(board, stranger, force)).status, 404);
+		assert.equal((await collect(board, thread, force)).status, 403);
+		assert.match(answered(await collect(board, parent, force)).kept[0]?.reason, /card is open/);
+		thread.hidden = true;
+		thread.closedAt = Date.now();
+		thread.pinned = true;
+		assert.match(answered(await collect(board, parent)).kept[0]?.reason, /pinned/);
+		assert.match(answered(await collect(board, parent, force)).kept[0]?.reason, /pinned/);
+		thread.pinned = false;
+		thread.status = "running";
+		assert.match(answered(await collect(board, parent, force)).kept[0]?.reason, /not idle/);
+		thread.status = "idle";
+		board.children.set(thread.id, {});
+		assert.match(answered(await collect(board, parent, force)).kept[0]?.reason, /still running/);
+		assert.ok(existsSync(tree.path));
+		assert.ok(board.threads.has(thread.id));
+		assert.ok(hasBranch(repo, tree.branch));
 	} finally {
 		rmSync(repo, { recursive: true, force: true });
 	}
