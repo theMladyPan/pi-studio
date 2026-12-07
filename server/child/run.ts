@@ -22,6 +22,7 @@ import { MODEL_UNASSIGNED } from "../models.ts";
 import { logChild } from "../logs.ts";
 import { beginCommand, flushCommands, settleCommand } from "./command.ts";
 import { cancelDialogs } from "./dialog.ts";
+import { cancelAutoClose } from "../routes/board/lifecycle.ts";
 import { randomUUID } from "node:crypto";
 import { randomToken } from "../paths.ts";
 import { join } from "node:path";
@@ -324,8 +325,13 @@ function resend(board, thread, pending, failed, whenSpent) {
  * `turn_end` that has to land on a named turn and an `agent_settled` that settles it, so the two paths are
  * one rather than two that have to be kept in step.
  */
-export function beginRun(board, thread, target = null) {
+export function beginRun(board, thread, target: { turn: number; cardId?: string } | null = null) {
 	commandOnlyChildren.delete(board.children.get(thread.id));
+	// A run cancels any put-away the previous answer queued: the previous clock would hide the
+	// card while this run is answering, and a follow-up that is then stopped would be put away on
+	// the old clock, since a stopped run queues nothing of its own. A follow-up that does answer
+	// queues a fresh one when it settles, so nothing is lost here.
+	cancelAutoClose(thread);;
 	// The run in flight remembers which turn it is writing, so the reply lands under the words that
 	// asked for it. That is a card's turn when a hidden child answers for a card, and one of the
 	// thread's own turns otherwise — by index, because a queue can hold more than one message.

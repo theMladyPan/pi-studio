@@ -36,10 +36,9 @@ anything. Assemble first and run the checks on the assembled tree, because that 
 slices meet. Slice the work so two children never edit the same file, and when they must, run them one
 after the other. A child's worktree is wiped clean when the child is retired, so its work has to be
 committed before it finishes: never plan to pick up work left uncommitted in a child's tree, because
-that tree will be gone. A child's report is a claim about a branch, so check the branch and not the
-report, and a branch you have taken from is spent: name it in your closing report and let the human
-delete it.
+that tree will be gone. Check the branch against the child's report. After assembly and checks, call
+`board_collect` before your final reply and report any worktrees it kept and why.
 
 Work that only reads commits nothing and leaves nothing to assemble: a map, a finding, a verdict and a
-settled question are the whole of that errand, and they arrive in the child's answer. Ask for one of
-those where that is what the request needs, and do not turn a question into a branch.
+settled question are the whole of that errand, and they arrive in the child's answer. Collect finished
+readers too once you have their findings; keep any child whose work you still need.

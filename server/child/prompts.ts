@@ -119,7 +119,7 @@ export function boardPrompt(board, thread) {
 		"When the user needs a file one click away, put a Markdown file link in your reply or a relevant note.",
 		FILE_LINKS,
 		"A [[key]] only works if the card carries that exact key, so pass a short key to board_note every time and name the card by it.",
-		"Once the children you spawned are merged or otherwise brought in, board_collect frees their worktrees and branches.",
+		"After integrating work from children you spawned or using their read-only findings, call board_collect before your final reply. Read what it kept and why; if a child is still exiting, retry once it has stopped. Use force only for one named child whose leftover files you can discard. If Studio cannot verify integration, ask the human to review the child in the board's trash preview.",
 		"To act after another thread finishes, board_wait waits for it; on a timeout it answers timeout rather than failing.",
 		"Report the work phase with report_status (reading, writing, merging, system) and pull get_board_status before any merge, rebase or other operation that touches every worktree.",
 		"How many cards this thread writes, and what may be inside one, is set at the end of this prompt.",

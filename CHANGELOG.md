@@ -17,6 +17,7 @@
 - feat: Right-click a file in the Files drawer and choose Download to save a copy through your browser. [t-79ea168c]
 - fix: Smooth out Ctrl/Cmd + wheel zoom on boards with long conversations. The board updates once per frame and lays out older messages as you scroll to them. [t-01a250c6]
 - fix: Rebuild and replace a Podman Compose stack in one action. Kontainer also offers age-based cleanup for dangling images on the selected Podman engine, while keeping build caching enabled. [t-6856135b]
+- fix: Parent threads collect finished children after integrating their work, with a force option for one child's leftover files when Git verifies its commits landed. Use the Closed panel for older threads without a recorded spawner. [t-cedd1ace]
 
 ## [0.12.0] - 2026-12-02
 

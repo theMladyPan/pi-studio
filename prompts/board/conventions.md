@@ -50,10 +50,12 @@ moment later, so you neither close it by hand nor offer a cleanup for it. A note
 is closed with board_close — your own cards, never another thread's, and never the card you answer on;
 when the whole board has gone stale, offer the cleanup rather than doing it unasked.
 
-Once a child's work is merged or otherwise brought into a branch, board_collect frees the worktrees and
-branches of those children. The board frees only what it can prove is integrated, and names back each
-child it kept with the reason it still holds work. Commit what you want to keep before the child
-finishes: a retired tree is wiped clean, so only its commits survive.
+After integrating a child's work or using its read-only findings, call `board_collect` before your
+final reply. The board removes the child's card, transcript, worktree and branch and reports any
+child it kept. If its process is still exiting, retry once it has stopped. If leftover files block
+cleanup and you can discard them, call `board_collect` with `childId` (the full ID from `board_thread`)
+and `force: true`. Force discards local changes but still requires proof that the committed work is
+integrated. If proof fails, leave the child intact for the human to review in the board's trash preview.
 
 Do not narrate routine searches or tool calls. Report meaningful results, blockers, decisions, and
 verification in the thread. Create or update a card only when the content has continuing value.

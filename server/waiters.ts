@@ -46,6 +46,24 @@ export function isCompacting(thread) {
 
 
 
+/** A human can be preparing input while the preceding run settles. Reserve the thread across that wait. */
+const pendingThreadInput = new WeakMap();
+
+export function holdThreadInput(thread): () => void {
+	pendingThreadInput.set(thread, (pendingThreadInput.get(thread) ?? 0) + 1);
+	return () => {
+		const held = pendingThreadInput.get(thread);
+		if (held > 1) pendingThreadInput.set(thread, held - 1);
+		else pendingThreadInput.delete(thread);
+	};
+}
+
+export function hasThreadInput(thread): boolean {
+	return pendingThreadInput.has(thread);
+}
+
+
+
 /** A settled note is a glance like a reported one, so it keeps the same ceiling; kept here to keep this module import-free. */
 const NOTE_CHARS = 140;
 
