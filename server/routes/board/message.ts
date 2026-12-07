@@ -14,6 +14,7 @@ import { card, update, updateCard } from "../../bus.ts";
 import { acceptedImages, promptImages, thumbImages, threadError } from "../../cards.ts";
 import { liveTurn, prompt } from "../../child/run.ts";
 import { isCompacting } from "../../waiters.ts";
+import { cancelAutoClose } from "./lifecycle.ts";
 import { chipSections, MAX_CHIPS } from "./chips.ts";
 
 
@@ -171,11 +172,18 @@ export async function messageOnBoard(board, body) {
 			card(board, thread);
 		}
 	}
+	// The message disarms any put-away the previous answer queued, before the chips await in the
+	// next line: while the chips are prepared the parent may collect this thread, and an armed
+	// timer is what makes a card collectible.
+	cancelAutoClose(thread);
 	// What the chips bring to the turn: a skill named for the agent to read, a template's text carried, an
 	// extension command run, both before the message goes out — one turn and one answer is what the human asked
 	// the chips to be.
 	const chipped = picked.length ? await chipSections(board, thread, picked) : { sections: "" };
 	if ("error" in chipped) throw refusal(chipped.status, chipped.error);
+	// Preparing the chips awaited: the thread may have been collected in that window, and dispatching
+	// on the stale object would bring its worktree back.
+	if (board.threads.get(thread.id) !== thread || thread.status === "dead") throw refusal(409, "thread ended");
 
 	// The card shows what the human typed; the child is told what card it is about. The answer is kept
 	// where it will be read: a thread that is drawn has a card of its own, the field is docked in that

@@ -21,6 +21,7 @@ import { commandList, NAME, RELOAD_COMMAND, refusal, resolve } from "../../comma
 import { hasPendingCommands } from "../../child/command.ts";
 import { closeIdleChildForReload, sendCommand } from "../../child/run.ts";
 import { isCompacting } from "../../waiters.ts";
+import { cancelAutoClose } from "./lifecycle.ts";
 
 async function reload(res: ServerResponse, board: any, thread: any, args: string): Promise<void> {
 	if (args) return void fail(res, 400, "/reload takes no arguments");
@@ -61,6 +62,10 @@ export async function onCommand(req: IncomingMessage, res: ServerResponse, board
 	if (!thread) return void fail(res, 409, "no thread answers this card");
 	if (thread.status === "dead") return void fail(res, 409, "thread ended");
 	if (name === RELOAD_COMMAND) return reload(res, board, thread, args);
+	// The command disarms any put-away the previous answer queued, before the probe await below:
+	// while the list is read the parent may collect this thread, and an armed timer is what makes
+	// a card collectible.
+	cancelAutoClose(thread);
 	// The same list the menu was drawn from, usually already read: a name pi does not have is refused here
 	// rather than sent to a child that would answer it as prose about a slash command. A probe that could
 	// not be read refuses nothing — it has no list to read the name against.
@@ -71,6 +76,9 @@ export async function onCommand(req: IncomingMessage, res: ServerResponse, board
 		known = resolve(commands, name);
 		if (!known) return void fail(res, 409, refusal(commands, name));
 	}
+	// The probe awaited: the thread may have been collected in that window, and dispatching on the
+	// stale object would bring its worktree back.
+	if (thread.status === "dead" || board.threads.get(thread.id) !== thread) return void fail(res, 409, "thread ended");
 	const sent = sendCommand(board, thread, `/${known}${args ? ` ${args}` : ""}`);
 	const outcome = await sent.outcome;
 	if ("error" in outcome) return void fail(res, outcome.status, outcome.error);

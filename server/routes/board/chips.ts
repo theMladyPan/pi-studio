@@ -69,6 +69,9 @@ export async function chipSections(board: any, thread: any, picked: string[]): P
 	// follow: an extension that answers `started` opens a run of its own, and the message then waits behind it.
 	for (const one of known) {
 		if (one.source === "skill" || one.source === "prompt") continue;
+		// An extension command awaits pi's answer: the thread may have been collected while the
+		// previous one ran, and dispatching on the stale object would bring its worktree back.
+		if (board.threads.get(thread.id) !== thread || thread.status === "dead") return { error: "thread ended", status: 409 };
 		await sendCommand(board, thread, `/${one.name}`).outcome;
 	}
 	return { sections: sections.join("\n---\n") };
