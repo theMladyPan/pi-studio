@@ -3396,16 +3396,21 @@ function turnNode(entry, turn, index) {
   }
   // Only a stopped turn and a queued one's controls earn a row: sent and answered say nothing, because
   // the bubble and the answer say it, and a queued turn's dim bubble says it is still the human's to change.
-  // A stopped turn's reason is the one status a reader cannot read anywhere else.
-  if (turn.status === "stopped" || turn.status === "queued") {
+  // A stopped turn's reason is the one status a reader cannot read anywhere else. Any other turn that
+  // carries an error — a `sent` turn being sent again after a provider error, say — shows that error
+  // alone: it is still going, so calling it stopped would invent an ending the run has not reached.
+  if (turn.status === "stopped" || turn.status === "queued" || turn.error) {
     const status = el("div", `turn-status ${turn.status || "queued"}`);
     if (turn.status === "stopped") {
       const label = el("span", "turn-label");
       label.textContent = turn.error ? `stopped · ${turn.error}` : "stopped";
       status.appendChild(label);
-    } else {
-      status.appendChild(queuedActs(entry, wrap, index));
+    } else if (turn.error) {
+      const label = el("span", "turn-label");
+      label.textContent = turn.error;
+      status.appendChild(label);
     }
+    if (turn.status === "queued") status.appendChild(queuedActs(entry, wrap, index));
     // A connection error fits on this line; a longer reason is readable in full on hover.
     if (turn.error) status.title = turn.error;
     wrap.appendChild(status);

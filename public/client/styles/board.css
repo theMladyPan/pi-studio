@@ -261,17 +261,19 @@
      editor, or its controls. The one the agent already has is the solid bubble the conversation is made of. */
   .turn.queued .turn-q { color: var(--muted); border-left: 3px solid var(--border-bright);
     background-color: #1c1a12;
-    background-image: linear-gradient(100deg, transparent 0%, var(--studio-color-warning-subtle) 45%, var(--studio-color-warning-subtle) 55%, transparent 100%);
+    background-image: linear-gradient(90deg, transparent 40%, var(--studio-color-warning-subtle) 45%, var(--studio-color-warning-subtle) 55%, transparent 60%);
     background-size: 200% 100%; background-repeat: no-repeat;
     animation: queued-sweep 4s linear infinite; }
-  /* One pass in the first 30% of the 4s cycle (~1.2s, left to right), then the rest of the cycle at rest. */
+  /* One pass in the first 30% of the 4s cycle (~1.2s, left to right), then the rest of the cycle at rest.
+     The band is transparent outside 40%..60% of the 200%-wide image, and at both end positions
+     (200% and -100%) that whole band sits outside the bubble, so the rest and the loop show nothing. */
   @keyframes queued-sweep {
-    0% { background-position: 120% 0; }
-    30% { background-position: -20% 0; }
-    100% { background-position: -20% 0; }
+    0% { background-position: 200% 0; }
+    30% { background-position: -100% 0; }
+    100% { background-position: -100% 0; }
   }
-  .turn.queued[data-editing] .turn-q { animation: none; }
-  @media (prefers-reduced-motion: reduce) { .turn.queued .turn-q { animation: none; } }
+  .turn.queued[data-editing] .turn-q { animation: none; background-image: none; }
+  @media (prefers-reduced-motion: reduce) { .turn.queued .turn-q { animation: none; background-image: none; } }
   .turn-status { font: 11px var(--mono); color: var(--muted); text-transform: uppercase;
     letter-spacing: .5px; display: flex; align-items: center; gap: 6px; }
   .turn-status.stopped { color: #f85149; }
