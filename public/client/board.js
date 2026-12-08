@@ -3720,60 +3720,73 @@ function paintThread(entry, data) {
   // Reading position: an answer growing under someone who is already at the bottom keeps them
   // there; someone who scrolled up to read is left where they are.
   const atBottom = entry.scroll.scrollHeight - entry.scroll.scrollTop - entry.scroll.clientHeight < 24;
-  // A reply arriving in deltas would otherwise rebuild the whole conversation ten times a second,
-  // taking the column's scroll and any selection being read with it. While nothing but an answer
-  // moves, only that answer is repainted.
-  const drawn = entry.turnNodes ?? (entry.turnNodes = []);
-  const settled =
-    drawn.length === rows.length && rows.every(({ turn }, at) => turnShape(turn) === turnShape(drawn[at].turn));
-  if (settled) {
-    // The run writes into the turn it was asked about, which is not always the last one: a message
-    // queued behind the run sits after it, and the answer under it keeps arriving while it waits.
-    const moved = rows.findIndex(({ turn }, at) => {
-      const before = drawn[at].turn;
-      return (
-        turn.reply !== before.reply ||
-        (turn.interim ?? []).join("\u0000") !== (before.interim ?? []).join("\u0000") ||
-        timelineTexts(turn) !== timelineTexts(before) ||
-        Boolean(turn.streaming) !== Boolean(before.streaming)
-      );
-    });
-    if (moved >= 0) {
-      paintAnswer(drawn[moved].node, rows[moved].turn);
-      drawn[moved].turn = { ...rows[moved].turn };
-    }
-  } else {
-    // The conversation is synced turn by turn instead of rebuilt whole: a turn whose shape
-    // moved — the first timeline entry, a steer, a status — is redrawn on its own, and the
-    // turns it did not move keep their nodes, their selection and an open editor on a queued
-    // message. A streaming answer elsewhere is no longer held behind that editor.
-    let kept = false;
-    const next = rows.map(({ turn, index }, at) => {
-      const before = drawn[at];
-      const node = before?.node;
-      if (before && node && turnShape(turn) === turnShape(before.turn)) return { turn: { ...turn }, node };
-      if (before && node && node.querySelector?.(".turn-edit")) {
-        // Someone is rewriting this queued message. Redrawing it would take the words being
-        // typed with it, so its paint is held rather than dropped: the editor replays it when
-        // it closes, and the next broadcast draws the turn once the edit is done.
-        kept = true;
-        return { turn: { ...turn }, node };
-      }
-      const fresh = turnNode(entry, turn, index);
-      if (before && node) node.replaceWith(fresh);
-      else entry.thread.appendChild(fresh);
-      return { turn: { ...turn }, node: fresh };
-    });
-    if (kept) entry.threadHeldBack = true;
-    for (let at = rows.length; at < drawn.length; at += 1) drawn[at].node?.remove?.();
-    // A conversation that gained or lost a turn re-lays its old turns so their heights are
-    // remembered again; a turn redrawn in place leaves the rest's heights standing.
-    if (rows.length !== drawn.length) {
-      entry.thread.classList.remove("defer-turn-layout");
-      deferOldTurns(entry.thread);
-    }
-    entry.turnNodes = next;
+  // One reconciliation pass, keyed by the daemon's own turn index. A withdrawn turn is filtered
+  // out of the rows above, so a row's place on screen is no longer the turn it draws: matching by
+  // that place would hand every later row the node — and the captured index its edit and withdraw
+  // acts submit — of the turn before it. A reply arriving in deltas would otherwise rebuild the
+  // whole conversation ten times a second, taking the column's scroll and any selection being
+  // read with it, so a turn whose shape did not move is repainted in place instead.
+  const reset = entry.turnNodes === undefined;
+  const drawn = reset ? [] : entry.turnNodes;
+  // An explicit reset (an editor closing, a failed save) forgets the cache so the next paint trusts
+  // nothing drawn: the old rows go first, or the fresh ones would append beside them.
+  if (reset) entry.thread.replaceChildren();
+  const byIndex = new Map();
+  for (const item of drawn) {
+    if (item && typeof item.index === "number" && !byIndex.has(item.index)) byIndex.set(item.index, item);
   }
+  let kept = false;
+  const next = [];
+  for (const { turn, index } of rows) {
+    const before = byIndex.get(index);
+    const node = before?.node;
+    if (before?.turn && node && turnShape(turn) === turnShape(before.turn)) {
+      // Nothing but the answer moved — or nothing moved at all. An answer delta is painted before
+      // the snapshot advances, or the snapshot would carry text the DOM never showed and every
+      // later delta would read as already drawn. The run writes into the turn it was asked about,
+      // which is not always the last one, so this runs for whichever row moved.
+      const answerMoved =
+        turn.reply !== before.turn.reply ||
+        (turn.interim ?? []).join("\u0000") !== (before.turn.interim ?? []).join("\u0000") ||
+        timelineTexts(turn) !== timelineTexts(before.turn) ||
+        Boolean(turn.streaming) !== Boolean(before.turn.streaming);
+      if (answerMoved) paintAnswer(node, turn);
+      next.push({ index, turn: { ...turn }, node });
+      continue;
+    }
+    if (before && node && node.querySelector?.(".turn-edit")) {
+      // Someone is rewriting this queued message. Redrawing it would take the words being typed
+      // with it, so its paint is held rather than dropped: the snapshot stays where it was, so the
+      // replay when the editor closes — and the next paint after it — still sees the change to
+      // draw. Other turns update normally in the meantime.
+      kept = true;
+      next.push({ index, turn: before.turn, node });
+      continue;
+    }
+    const fresh = turnNode(entry, turn, index);
+    if (before && node) node.replaceWith(fresh);
+    else entry.thread.appendChild(fresh);
+    next.push({ index, turn: { ...turn }, node: fresh });
+  }
+  if (kept) entry.threadHeldBack = true;
+  const keptNodes = new Set(next.map((one) => one.node));
+  for (const item of drawn) {
+    if (item?.node && !keptNodes.has(item.node)) item.node.remove?.();
+  }
+  // Surviving nodes keep their place unless the order actually moved: lifting every row to
+  // re-append it would take a reader's selection with it.
+  const desired = next.map((one) => one.node);
+  const current = entry.thread.children ? Array.from(entry.thread.children) : [];
+  if (current.length !== desired.length || current.some((one, at) => one !== desired[at])) {
+    entry.thread.replaceChildren(...desired);
+  }
+  // A conversation that gained or lost a turn re-lays its old turns so their heights are
+  // remembered again; a turn redrawn in place leaves the rest's heights standing.
+  if (rows.length !== drawn.length) {
+    entry.thread.classList.remove("defer-turn-layout");
+    deferOldTurns(entry.thread);
+  }
+  entry.turnNodes = next;
   if (!firstPaint && !fresh && !(Boolean(last?.streaming) && atBottom)) return;
   // The first paint opens the conversation at the bottom, and the pin holds it there through the
   // drawings and the fitting that land after this frame. A card created empty opens the same way when

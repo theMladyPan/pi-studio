@@ -463,14 +463,21 @@ export function handleChildLine(board, thread, line) {
 		return;
 	}
 	if (event.type === "turn_end" && event.message?.role === "assistant") {
+		const message = event.message;
+		// Update the meter without scheduling a separate save. The settle read reconciles the
+		// session totals, including usage this turn doesn't report. A late turn_end may still fold
+		// its usage in here: the tokens were spent, even if the turn they belong to is gone.
+		const usageMoved = accumulateTurnUsage(thread, message);
+		// A late turn_end of a run that already ended names no turn: `liveTurn` with no run answering
+		// falls back to the newest turn, which is a queued prompt that was never read, and the words
+		// would land on it. A run that is not running ends nothing; the guard stands before `liveTurn`
+		// is ever resolved and before any timeline or legacy mutation, and before the turn ceiling
+		// counts a turn that ended nothing.
+		if (thread.status !== "running") return;
 		// One assistant turn, which is what a spawn's turn ceiling counts.
 		thread.runTurns = (thread.runTurns ?? 0) + 1;
 		// A thought whose message ended without its end event stops where it stands.
 		settleThoughts(board, thread);
-		const message = event.message;
-		// Update the meter without scheduling a separate save. The settle read reconciles the
-		// session totals, including usage this turn doesn't report.
-		const usageMoved = accumulateTurnUsage(thread, message);
 		const blocks = Array.isArray(message.content) ? message.content : [];
 		const text = blocks
 			.filter((block) => block?.type === "text")

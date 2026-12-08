@@ -566,3 +566,154 @@ test("a streaming delta repaints only the growing entry, and the shape ignores i
 	assert.equal(timeline.children[2], growingNode, "the delta replaced the growing entry node");
 	assert.equal(growingNode.textContent.includes("world"), true);
 });
+
+test("a late turn_end after the thread died writes nothing to the queued turn", () => {
+	const board = fakeBoard();
+	const turn = freshTurn();
+	const thread = fakeThread(turn);
+	board.threads.set(thread.id, thread);
+	handleChildLine(board, thread, messageStart());
+	handleChildLine(board, thread, textDelta("live"));
+	threadError(board, thread, "child died");
+	assert.equal(thread.answering, null);
+	assert.equal(thread.status, "dead");
+	// A queued prompt behind the dead run is what a late turn_end would fall back to.
+	const queued = freshTurn();
+	queued.status = "queued";
+	queued.streaming = false;
+	thread.turns.push(queued);
+	const activityBefore = board.activity.length;
+	handleChildLine(board, thread, turnEnd([{ type: "text", text: "late answer" }], "stop", { usage: { input: 10, output: 5, totalTokens: 15 } }));
+	assert.equal(queued.status, "queued", "the late turn_end marked the never-read queued prompt answered");
+	assert.equal(queued.reply, undefined, "the late turn_end wrote a reply onto the queued turn");
+	assert.equal(queued.timeline, undefined, "the late turn_end wrote a timeline entry onto the queued turn");
+	assert.equal(board.activity.length, activityBefore, "the late turn_end added a reply row");
+	assert.notEqual(thread.streamLast, "late answer", "the late turn_end moved the legacy stream text");
+	assert.deepEqual(turn.timeline.map((entry: any) => entry.text), ["live"], "the late turn_end rewrote the dead run's timeline");
+});
+
+function paintSetup() {
+	const { paintThread } = loadClient();
+	const entry: any = {
+		id: "t-order",
+		thread: new Element("div"),
+		scroll: new Element("div"),
+		body: new Element("div"),
+		data: null,
+	};
+	const paint = (turns: any[]) => {
+		const data = { turns };
+		entry.data = data;
+		paintThread(entry, data);
+	};
+	return { entry, paint };
+}
+
+const queuedTurn = (text: string) => ({ text, status: "queued", mode: "queue", streaming: false });
+const withdrawn = (turn: any) => ({ ...turn, status: "stopped", error: "withdrawn" });
+
+test("paintThread keys rows by daemon index after the first turn is withdrawn", () => {
+	const { entry, paint } = paintSetup();
+	paint([queuedTurn("same"), queuedTurn("same"), queuedTurn("same")]);
+	assert.equal(entry.thread.children.length, 3);
+	const [first, second, third] = entry.thread.children;
+	paint([withdrawn(queuedTurn("same")), queuedTurn("same"), queuedTurn("same")]);
+	assert.deepEqual(entry.turnNodes.map((one: any) => one.index), [1, 2], "the cache is not keyed by daemon turn index");
+	assert.equal(entry.thread.children.length, 2, "the withdrawn turn still drew a row");
+	assert.equal(entry.thread.children[0], second, "the first visible row is not the daemon turn 1 node, so its acts submit turn 0");
+	assert.equal(entry.thread.children[1], third, "the last visible row is not the daemon turn 2 node, so its acts submit turn 1 instead of 2");
+});
+
+test("paintThread keeps the open editor on its own turn when an earlier turn is withdrawn", () => {
+	const { entry, paint } = paintSetup();
+	paint([queuedTurn("A words"), queuedTurn("B words"), queuedTurn("C words")]);
+	const [, bNode, cNode] = entry.thread.children;
+	const editor = new Element("textarea");
+	editor.className = "turn-edit";
+	bNode.appendChild(editor);
+	paint([withdrawn(queuedTurn("A words")), queuedTurn("B words"), queuedTurn("C words")]);
+	assert.deepEqual(entry.turnNodes.map((one: any) => one.index), [1, 2]);
+	assert.equal(entry.thread.children[0], bNode, "turn B was rebuilt instead of keeping its node");
+	assert.equal(entry.thread.children[1], cNode, "the editor's node was reused as turn C's row");
+	assert.equal(bNode.querySelector(".turn-edit"), editor, "the open editor left turn B");
+	assert.equal(cNode.querySelector(".turn-edit"), null, "the open editor was preserved in turn C's row");
+	assert.equal(entry.thread.children[0].querySelector(".turn-q")?.textContent, "B words");
+	assert.equal(entry.thread.children[1].querySelector(".turn-q")?.textContent, "C words");
+});
+
+test("paintThread removes a withdrawn middle turn and keeps the surviving order", () => {
+	const { entry, paint } = paintSetup();
+	paint([queuedTurn("A words"), queuedTurn("B words"), queuedTurn("C words")]);
+	const [aNode, bNode, cNode] = entry.thread.children;
+	paint([queuedTurn("A words"), withdrawn(queuedTurn("B words")), queuedTurn("C words")]);
+	assert.deepEqual(entry.turnNodes.map((one: any) => one.index), [0, 2]);
+	assert.deepEqual(entry.thread.children, [aNode, cNode], "the withdrawn middle node was not removed or the order moved");
+	assert.equal(bNode.parent, null, "the withdrawn node is still attached");
+});
+
+test("paintThread paints an answer-only delta even when another turn's shape changes", () => {
+	const { entry, paint } = paintSetup();
+	const streaming = { text: "first question", status: "sent", mode: "queue", streaming: true, reply: "v1", interim: [] as string[] };
+	paint([streaming, queuedTurn("queued words")]);
+	const streamingNode = entry.thread.children[0];
+	const grown = { ...streaming, reply: "v2" };
+	const nowSent = { ...queuedTurn("queued words"), status: "sent", streaming: true, timeline: [{ kind: "assistant", text: "first" }] };
+	paint([grown, nowSent]);
+	assert.equal(entry.thread.children[0], streamingNode, "a shape-same turn was rebuilt for an answer delta");
+	assert.ok(streamingNode.querySelector(".turn-a")?.textContent.includes("v2"), "the answer delta was skipped while another turn changed shape, leaving stale DOM");
+	assert.ok(entry.thread.children[1].querySelector(".turn-timeline"), "the shape-changed turn drew no timeline");
+	const grownAgain = { ...streaming, reply: "v3" };
+	paint([grownAgain, nowSent]);
+	assert.ok(streamingNode.querySelector(".turn-a")?.textContent.includes("v3"), "the cached snapshot advanced past an unpainted answer, so the next delta also stayed stale");
+});
+
+test("paintThread keeps unchanged nodes while the first timeline entry streams", () => {
+	const { entry, paint } = paintSetup();
+	const answered = { text: "first question", status: "answered", mode: "queue", streaming: false, reply: "an answer" };
+	paint([answered, queuedTurn("queued words")]);
+	const queuedNode = entry.thread.children[1];
+	const streaming = { ...answered, status: "sent", streaming: true, reply: "hel", timeline: [{ kind: "assistant", text: "hel" }] };
+	paint([streaming, queuedTurn("queued words")]);
+	assert.equal(entry.thread.children[1], queuedNode, "an unchanged turn was rebuilt while the first timeline entry streamed");
+	assert.ok(entry.thread.children[0].querySelector(".turn-timeline"), "the streaming turn drew no timeline");
+	const more = { ...streaming, timeline: [{ kind: "assistant", text: "hello" }] };
+	paint([more, queuedTurn("queued words")]);
+	assert.equal(entry.thread.children[1], queuedNode, "an unchanged turn was rebuilt on a timeline delta");
+	assert.ok(entry.thread.children[0].querySelector(".turn-timeline")?.textContent.includes("hello"), "the timeline delta did not paint");
+});
+
+test("paintThread honors an explicit cache reset by replacing all rows once", () => {
+	const { entry, paint } = paintSetup();
+	paint([queuedTurn("A words"), queuedTurn("B words")]);
+	const old = [...entry.thread.children];
+	entry.turnNodes = undefined;
+	paint([queuedTurn("A words"), queuedTurn("B words")]);
+	assert.equal(entry.thread.children.length, 2, "a cache reset appended duplicate rows instead of clearing the old DOM");
+	assert.notEqual(entry.thread.children[0], old[0], "a cache reset kept the old first row");
+	assert.notEqual(entry.thread.children[1], old[1], "a cache reset kept the old second row");
+	assert.equal(entry.thread.children[0].querySelector(".turn-q")?.textContent, "A words");
+	assert.equal(entry.thread.children[1].querySelector(".turn-q")?.textContent, "B words");
+	assert.deepEqual(entry.turnNodes.map((one: any) => one.index), [0, 1]);
+});
+
+test("paintThread holds an edited turn without advancing its snapshot, and updates other turns", () => {
+	const { entry, paint } = paintSetup();
+	const answered = { text: "first question", status: "answered", mode: "queue", streaming: false, reply: "v1" };
+	paint([answered, queuedTurn("B words")]);
+	const answeredNode = entry.thread.children[0];
+	const bNode = entry.thread.children[1];
+	const editor = new Element("textarea");
+	editor.className = "turn-edit";
+	bNode.appendChild(editor);
+	const answeredV2 = { ...answered, reply: "v2" };
+	paint([answeredV2, queuedTurn("B changed")]);
+	assert.equal(entry.thread.children[1], bNode, "the edited turn was rebuilt under the editor");
+	assert.equal(entry.threadHeldBack, true, "a held edited turn did not mark the paint held back");
+	assert.ok(answeredNode.querySelector(".turn-a")?.textContent.includes("v2"), "an answer elsewhere was held behind the queued edit");
+	const cachedB = entry.turnNodes.find((one: any) => one.index === 1);
+	assert.equal(cachedB.turn.text, "B words", "the snapshot advanced for the held edited turn, so the editor-close replay cannot catch the change");
+	editor.remove();
+	paint([answeredV2, queuedTurn("B changed")]);
+	assert.notEqual(entry.thread.children[1], bNode, "the held change was never repainted after the editor closed");
+	assert.equal(entry.thread.children[1].querySelector(".turn-q")?.textContent, "B changed");
+});
