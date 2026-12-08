@@ -5,7 +5,7 @@
 - feat: Let the `+` button open a menu offering a new thread, a blank note opened for editing, or a shell command run in the board folder, with `t` still starting a thread directly [t-2265a9b3].
 - fix: Keep assistant messages and steering messages in arrival order during a run and after a reload. Recover older conversations from their original transcripts when the messages match unambiguously, so steering messages appear beside the responses they shaped [t-f40d965f] [t-012295ad] [t-bdd4aec7] [t-238af4ca] [t-096f7f26] [t-8cc2f339].
 - feat: Quiet the conversation's own labels — sent, answered and steered messages draw no status line, while a stopped turn keeps its reason. A queued message reads as a draft in muted text with a subdued solid border and a slow sweep across its background alone, still under reduced motion and while it is being rewritten, keeping its edit and withdraw controls [t-f40d965f].
-- fix: Tell Pi Studio contributors’ agents to clean up their own temporary build and test output during long tasks and before finishing, so it does not fill shared `/tmp` [t-bd5c038a].
+- fix: Tell every Pi Studio agent, including spawned children, to clean up its own temporary build and test output during long tasks and before finishing, so it does not fill shared `/tmp` [t-bd5c038a].
 
 ## [0.13.0] - 2026-12-08
 

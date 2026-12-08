@@ -120,14 +120,6 @@ The human step-by-step for cutting and publishing a release lives in `docs/relea
   sizes and zoom levels; `npm run check` alone is not visual parity evidence. See
   [ADR 003](docs/adr/003-share-app-visual-tokens.md) for the scope and rationale.
 
-## Temporary files
-
-- Use a dedicated temporary directory for each thread’s build output, test fixtures, and other
-  disposable results. For large builds, prefer a location with enough space outside shared `/tmp`.
-- At the end of each work phase and before finishing the thread, remove temporary files you
-  created that you no longer need. Keep deliverables and evidence needed for review. Leave shared
-  caches and other threads’ files alone, and never sweep `/tmp`.
-
 ## Rules and notes
 - Keep concrete model assignments in `~/.agents/AGENTS.md` for agent instructions, or in Studio
   Settings or an explicit caller choice at runtime. Do not hard-code assignments or fallbacks.

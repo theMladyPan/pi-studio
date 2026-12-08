@@ -11,7 +11,8 @@ import { ensureChild, prompt, wireText } from "../server/child/run.ts";
 import { beginCommand, COMMAND_WAIT_MS, flushCommands, hasPendingCommands, settleCommand } from "../server/child/command.ts";
 import { handleChildLine } from "../server/thought.ts";
 import { settleQuestion } from "../server/routes/board/answer.ts";
-import { modeChangeNote } from "../server/child/modes.ts";
+import { MODE_NAMES, modeChangeNote } from "../server/child/modes.ts";
+import { ROLE_NAMES } from "../server/child/roles.ts";
 import { describeTool, firstLine, headline, resultText, transientFailure } from "../server/child/describe.ts";
 import { boardPrompt, worktreePrompt } from "../server/child/prompts.ts";
 import { BRIDGE } from "../server/paths.ts";
@@ -77,6 +78,21 @@ test("a boss carries the flow it runs, and an agent carries nothing", () => {
 	assert.match(text(childArgv(board, { ...thread, mode: "boss", path: "simple" })), /scout/);
 	assert.match(text(childArgv(board, { ...thread, mode: "plan" })), /no `write`/);
 	assert.doesNotMatch(text(childArgv(board, { ...thread, mode: "agent" })), /You are the boss/);
+});
+
+test("every Studio thread gets guidance to clean up its own temporary files", () => {
+	const variants = [
+		...MODE_NAMES.map((mode) => ({ mode })),
+		...ROLE_NAMES.map((role) => ({ role, parentThread: "master-1" })),
+	];
+	for (const variant of variants) {
+		const argv = childArgv(board, { ...thread, worktree: undefined, ...variant });
+		const text = argv[argv.indexOf("--append-system-prompt") + 1];
+		const label = JSON.stringify(variant);
+		assert.match(text, /clean up temporary files you created/, label);
+		assert.match(text, /before your final reply/, label);
+		assert.match(text, /Leave shared caches and other threads’ files alone/, label);
+	}
 });
 
 test("a mode change is announced, and only when the mode really changed", () => {

@@ -73,9 +73,13 @@ const NO_CONVENTIONS =
 
 
 
-/** Workspace and UI mechanics apply even when the board conventions are overridden. */
+/** Workspace and shared filesystem guidance applies to every thread, including spawned children. */
 function sharedWorkspacePrompt(board) {
-	return `The shared workspace is ${board.folder}. You share it and the Studio UI with the user and other threads. Your working directory may be your own worktree.`;
+	return [
+		`The shared workspace is ${board.folder}. You share it and the Studio UI with the user and other threads. Your working directory may be your own worktree.`,
+		"Use a dedicated temporary directory for this thread’s build output, test fixtures, and other disposable files. Put large outputs on a filesystem with enough space outside shared `/tmp`.",
+		"At the end of each work phase and before your final reply, clean up temporary files you created and no longer need. Keep deliverables and evidence needed for review. Leave shared caches and other threads’ files alone; never sweep `/tmp`.",
+	].join("\n");
 }
 
 const FILE_LINKS = [
