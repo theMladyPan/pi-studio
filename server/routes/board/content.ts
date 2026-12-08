@@ -77,11 +77,15 @@ function noteReport(markdown, width) {
 /**
  * What a note body says, or why the board will not draw it. Both callers read it, so the size rule and
  * the emptiness rule are one rule rather than one per way in. `allowEmpty` is an internal option, never
- * a body field: only the human route passes it, so a plugin or a thread cannot opt in from its params.
+ * a body field: only the human route passes it, and only for a note that is exactly an empty string, so
+ * a missing or non-string body, or one that is only whitespace, keeps the old refusal.
  */
 function noteText(body, allowEmpty = false) {
-	const markdown = typeof body.markdown === "string" ? body.markdown : "";
-	if (!markdown.trim() && !allowEmpty) return { status: 400, message: "empty note" };
+	if (typeof body.markdown !== "string") return { status: 400, message: "empty note" };
+	const markdown = body.markdown;
+	if (markdown === "") {
+		if (!allowEmpty) return { status: 400, message: "empty note" };
+	} else if (!markdown.trim()) return { status: 400, message: "empty note" };
 	if (markdown.length > MAX_NOTE_CHARS) return { status: 413, message: `a note holds at most ${MAX_NOTE_CHARS} characters` };
 	return { markdown };
 }
@@ -95,11 +99,13 @@ function noteText(body, allowEmpty = false) {
  * stepping through a job revises one note instead of stacking a copy of it, whichever way it came in.
  * The answer is the route's payload. A note the board will not draw throws, with the status the route
  * would have answered, so a caller with no response to write still says what went wrong. A blank note
- * is written only with the internal `allowEmpty` option the human route passes; the JSON body is never
- * read for it, so the plugin and thread contracts keep refusing an empty note.
+ * is written only with the internal `allowEmpty` option the human route passes, and only for a new,
+ * unkeyed note: a keyed revision keeps the old refusal rather than clearing the card it names. The JSON
+ * body is never read for it, so the plugin and thread contracts keep refusing an empty note.
  */
 export function noteOnBoard(board, body, options = {}) {
-	const text = noteText(body, options?.allowEmpty === true);
+	const key = field(body.key);
+	const text = noteText(body, options?.allowEmpty === true && !key);
 	if (text.status) {
 		const refused = new Error(text.message);
 		refused.status = text.status;
@@ -107,7 +113,6 @@ export function noteOnBoard(board, body, options = {}) {
 	}
 	const markdown = text.markdown;
 	const title = field(body.title);
-	const key = field(body.key);
 	// The form the card is drawn in and what it builds on: a size nobody names is ignored, and an `after`
 	// of ids and keys that name nothing on this board is no arrow at all.
 	const size = CARD_SIZES.includes(body.size) ? body.size : "";
