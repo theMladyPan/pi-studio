@@ -467,6 +467,157 @@ test("a word said only after the next top-level request does not place the turn"
 	}
 });
 
+test("a repeated next prompt still bounds the previous turn", () => {
+	// The next turn's text was asked twice in the transcript. Either record
+	// plausibly starts its run, so the first one bounds the previous turn:
+	// that turn's words sit after it and belong to the later run, not to it.
+	const { dir, file } = sessionFileOf([
+		user("q"),
+		assistant("first note.", "toolUse"),
+		user("steer one"),
+		user("the next question"),
+		assistant("the final answer", "stop"),
+		user("the next question"),
+		assistant("the next answer", "stop"),
+	]);
+	try {
+		const turn: any = {
+			text: "q",
+			status: "answered",
+			mode: "queue",
+			at: now,
+			reply: "the final answer",
+			interim: ["first note."],
+			steers: [{ text: "steer one", at: now + 1 }],
+		};
+		const next: any = {
+			text: "the next question",
+			status: "answered",
+			mode: "queue",
+			at: now + 10,
+			reply: "the next answer",
+		};
+		recoverTurnTimelines([turn, next], file);
+		assert.equal(turn.timeline, undefined);
+		// The next turn's own anchor is repeated, so it stays alone too.
+		assert.equal(next.timeline, undefined);
+	} finally {
+		rmSync(dir, { recursive: true, force: true });
+	}
+});
+
+test("a duplicate claim on the next prompt still narrows the previous window", () => {
+	// Two saved turns both claim the next prompt's text, so neither can be
+	// anchored from it. Their shared records still plausibly start a later
+	// run, so the first of them bounds the previous turn rather than the
+	// ambiguity widening its window into that run.
+	const { dir, file } = sessionFileOf([
+		user("q"),
+		assistant("first note.", "toolUse"),
+		user("steer one"),
+		user("the next question"),
+		assistant("the final answer", "stop"),
+		user("the next question"),
+		assistant("the next answer", "stop"),
+	]);
+	try {
+		const turn: any = {
+			text: "q",
+			status: "answered",
+			mode: "queue",
+			at: now,
+			reply: "the final answer",
+			interim: ["first note."],
+			steers: [{ text: "steer one", at: now + 1 }],
+		};
+		const makeNext = (): any => ({
+			text: "the next question",
+			status: "answered",
+			mode: "queue",
+			at: now + 10,
+			reply: "the next answer",
+		});
+		const first = makeNext();
+		const second = makeNext();
+		recoverTurnTimelines([turn, first, second], file);
+		assert.equal(turn.timeline, undefined);
+		assert.equal(first.timeline, undefined);
+		assert.equal(second.timeline, undefined);
+	} finally {
+		rmSync(dir, { recursive: true, force: true });
+	}
+});
+
+test("an idle steer run bounds a previous turn and cannot serve its undelivered steer", () => {
+	// The steer was sent while the child was idle, so it started a run of
+	// its own (an answered steer turn). Its record is that run's start, not
+	// a delivery inside the previous run: the previous turn's steer was
+	// never delivered there, and its saved answer is not its window either.
+	const { dir, file } = sessionFileOf([
+		user("q"),
+		assistant("first note.", "toolUse"),
+		assistant("the final answer", "stop"),
+		user("idle steer"),
+		assistant("b note.", "toolUse"),
+		user("b steer"),
+		assistant("idle answer", "stop"),
+	]);
+	try {
+		const turn: any = {
+			text: "q",
+			status: "answered",
+			mode: "queue",
+			at: now,
+			reply: "the final answer",
+			interim: ["first note."],
+			steers: [{ text: "idle steer", at: now + 1 }],
+		};
+		const idle: any = {
+			text: "idle steer",
+			status: "answered",
+			mode: "steer",
+			at: now + 5,
+			reply: "idle answer",
+			interim: ["b note."],
+			steers: [{ text: "b steer", at: now + 6 }],
+		};
+		recoverTurnTimelines([turn, idle], file);
+		assert.equal(turn.timeline, undefined);
+		// The idle turn's own text is also the earlier turn's steer text,
+		// so its anchor is ambiguous and it is left alone as well.
+		assert.equal(idle.timeline, undefined);
+	} finally {
+		rmSync(dir, { recursive: true, force: true });
+	}
+});
+
+test("an answered idle steer recovers its own run", () => {
+	const { dir, file } = sessionFileOf([
+		user("idle steer"),
+		assistant("b note.", "toolUse"),
+		user("b steer"),
+		assistant("idle answer", "stop"),
+	]);
+	try {
+		const idle: any = {
+			text: "idle steer",
+			status: "answered",
+			mode: "steer",
+			at: now,
+			reply: "idle answer",
+			interim: ["b note."],
+			steers: [{ text: "b steer", at: now + 1 }],
+		};
+		recoverTurnTimelines([idle], file);
+		assert.deepEqual(
+			idle.timeline.map((entry: any) => entry.text),
+			["b note.", "b steer", "idle answer"],
+		);
+	} finally {
+		rmSync(dir, { recursive: true, force: true });
+	}
+});
+
 test("a duplicated initiating prompt leaves both turns alone", () => {
 	const { dir, file } = sessionFileOf([
 		user("q"),

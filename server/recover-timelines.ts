@@ -66,10 +66,14 @@ function keyOf(kind: "user" | "assistant", text: string): string {
  */
 function candidateOf(turn: unknown): Candidate | null {
 	if (!isRecord(turn)) return null;
-	// A steer turn and a withdrawn turn never initiated a top-level run: their
-	// saved words, if any, belong to the run they steered or were taken back
-	// before the child was told, so no anchor of their own can be trusted.
-	if (turn.mode === "steer" || turn.error === "withdrawn") return null;
+	// A withdrawn turn was taken back before the child was told, so its saved
+	// words never started a run and no anchor of its own can be trusted. An
+	// unanswered steer turn likewise never started one: a spent steer was
+	// read inside another turn's run. An answered steer turn was sent while
+	// the child was idle, so it did start a run of its own and anchors like
+	// any other turn.
+	if (turn.error === "withdrawn") return null;
+	if (turn.mode === "steer" && turn.status !== "answered") return null;
 	if (typeof turn.text !== "string" || !turn.text.trim()) return null;
 	if (turn.timeline !== undefined && (!Array.isArray(turn.timeline) || turn.timeline.length)) return null;
 	if (!Array.isArray(turn.steers) || !turn.steers.length) return null;
@@ -185,7 +189,7 @@ function indexOf(records: SessionRecord[]): Map<string, SessionRecord[]> {
 	return byKey;
 }
 
-/** The saved steer texts of every turn, and the top-level turn texts, for telling a steer record from a new request. */
+/** The saved steer texts of every turn, and the texts every turn claims as a prompt, for telling a steer record from a new request. */
 function turnTexts(turns: unknown[]): { steerTexts: Set<string>; anchorClaims: Map<string, number> } {
 	const steerTexts = new Set<string>();
 	for (const turn of turns) {
@@ -197,24 +201,30 @@ function turnTexts(turns: unknown[]): { steerTexts: Set<string>; anchorClaims: M
 	const anchorClaims = new Map<string, number>();
 	for (const turn of turns) {
 		if (!isRecord(turn) || typeof turn.text !== "string" || !turn.text.trim()) continue;
-		// A steer turn's record is a steer delivery, and a withdrawn turn was
-		// taken back before the child was told: neither starts a top-level run.
-		if (turn.mode === "steer" || turn.error === "withdrawn") continue;
+		// Every non-withdrawn turn's text plausibly starts a run, whatever its
+		// mode: an idle steer starts one, and a spent steer that `restoredTurns`
+		// could not fold onto an answered turn is kept as a possible boundary
+		// too. Including a text can only narrow an earlier turn's window; a
+		// withdrawn turn was never told to the child, so it bounds nothing.
+		if (turn.error === "withdrawn") continue;
 		const text = turn.text.trim();
 		anchorClaims.set(text, (anchorClaims.get(text) ?? 0) + 1);
 	}
 	return { steerTexts, anchorClaims };
 }
 
-/** Indices of user records that are unambiguously the start of a different top-level turn, in record order. */
-function nextAnchors(byKey: Map<string, SessionRecord[]>, steerTexts: Set<string>, anchorClaims: Map<string, number>): number[] {
+/**
+ * Indices of every user record matching a claimed prompt text, in record order. Each
+ * occurrence plausibly starts a run — a repeated prompt, a text two turns both
+ * claim, or a text also saved as a steer cannot be told apart — so every one of
+ * them bounds an earlier turn's window. Ambiguity still prevents a turn from
+ * anchoring on its own text (`recoverOne` decides that); here it only narrows
+ * what an earlier turn may claim, never widens it.
+ */
+function nextAnchors(byKey: Map<string, SessionRecord[]>, anchorClaims: Map<string, number>): number[] {
 	const indices: number[] = [];
-	for (const [text, claims] of anchorClaims) {
-		// A text that is also a saved steer, or that two turns both claim, cannot
-		// be told apart as a new request, so it bounds nothing.
-		if (claims !== 1 || steerTexts.has(text)) continue;
-		const hits = byKey.get(keyOf("user", text)) ?? [];
-		if (hits.length === 1) indices.push(hits[0].index);
+	for (const text of anchorClaims.keys()) {
+		for (const hit of byKey.get(keyOf("user", text)) ?? []) indices.push(hit.index);
 	}
 	return indices.sort((a, b) => a - b);
 }
@@ -287,7 +297,7 @@ export function recoverTurnTimelines(turns: unknown, file: unknown): void {
 		if (!records) return;
 		const byKey = indexOf(records);
 		const { steerTexts, anchorClaims } = turnTexts(turns);
-		const bounds = nextAnchors(byKey, steerTexts, anchorClaims);
+		const bounds = nextAnchors(byKey, anchorClaims);
 		for (const candidate of candidates) {
 			try {
 				recoverOne(candidate, byKey, steerTexts, anchorClaims, bounds);
