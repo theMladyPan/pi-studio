@@ -3198,11 +3198,129 @@ function paintInterim(wrap, turn) {
 }
 
 /**
+ * The ordered timeline a turn carries, when it has one: assistant messages and joined steers
+ * in arrival order. A turn with none is a legacy turn, drawn from `interim`, `steers` and
+ * `reply` as it always was — its order was never recorded, so none is invented here.
+ */
+function timelineEntries(turn) {
+  if (!Array.isArray(turn.timeline)) return null;
+  const entries = turn.timeline.filter(
+    (entry) =>
+      entry &&
+      (entry.kind === "assistant" || entry.kind === "steer") &&
+      typeof entry.text === "string" &&
+      (entry.kind === "steer" || entry.text.trim()),
+  );
+  return entries.length ? entries : null;
+}
+
+/** The assistant text of the timeline, for the tick that only grows it. */
+function timelineTexts(turn) {
+  const entries = timelineEntries(turn);
+  return entries ? entries.map((entry) => (entry.kind === "assistant" ? entry.text : "")).join("\u0000") : "";
+}
+
+/**
+ * One assistant entry repainted in place: its node stays the one the tick before drew, so a
+ * growing answer costs one entry repainted, not the conversation rebuilt around it.
+ */
+function paintAssistantNode(node, entry, turn, isLastAssistant) {
+  node.dataset.text = entry.text || "";
+  const caretShown = Boolean(turn.streaming && isLastAssistant && !entry.interim);
+  node.dataset.caret = caretShown ? "1" : "";
+  node.replaceChildren();
+  if (entry.text) {
+    const body = renderMarkdown(entry.text);
+    node.appendChild(body);
+    if (caretShown) {
+      const caret = el("span", "caret");
+      caret.setAttribute("aria-hidden", "true");
+      const lastBlock = body.lastElementChild;
+      if (lastBlock && lastBlock.tagName === "P") lastBlock.append(caret);
+      else node.appendChild(caret);
+    }
+  } else if (caretShown) {
+    const caret = el("span", "caret");
+    caret.setAttribute("aria-hidden", "true");
+    node.appendChild(caret);
+  }
+}
+
+/** One timeline entry as a node: narration muted, an answer as an answer, a steer as a steer. */
+function timelineEntryNode(entry, turn, isLastAssistant) {
+  if (entry.kind === "steer") {
+    const node = steerNode(entry);
+    node.dataset.kind = "steer";
+    return node;
+  }
+  const node = el("div", entry.interim ? "turn-note note-body" : "turn-a note-body");
+  node.dataset.kind = "assistant";
+  node.dataset.interim = entry.interim ? "1" : "";
+  paintAssistantNode(node, entry, turn, isLastAssistant);
+  return node;
+}
+
+/** Every timeline entry as a node, in order. */
+function timelineNodes(turn) {
+  const entries = timelineEntries(turn) || [];
+  let lastAssistant = -1;
+  entries.forEach((entry, at) => {
+    if (entry.kind === "assistant") lastAssistant = at;
+  });
+  return entries.map((entry, at) => timelineEntryNode(entry, turn, at === lastAssistant));
+}
+
+/**
+ * The timeline repainted for a tick: only an assistant entry whose text moved is repainted,
+ * in its own node, so the steers and finished messages around it keep their nodes, their
+ * selection and the scroll. A change in the entries themselves rebuilds the container.
+ */
+function paintTimeline(wrap, turn) {
+  const container = wrap.querySelector(".turn-timeline");
+  if (!container) return;
+  const entries = timelineEntries(turn);
+  if (!entries) {
+    container.replaceChildren();
+    return;
+  }
+  let lastAssistant = -1;
+  entries.forEach((entry, at) => {
+    if (entry.kind === "assistant") lastAssistant = at;
+  });
+  const rebuilt =
+    container.children.length !== entries.length ||
+    entries.some((entry, at) => {
+      const node = container.children[at];
+      return (
+        !node ||
+        node.dataset.kind !== entry.kind ||
+        (entry.kind === "assistant" && (node.dataset.interim === "1") !== Boolean(entry.interim))
+      );
+    });
+  if (rebuilt) {
+    container.replaceChildren(...timelineNodes(turn));
+    return;
+  }
+  entries.forEach((entry, at) => {
+    if (entry.kind !== "assistant") return;
+    const node = container.children[at];
+    const caretShown = Boolean(turn.streaming && at === lastAssistant && !entry.interim);
+    if (node.dataset.text !== (entry.text || "") || node.dataset.caret !== (caretShown ? "1" : "")) {
+      paintAssistantNode(node, entry, turn, at === lastAssistant);
+    }
+  });
+}
+
+/**
  * The answer of one turn, drawn again from the text as it now reads. A run writes into this
  * element about ten times a second, so it is the one node that gets repainted on its own instead
  * of the card being rebuilt around it.
  */
 function paintAnswer(wrap, turn) {
+  if (timelineEntries(turn)) {
+    paintTimeline(wrap, turn);
+    return;
+  }
   paintInterim(wrap, turn);
   const answer = wrap.querySelector(".turn-a");
   if (!answer) return;
@@ -3300,14 +3418,22 @@ function turnNode(entry, turn, index) {
   // A connection error fits on this line; a longer reason is readable in full on hover.
   if (turn.error) status.title = turn.error;
   wrap.appendChild(status);
-  // What the run said on the way, above the answer: one block each, ruled apart, muted. It draws
-  // nothing at all on a run that answered in one message.
-  wrap.appendChild(el("div", "turn-interim"));
-  // What was steered into the run, in the order it arrived, ahead of the answer it shaped.
-  for (const steer of Array.isArray(turn.steers) ? turn.steers : []) wrap.appendChild(steerNode(steer));
-  // Always there, even before the answer has a word: an empty one draws nothing, and having it
-  // from the start means a growing answer is one element to fill, not a node to add.
-  wrap.appendChild(el("div", "turn-a note-body"));
+  if (timelineEntries(turn)) {
+    // The run's messages and what was steered into it, in the order they arrived: a steer
+    // between two messages is drawn between them, not ahead of every answer.
+    const timeline = el("div", "turn-timeline");
+    timeline.replaceChildren(...timelineNodes(turn));
+    wrap.appendChild(timeline);
+  } else {
+    // What the run said on the way, above the answer: one block each, ruled apart, muted. It draws
+    // nothing at all on a run that answered in one message.
+    wrap.appendChild(el("div", "turn-interim"));
+    // What was steered into the run, in the order it arrived, ahead of the answer it shaped.
+    for (const steer of Array.isArray(turn.steers) ? turn.steers : []) wrap.appendChild(steerNode(steer));
+    // Always there, even before the answer has a word: an empty one draws nothing, and having it
+    // from the start means a growing answer is one element to fill, not a node to add.
+    wrap.appendChild(el("div", "turn-a note-body"));
+  }
   paintAnswer(wrap, turn);
   return wrap;
 }
@@ -3463,6 +3589,7 @@ function withdrawnTurn(turn) {
 /** What a turn draws besides its answer. A turn that changes here has to be redrawn whole. */
 function turnShape(turn) {
   const notes = Array.isArray(turn.interim) ? turn.interim : [];
+  const timeline = timelineEntries(turn);
   return [
     turn.text,
     turn.status,
@@ -3474,6 +3601,15 @@ function turnShape(turn) {
     turn.error,
     notes.length,
     notes.join("\u0000"),
+    // The timeline's shape, not its words: an assistant entry growing is the tick
+    // `paintTimeline` answers, and only a new, moved or re-marked entry redraws the turn.
+    JSON.stringify(
+      timeline
+        ? timeline.map((entry) =>
+            entry.kind === "steer" ? entry : { kind: "assistant", interim: Boolean(entry.interim) },
+          )
+        : null,
+    ),
   ].join("\u0000");
 }
 
@@ -3598,6 +3734,7 @@ function paintThread(entry, data) {
       return (
         turn.reply !== before.reply ||
         (turn.interim ?? []).join("\u0000") !== (before.interim ?? []).join("\u0000") ||
+        timelineTexts(turn) !== timelineTexts(before) ||
         Boolean(turn.streaming) !== Boolean(before.streaming)
       );
     });
@@ -4808,6 +4945,7 @@ function cardChanged(before, after) {
       old.status !== turn.status ||
       old.reply !== turn.reply ||
       JSON.stringify(old.images ?? null) !== JSON.stringify(turn.images ?? null) ||
+      JSON.stringify(old.timeline ?? null) !== JSON.stringify(turn.timeline ?? null) ||
       (old.interim ?? []).join("\u0000") !== (turn.interim ?? []).join("\u0000")
     );
   });
