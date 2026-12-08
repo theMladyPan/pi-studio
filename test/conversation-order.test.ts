@@ -551,6 +551,34 @@ test("quiet message states: sent, answered and steer draw no label, stopped keep
 	assert.equal(stoppedBare.querySelector(".turn-status")?.textContent, "stopped");
 });
 
+test("a provider retry error stays visible on a sent turn, without a generic label", () => {
+	const { turnNode } = loadClient();
+	const entry = { id: "t-order" };
+	const draw = (turn: any) => turnNode(entry, turn, 0);
+	// server/child/run.ts retryRun puts this on a `sent` turn while the run is still going.
+	const retryError = "provider error \u2014 sending the message again (1 of 3)";
+	const retry = draw({ text: "a question", status: "sent", mode: "queue", streaming: true, reply: "hel", error: retryError });
+	const retryStatus = retry.querySelector(".turn-status");
+	assert.ok(retryStatus, "a sent turn with a retry error drew no status row");
+	assert.equal(retryStatus.textContent, retryError, "a retry error was not shown on its own");
+	assert.equal(retryStatus.title, retryError, "a retry error lost its tooltip");
+	for (const generic of ["sent to the agent", "steered into the run", "answered", "stopped", "waits for the run"]) {
+		assert.ok(!retry.textContent.includes(generic), `the retry turn invented the label ${generic}`);
+	}
+	// Any other error-bearing turn keeps its error too, not only a stopped one.
+	const answered = draw({ text: "a question", status: "answered", mode: "queue", streaming: false, reply: "an answer", error: "boom" });
+	assert.equal(answered.querySelector(".turn-status")?.textContent, "boom", "an answered turn with an error drew no error");
+	assert.equal(answered.querySelector(".turn-status")?.title, "boom");
+	// A queued turn keeps its controls and adds the error beside them.
+	const queued = draw({ text: "queued words", status: "queued", mode: "queue", streaming: false, error: retryError });
+	const queuedStatus = queued.querySelector(".turn-status");
+	assert.ok(queuedStatus, "a queued turn with an error drew no status row");
+	assert.ok(queuedStatus.textContent.includes(retryError), "a queued turn lost its error");
+	assert.equal(queuedStatus.title, retryError, "a queued turn lost its error tooltip");
+	assert.deepEqual(queuedStatus.querySelector(".turn-acts")?.children.map((child: any) => child.textContent), ["edit", "\u00d7"], "a queued turn lost its controls beside the error");
+	assert.ok(!queued.textContent.includes("waits for the run"), "a queued turn with an error said it waits for the run");
+});
+
 test("queued edit and withdraw act on the daemon index, not the screen row", async () => {
 	const { entry, paint } = paintSetup();
 	paint([withdrawn(queuedTurn("A words")), queuedTurn("B words"), queuedTurn("C words")]);
@@ -606,18 +634,61 @@ test("the queued sweep is a background-only rule, off while editing and off unde
 	assert.ok(queuedRule.includes("border-left: 3px solid"), "the queued border is not a solid one");
 	assert.ok(!queuedRule.includes("dashed"), "the queued border is still dashed");
 	assert.ok(!queuedRule.includes("opacity"), "the queued rule dims more than the bubble itself");
-	assert.ok(queuedRule.includes("background-image: linear-gradient"), "the sweep is not a background gradient");
 	assert.ok(queuedRule.includes("var(--studio-color-warning-subtle)"), "the sweep does not wear the shared warning tint token");
-	assert.ok(queuedRule.includes("animation: queued-sweep 4s"), "the sweep does not repeat on the approved 4-second cycle");
+	const cycle = Number(queuedRule.match(/animation:\s*queued-sweep\s+(\d+(?:\.\d+)?)s/)?.[1]);
+	assert.ok(Number.isFinite(cycle) && cycle > 0, "the sweep does not repeat on a timed cycle");
+
+	// The gradient must be a narrow band with transparent outer areas, not a tint across the bubble.
+	const gradient = queuedRule.match(/background-image:\s*linear-gradient\(([^;]+)\);/)?.[1] ?? "";
+	assert.ok(gradient, "the sweep is not a background gradient");
+	assert.equal(Number(gradient.match(/^(\d+(?:\.\d+)?)deg/)?.[1]), 90, "the sweep angle can spill the band vertically");
+	const stops = [...gradient.matchAll(/([a-z-]+(?:\([^)]*\))?)\s+(\d+(?:\.\d+)?)%/g)].map((match) => ({ color: match[1], at: Number(match[2]) }));
+	assert.ok(stops.length >= 4, "the gradient does not isolate a band");
+	assert.equal(stops[0].color, "transparent", "the gradient starts tinted");
+	assert.equal(stops[stops.length - 1].color, "transparent", "the gradient ends tinted");
+	const tinted = stops.filter((stop) => stop.color !== "transparent");
+	assert.ok(tinted.length >= 1 && tinted.every((stop) => stop.color === "var(--studio-color-warning-subtle)"), "the band does not wear the shared warning tint token");
+	assert.ok(stops[0].at < tinted[0].at && tinted[tinted.length - 1].at < stops[stops.length - 1].at, "the band is not isolated between transparent areas");
+	const size = queuedRule.match(/background-size:\s*(\d+(?:\.\d+)?)%\s+(\d+(?:\.\d+)?)%/) ?? [];
+	const imageWidth = Number(size[1]) / 100; // bubble width = 1
+	assert.ok(Number.isFinite(imageWidth) && imageWidth > 0, "unknown sweep background size");
+	const bandWidth = ((stops[stops.length - 1].at - stops[0].at) / 100) * imageWidth;
+	assert.ok(bandWidth > 0 && bandWidth < 0.6, `the tinted band is ${bandWidth} bubble widths, not a narrow highlight`);
 
 	const keyframes = css.match(/@keyframes queued-sweep \{([\s\S]*?)\n  \}/)?.[1] ?? "";
 	assert.ok(keyframes, "no queued-sweep keyframes");
-	assert.ok(keyframes.includes("30%"), "the sweep pass is not the first ~1.2s of the 4s cycle");
-	assert.ok(keyframes.includes("100%"), "the sweep does not hold still for the rest of the cycle");
 	assert.ok(!/opacity|color|border/.test(keyframes), "the keyframes move more than the background");
+	const frames = [...keyframes.matchAll(/(\d+(?:\.\d+)?)%\s*\{\s*background-position:\s*(-?\d+(?:\.\d+)?)%/g)].map((match) => ({ at: Number(match[1]), pos: Number(match[2]) }));
+	assert.ok(frames.length >= 3, "the sweep does not hold still after its pass");
+	assert.equal(frames[0].at, 0, "the sweep does not start at the cycle start");
+	assert.equal(frames[frames.length - 1].at, 100, "the sweep does not end at the cycle end");
+	assert.ok(frames[0].pos > frames[frames.length - 1].pos, "the band does not travel left to right");
+	const rest = frames[frames.length - 1];
+	const passEnd = frames.find((frame) => frame.at > 0 && frame.at < 100 && frame.pos === rest.pos);
+	assert.ok(passEnd, "the sweep does not settle into its rest position");
+	const passSeconds = (passEnd.at / 100) * cycle;
+	assert.ok(passSeconds >= cycle * 0.2 && passSeconds <= cycle * 0.4, `the pass takes ${passSeconds}s of a ${cycle}s cycle, not roughly a quarter to a third of it`);
+	assert.ok(frames.slice(frames.indexOf(passEnd)).every((frame) => frame.pos === rest.pos), "the sweep still moves during its rest");
+	// Geometry: offset = (bubble - image) * pos%, band = offset + stop% * image. At both ends the
+	// whole band must sit outside the bubble, so the rest and the loop jump show no highlight.
+	for (const frame of [frames[0], rest]) {
+		const offset = (1 - imageWidth) * (frame.pos / 100);
+		const bandStart = offset + (stops[0].at / 100) * imageWidth;
+		const bandEnd = offset + (stops[stops.length - 1].at / 100) * imageWidth;
+		assert.ok(bandEnd <= 0 || bandStart >= 1, `held at ${frame.pos}% the band spans ${bandStart}..${bandEnd} of the bubble, not outside it`);
+	}
+	// Mid-pass the same band does cross the bubble: the midpoint position puts its centre inside.
+	const midPos = (frames[0].pos + rest.pos) / 2;
+	const midOffset = (1 - imageWidth) * (midPos / 100);
+	const midCentre = midOffset + (((stops[0].at + stops[stops.length - 1].at) / 2 / 100) * imageWidth);
+	assert.ok(midCentre > 0 && midCentre < 1, "the band does not cross the bubble mid-pass");
 
-	assert.ok(css.includes(".turn.queued[data-editing] .turn-q { animation: none; }"), "the sweep still runs under the open editor");
-	assert.ok(css.includes("@media (prefers-reduced-motion: reduce) { .turn.queued .turn-q { animation: none; } }"), "reduced motion does not leave the queued bubble still");
+	const editingRule = css.match(/\.turn\.queued\[data-editing\] \.turn-q \{([^}]*)\}/)?.[1] ?? "";
+	assert.ok(editingRule.includes("animation: none"), "the sweep still runs under the open editor");
+	assert.ok(editingRule.includes("background-image: none"), "the editor state can leave a frozen band");
+	const reducedRule = css.match(/@media \(prefers-reduced-motion: reduce\) \{ \.turn\.queued \.turn-q \{([^}]*)\} \}/)?.[1] ?? "";
+	assert.ok(reducedRule.includes("animation: none"), "reduced motion does not leave the queued bubble still");
+	assert.ok(reducedRule.includes("background-image: none"), "reduced motion can leave a frozen band");
 	assert.ok(!/\.turn\.queued \.turn-q::/.test(css), "the sweep is a pseudo-element over the text");
 	assert.ok(!/\.turn\.(sent|answered)[^{]*\{[^}]*animation:/.test(css), "a sent or answered turn animates");
 	assert.ok(!/\.turn-steer[^{]*\{[^}]*animation:/.test(css), "a steer animates");
