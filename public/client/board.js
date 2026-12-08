@@ -3742,17 +3742,37 @@ function paintThread(entry, data) {
       paintAnswer(drawn[moved].node, rows[moved].turn);
       drawn[moved].turn = { ...rows[moved].turn };
     }
-  } else if (entry.thread.querySelector(".turn-edit")) {
-    // Someone is rewriting a queued message. Rebuilding the conversation under the field would take
-    // the words being typed with it, so the paint is held rather than dropped: the editor replays it when
-    // it closes, and the next broadcast draws the turn once the edit is done.
-    entry.threadHeldBack = true;
   } else {
-    const nodes = rows.map(({ turn, index }) => turnNode(entry, turn, index));
-    entry.thread.classList.remove("defer-turn-layout");
-    entry.thread.replaceChildren(...nodes);
-    deferOldTurns(entry.thread);
-    entry.turnNodes = rows.map(({ turn }, at) => ({ turn: { ...turn }, node: nodes[at] }));
+    // The conversation is synced turn by turn instead of rebuilt whole: a turn whose shape
+    // moved — the first timeline entry, a steer, a status — is redrawn on its own, and the
+    // turns it did not move keep their nodes, their selection and an open editor on a queued
+    // message. A streaming answer elsewhere is no longer held behind that editor.
+    let kept = false;
+    const next = rows.map(({ turn, index }, at) => {
+      const before = drawn[at];
+      const node = before?.node;
+      if (before && node && turnShape(turn) === turnShape(before.turn)) return { turn: { ...turn }, node };
+      if (before && node && node.querySelector?.(".turn-edit")) {
+        // Someone is rewriting this queued message. Redrawing it would take the words being
+        // typed with it, so its paint is held rather than dropped: the editor replays it when
+        // it closes, and the next broadcast draws the turn once the edit is done.
+        kept = true;
+        return { turn: { ...turn }, node };
+      }
+      const fresh = turnNode(entry, turn, index);
+      if (before && node) node.replaceWith(fresh);
+      else entry.thread.appendChild(fresh);
+      return { turn: { ...turn }, node: fresh };
+    });
+    if (kept) entry.threadHeldBack = true;
+    for (let at = rows.length; at < drawn.length; at += 1) drawn[at].node?.remove?.();
+    // A conversation that gained or lost a turn re-lays its old turns so their heights are
+    // remembered again; a turn redrawn in place leaves the rest's heights standing.
+    if (rows.length !== drawn.length) {
+      entry.thread.classList.remove("defer-turn-layout");
+      deferOldTurns(entry.thread);
+    }
+    entry.turnNodes = next;
   }
   if (!firstPaint && !fresh && !(Boolean(last?.streaming) && atBottom)) return;
   // The first paint opens the conversation at the bottom, and the pin holds it there through the

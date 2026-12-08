@@ -3,6 +3,7 @@ import { readFileSync } from "node:fs";
 import { test } from "node:test";
 
 import { dropFailedTimelineEntry, streamTick } from "../server/child/run.ts";
+import { threadError } from "../server/cards.ts";
 import { handleChildLine } from "../server/thought.ts";
 import { messageOnBoard } from "../server/routes/board/message.ts";
 import { restoredTurns, savedTurn } from "../server/store.ts";
@@ -63,6 +64,12 @@ const textDelta = (delta: string, contentIndex = 0) =>
 	line({ type: "message_update", assistantMessageEvent: { type: "text_delta", contentIndex, delta } });
 const turnEnd = (content: unknown[], stopReason = "stop", extra: Record<string, unknown> = {}) =>
 	line({ type: "turn_end", message: { role: "assistant", stopReason, content, ...extra } });
+const failedTurnEnd = (text: string) =>
+	turnEnd([{ type: "text", text }], "error", { errorMessage: "529 overloaded" });
+const autoRetryStart = (attempt = 1) =>
+	line({ type: "auto_retry_start", attempt, maxAttempts: 3, delayMs: 2000, errorMessage: "529 overloaded" });
+const autoRetryEnd = (success: boolean, attempt = 1) =>
+	line({ type: "auto_retry_end", success, attempt, ...(success ? {} : { finalError: "529 overloaded" }) });
 
 test("a steer between two assistant messages lands between them, live and at turn_end", async () => {
 	const board = fakeBoard();
@@ -171,27 +178,95 @@ test("the throttled flush carries the timeline without clearing it", () => {
 });
 
 test("a retryable failed attempt is dropped from the timeline, earlier entries stay", () => {
+	const board = fakeBoard();
 	const turn = freshTurn();
-	turn.reply = "broken half";
-	turn.timeline = [
-		{ kind: "assistant", text: "earlier", interim: true },
-		{ kind: "steer", text: "steer words", at: 1_700_000_000_001 },
-		{ kind: "assistant", text: "broken half" },
-	];
 	const thread = fakeThread(turn);
-	// The drop the retry path makes when it schedules the resend: the failed attempt's
-	// own entry goes, so the retry's answer is not drawn twice, and nothing before it moves.
+	board.threads.set(thread.id, thread);
+	// An earlier message that called a tool, then a failed attempt with partial text.
+	handleChildLine(board, thread, messageStart());
+	handleChildLine(board, thread, textDelta("earlier"));
+	handleChildLine(board, thread, turnEnd([{ type: "text", text: "earlier" }, { type: "toolCall", id: "c1", name: "read", arguments: {} }], "toolUse"));
+	handleChildLine(board, thread, messageStart());
+	handleChildLine(board, thread, textDelta("broken half"));
+	handleChildLine(board, thread, failedTurnEnd("broken half"));
+	assert.equal(turn.reply, "broken half", "the failed text was not retained as the reply");
+	assert.deepEqual(turn.timeline.map((entry: any) => entry.text), ["earlier", "broken half"]);
+	// The drop the retry path makes when it schedules the resend: the failed attempt's own
+	// entry and its retained reply go, so the retry's answer is not drawn twice and the turn
+	// does not fall back to the failed words once the timeline is empty. The failure's error
+	// is not the entry's business and stays.
 	dropFailedTimelineEntry(thread, turn);
-	assert.deepEqual(
-		turn.timeline.map((entry: any) => entry.text),
-		["earlier", "steer words"],
-	);
-	// A tool-only failure retained no text, so there is no earlier entry to drop.
-	const quiet = freshTurn();
-	quiet.reply = "";
-	quiet.timeline = [{ kind: "assistant", text: "earlier", interim: true }];
-	dropFailedTimelineEntry(thread, quiet);
-	assert.equal(quiet.timeline.length, 1, "a textless failure dropped an earlier message");
+	assert.deepEqual(turn.timeline.map((entry: any) => entry.text), ["earlier"]);
+	assert.equal(turn.reply, "", "the failed reply survived the drop and would read as the answer");
+	assert.ok(String(turn.error).includes("529"), "dropping the entry discarded the failure");
+});
+
+test("a textless failure after a final answer keeps that answer on a drop", () => {
+	const board = fakeBoard();
+	const turn = freshTurn();
+	const thread = fakeThread(turn);
+	board.threads.set(thread.id, thread);
+	// A successful final message first, retained as the reply.
+	handleChildLine(board, thread, messageStart());
+	handleChildLine(board, thread, textDelta("final answer"));
+	handleChildLine(board, thread, turnEnd([{ type: "text", text: "final answer" }]));
+	assert.equal(turn.reply, "final answer");
+	// A tool-only failure: no text, so no failed entry is tracked and nothing may be dropped.
+	handleChildLine(board, thread, messageStart());
+	handleChildLine(board, thread, turnEnd([{ type: "toolCall", id: "c2", name: "read", arguments: {} }], "error", { errorMessage: "529 overloaded" }));
+	assert.deepEqual(turn.timeline.map((entry: any) => entry.text), ["final answer"], "a textless failure left no entry of its own");
+	dropFailedTimelineEntry(thread, turn);
+	assert.deepEqual(turn.timeline.map((entry: any) => entry.text), ["final answer"], "a textless failure dropped an earlier answer");
+	assert.equal(turn.reply, "final answer", "a textless failure cleared the earlier answer");
+});
+
+test("a late delta after the thread died writes nothing", () => {
+	const board = fakeBoard();
+	const turn = freshTurn();
+	const thread = fakeThread(turn);
+	board.threads.set(thread.id, thread);
+	handleChildLine(board, thread, messageStart());
+	handleChildLine(board, thread, textDelta("live"));
+	threadError(board, thread, "child died");
+	assert.equal(thread.answering, null);
+	// A queued prompt behind the dead run is what a late delta would fall back to.
+	const queued = freshTurn();
+	queued.status = "queued";
+	queued.streaming = false;
+	thread.turns.push(queued);
+	const before = [...(thread.streamParts?.values() ?? [])];
+	handleChildLine(board, thread, textDelta("late words"));
+	assert.equal(queued.timeline, undefined, "late text landed on the queued turn");
+	assert.deepEqual([...(thread.streamParts?.values() ?? [])], before, "late text joined the stream");
+	assert.deepEqual(turn.timeline.map((entry: any) => entry.text), ["live"]);
+});
+
+test("pi's own auto-retry drops the failed entry when it begins, and keeps a terminal failure", () => {
+	const board = fakeBoard();
+	const turn = freshTurn();
+	const thread = fakeThread(turn);
+	board.threads.set(thread.id, thread);
+	// The first attempt fails with partial text, then pi retries inside the same run.
+	handleChildLine(board, thread, messageStart());
+	handleChildLine(board, thread, textDelta("broken half"));
+	handleChildLine(board, thread, failedTurnEnd("broken half"));
+	handleChildLine(board, thread, autoRetryStart(1));
+	assert.deepEqual(turn.timeline, [], "the failed entry survived until the recovery");
+	assert.equal(turn.reply, "", "the failed reply survived until the recovery");
+	assert.ok(String(turn.error).includes("529"), "the retry discarded the failure's reason");
+	// The recovery answers; only it remains, in the failed entry's place.
+	handleChildLine(board, thread, messageStart());
+	handleChildLine(board, thread, textDelta("recovered"));
+	handleChildLine(board, thread, turnEnd([{ type: "text", text: "recovered" }]));
+	assert.deepEqual(turn.timeline.map((entry: any) => entry.text), ["recovered"]);
+	// A second failure that no retry follows is terminal: its entry and its error stay.
+	handleChildLine(board, thread, messageStart());
+	handleChildLine(board, thread, textDelta("broken again"));
+	handleChildLine(board, thread, failedTurnEnd("broken again"));
+	handleChildLine(board, thread, autoRetryEnd(false, 1));
+	assert.deepEqual(turn.timeline.map((entry: any) => entry.text), ["recovered", "broken again"], "a terminal failure's entry was discarded");
+	assert.equal(turn.reply, "broken again");
+	assert.ok(String(turn.error).includes("529"), "a terminal failure lost its reason");
 });
 
 test("the timeline survives a save and a reload, thumbnails only, and legacy turns stay legacy", () => {
@@ -248,8 +323,29 @@ class Element {
 	#text = "";
 	tag: string;
 	className = "";
+	parent: Element | null = null;
+	offsetHeight = 0;
+	scrollHeight = 0;
+	scrollTop = 0;
+	clientHeight = 0;
 	constructor(tag: string) {
 		this.tag = tag;
+	}
+	get childElementCount(): number {
+		return this.children.length;
+	}
+	replaceWith(node: Element) {
+		const at = this.parent ? this.parent.children.indexOf(this) : -1;
+		if (!this.parent || at < 0) return;
+		this.parent.children[at] = node;
+		node.parent = this.parent;
+		this.parent = null;
+	}
+	remove() {
+		if (!this.parent) return;
+		const at = this.parent.children.indexOf(this);
+		if (at >= 0) this.parent.children.splice(at, 1);
+		this.parent = null;
 	}
 	get classList() {
 		const classes = new Set(this.className.split(/\s+/).filter(Boolean));
@@ -267,13 +363,19 @@ class Element {
 		return this.tag.toUpperCase();
 	}
 	appendChild(child: Element) {
+		child.parent = this;
 		this.children.push(child);
 		return child;
 	}
 	append(...children: Element[]) {
-		this.children.push(...children);
+		for (const child of children) {
+			child.parent = this;
+			this.children.push(child);
+		}
 	}
 	replaceChildren(...children: Element[]) {
+		for (const child of this.children) child.parent = null;
+		for (const child of children) child.parent = this;
 		this.children = [...children];
 	}
 	addEventListener(event: string, handler: unknown) {
@@ -281,6 +383,7 @@ class Element {
 	}
 	setAttribute(_name: string, _value: string) {}
 	set textContent(text: string) {
+		for (const child of this.children) child.parent = null;
 		this.children = [];
 		this.#text = text;
 	}
@@ -301,12 +404,9 @@ class Element {
 function loadClient() {
 	const source = readFileSync(BOARD, "utf8");
 	const start = source.indexOf("function paintInterim(");
-	const end = source.indexOf("function queuedActs(");
+	const end = source.indexOf("function stickyBody(");
 	assert.ok(start >= 0 && end > start, "the turn paint block is marked off in public/client/board.js");
-	const shapeStart = source.indexOf("function turnShape(");
-	const shapeEnd = source.indexOf("\n}", shapeStart);
-	assert.ok(shapeStart >= 0 && shapeEnd > shapeStart, "turnShape is in public/client/board.js");
-	const block = `${source.slice(start, end)}\n${source.slice(shapeStart, shapeEnd + 2)}`;
+	const block = source.slice(start, end);
 	const el = (tag: string, cls?: string) => {
 		const node = new Element(tag);
 		if (cls) node.className = cls;
@@ -320,14 +420,39 @@ function loadClient() {
 		return body;
 	};
 	const documentStub = { createElement: (tag: string) => new Element(tag) };
-	const core = new Function("el", "renderMarkdown", "document", `${block}\nreturn { turnNode, paintAnswer, turnShape };`)(
+	const mobileOn = () => false;
+	const requestAnimationFrame = (fn: () => void) => {
+		fn();
+		return 1;
+	};
+	const cancelAnimationFrame = (_frame?: number) => {};
+	class ResizeObserverStub {
+		observe() {}
+		unobserve() {}
+		disconnect() {}
+	}
+	const core = new Function(
+		"el",
+		"renderMarkdown",
+		"document",
+		"mobileOn",
+		"requestAnimationFrame",
+		"cancelAnimationFrame",
+		"ResizeObserver",
+		`${block}\nreturn { turnNode, paintAnswer, turnShape, paintThread };`,
+	)(
 		el,
 		renderMarkdown,
 		documentStub,
+		mobileOn,
+		requestAnimationFrame,
+		cancelAnimationFrame,
+		ResizeObserverStub,
 	) as {
 		turnNode: (entry: any, turn: any, index: number) => Element;
 		paintAnswer: (wrap: Element, turn: any) => void;
 		turnShape: (turn: any) => string;
+		paintThread: (entry: any, data: any) => void;
 	};
 	return core;
 }
@@ -375,6 +500,43 @@ test("the client draws timeline entries in order, and legacy turns as before", (
 		["turn-q", "turn-status answered", "turn-interim", "turn-steer", "turn-a note-body"],
 		"the legacy turn's drawing changed",
 	);
+});
+
+test("paintThread redraws only the changed turn, keeping the rest and an open editor", () => {
+	const { paintThread } = loadClient();
+	const entry: any = {
+		id: "t-order",
+		thread: new Element("div"),
+		scroll: new Element("div"),
+		body: new Element("div"),
+		data: null,
+	};
+	const answered = { text: "first question", status: "answered", mode: "queue", streaming: false, reply: "an answer" };
+	const queued = { text: "queued words", status: "queued", mode: "queue", streaming: false };
+	const paint = (turns: any[]) => {
+		const data = { turns };
+		entry.data = data;
+		paintThread(entry, data);
+	};
+	paint([answered, queued]);
+	assert.equal(entry.thread.children.length, 2);
+	const answeredNode = entry.thread.children[0];
+	const queuedNode = entry.thread.children[1];
+	// The queued message is being rewritten: the editor sits inside its turn node.
+	const editor = new Element("textarea");
+	editor.className = "turn-edit";
+	queuedNode.appendChild(editor);
+	// The first turn's shape changes (its first timeline entry lands) while the editor is open.
+	const streaming = { ...answered, status: "sent", streaming: true, timeline: [{ kind: "assistant", text: "first" }] };
+	paint([streaming, queued]);
+	assert.ok(entry.thread.children[0].querySelector(".turn-timeline"), "the changed turn drew no timeline");
+	assert.notEqual(entry.thread.children[0], answeredNode, "the changed turn was not redrawn on its own");
+	assert.equal(entry.thread.children[1], queuedNode, "an unchanged turn was rebuilt under the editor");
+	assert.ok(queuedNode.querySelector(".turn-edit"), "the open editor was taken by the repaint");
+	// A turn taken back is removed without rebuilding what stays.
+	paint([streaming, { ...queued, status: "stopped", error: "withdrawn" }]);
+	assert.equal(entry.thread.children.length, 1);
+	assert.equal(entry.thread.children[0].querySelector(".turn-timeline")?.textContent.includes("first"), true);
 });
 
 test("a streaming delta repaints only the growing entry, and the shape ignores its text", () => {

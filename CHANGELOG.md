@@ -3,7 +3,7 @@
 ## [Unreleased]
 
 - feat: Let the `+` button open a menu offering a new thread, a blank note opened for editing, or a shell command run in the board folder, with `t` still starting a thread directly [t-2265a9b3].
-- fix: Draw a turn's assistant messages and joined steers in arrival order, so a steer that lands between two messages is read between them during the live stream and after a reload, instead of every steer moving ahead of the answer [t-f40d965f].
+- fix: Draw a turn's assistant messages and joined steers in arrival order, so a steer that lands between two messages is read between them during the live stream and after a reload, instead of every steer moving ahead of the answer [t-f40d965f] [t-012295ad].
 
 ## [0.13.0] - 2026-12-08
 

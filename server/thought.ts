@@ -11,7 +11,7 @@ import { randomUUID } from "node:crypto";
 import { MAX_ROW_CHARS } from "./limits.ts";
 import { scheduleSave } from "./store.ts";
 import { threadError } from "./cards.ts";
-import { STREAM_MS, afterMessage, clearTimelineAssistant, drainQueue, liveTurn, reconcileTimelineAssistant, retryRun, stopStream, streamTick, streamTimers, timelineAssistant } from "./child/run.ts";
+import { STREAM_MS, afterMessage, clearTimelineAssistant, drainQueue, dropFailedTimelineEntry, failedTimelineEntry, liveTurn, reconcileTimelineAssistant, retryRun, stopStream, streamTick, streamTimers, timelineAssistant } from "./child/run.ts";
 import { keptArgs } from "./child/argv.ts";
 import { describeTool, firstLine, headline, rowResult } from "./child/describe.ts";
 import { join } from "node:path";
@@ -416,6 +416,11 @@ export function handleChildLine(board, thread, line) {
 		// A finished block is authoritative, so a delta dropped on the way cannot leave a hole. Tool
 		// arguments ride the same stream and stay off the card.
 		if (next?.type === "text_delta" || next?.type === "text_end") {
+			// A late delta of a run that already ended names no turn: `liveTurn` with no run
+			// answering falls back to the newest turn, which is a queued prompt, and the words
+			// would land on it. A run that is not running streams nothing; the guard stands
+			// before `liveTurn` is ever resolved.
+			if (thread.status !== "running") return;
 			thread.streamParts ??= new Map();
 			const said = next.type === "text_end" ? String(next.content ?? "") : `${thread.streamParts.get(at) ?? ""}${String(next.delta ?? "")}`;
 			thread.streamParts.set(at, said);
@@ -499,7 +504,13 @@ export function handleChildLine(board, thread, line) {
 		stopStream(thread);
 		// The authoritative text, in the entry that streamed (or a new one when no delta
 		// arrived). A failed message reads as the reply it is retained as, not as narration.
-		reconcileTimelineAssistant(thread, turn, text, wantedTool && !failed);
+		const failedEntry = reconcileTimelineAssistant(thread, turn, text, wantedTool && !failed);
+		if (failed && turn) {
+			// The exact entry a retry will drop. A textless failure tracked nothing, so no
+			// later drop can take an earlier answer for this failure's.
+			if (failedEntry) failedTimelineEntry.set(turn, failedEntry);
+			else failedTimelineEntry.delete(turn);
+		}
 		if (!text) {
 			// A message of nothing but tool calls settles nothing: the turn keeps what has arrived and
 			// the caret stays until a message has words in it. A failed one has no words coming, so it
@@ -546,6 +557,21 @@ export function handleChildLine(board, thread, line) {
 		// it, the way a tool-only turn is repainted above.
 		else if (asked && usageMoved) updateCard(board, asked);
 		else if (!thread.answering?.cardId) update(board, thread);
+		return;
+	}
+	if (event.type === "auto_retry_start") {
+		// pi is retrying the failed message inside this same run, before `agent_settled`:
+		// the failed attempt is not kept for the retried one, exactly as a daemon-level retry
+		// drops it, and the turn's error stays. A final failure is never followed by a start,
+		// so a terminal failure keeps its entry and its reason. `auto_retry_end` is read as
+		// nothing: it only closes the retry the start already answered.
+		if (thread.status === "running") {
+			const { turn, card: asked } = liveTurn(board, thread);
+			if (turn && dropFailedTimelineEntry(thread, turn)) {
+				if (asked) updateCard(board, asked);
+				else update(board, thread);
+			}
+		}
 		return;
 	}
 	if (event.type === "agent_settled") {
