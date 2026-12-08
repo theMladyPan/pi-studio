@@ -86,9 +86,12 @@ test("every Studio thread gets guidance to clean up its own temporary files", ()
 		...ROLE_NAMES.map((role) => ({ role, parentThread: "master-1" })),
 	];
 	for (const variant of variants) {
-		const argv = childArgv(board, { ...thread, worktree: undefined, ...variant });
+		const scratch = { tmp: "/agent-scratch/fake-id/tmp", large: "/agent-scratch/fake-id/large" };
+		const argv = childArgv(board, { ...thread, worktree: undefined, ...variant }, scratch);
 		const text = argv[argv.indexOf("--append-system-prompt") + 1];
 		const label = JSON.stringify(variant);
+		assert.ok(text.includes(`TMPDIR=${JSON.stringify(scratch.tmp)}`), label);
+		assert.ok(text.includes(`PI_STUDIO_LARGE_TMP=${JSON.stringify(scratch.large)}`), label);
 		assert.match(text, /clean up temporary files you created/, label);
 		assert.match(text, /before your final reply/, label);
 		assert.match(text, /Leave shared caches and other threads’ files alone/, label);
@@ -266,6 +269,7 @@ test("the board's card settings reach the prompt, and a default board reads as n
 const STUB_PI = String.raw`
 const { writeFileSync } = require("node:fs");
 const { join } = require("node:path");
+writeFileSync(join(__dirname, "scratch.json"), JSON.stringify({ tmp: process.env.TMPDIR, large: process.env.PI_STUDIO_LARGE_TMP }));
 writeFileSync(join(__dirname, "cwd.txt"), process.cwd());
 process.stdin.resume();
 process.stdin.on("end", () => process.exit(0));
@@ -304,6 +308,12 @@ test("a child with no tree of its own is given one before it starts", async () =
 		// The folder it was started in is the tree the thread now records, in the board's own tree folder.
 		assert.equal(cwd, thread.worktree?.path, `the child was started in ${cwd}, not its tree`);
 		assert.match(cwd, /\.agents[\\/]abcdef12$/);
+		const scratch = JSON.parse(readFileSync(join(stub.cwdFile, "..", "scratch.json"), "utf8"));
+		assert.ok(scratch.tmp.endsWith(join(thread.id, "tmp")) && existsSync(scratch.tmp));
+		assert.ok(scratch.large.endsWith(join(thread.id, "large")) && existsSync(scratch.large));
+		if (process.platform !== "win32") assert.equal(process.kill(-started.pid, 0), true);
+		const at = started.spawnargs.indexOf("--append-system-prompt");
+		assert.ok(started.spawnargs[at + 1].includes(`TMPDIR=${JSON.stringify(scratch.tmp)}`));
 	} finally {
 		started?.stdin?.end();
 		started?.kill();

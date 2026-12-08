@@ -74,7 +74,7 @@ export function toolsOffFor(board) {
 
 
 
-export function childArgv(board, thread) {
+export function childArgv(board, thread, scratch?) {
 	// A child writes its session where pi-studio keeps them, not in pi's own session list: this app
 	// owns these conversations, and a thread that already has one resumes it so the card stays
 	// continuous across a daemon restart.
@@ -116,7 +116,7 @@ export function childArgv(board, thread) {
 		// or a reviewer reads and runs checks, and never edits the tree it is judging.
 		...(toolsOff.length ? ["--exclude-tools", toolsOff.join(",")] : []),
 		"--append-system-prompt",
-		[roleSystemPrompt(thread.role), modeSystemPrompt(thread.mode, thread.path), boardPrompt(board, thread)]
+		[roleSystemPrompt(thread.role), modeSystemPrompt(thread.mode, thread.path), boardPrompt(board, thread, scratch)]
 			.filter(Boolean)
 			.join("\n\n"),
 		"--provider",

@@ -151,6 +151,24 @@ the new version beside the running one, so reinstall the service (`service remov
 `service install`) to pick it up. If the fixed port is taken by something else, the service keeps
 retrying in the open — free the port or reinstall with another `--port`.
 
+### Temporary files from agents
+
+Studio gives every agent a private scratch directory under
+`~/.cache/pi-studio/agent-scratch/<daemon-id>/<thread-id>/`. If `XDG_CACHE_HOME` is set,
+Studio uses it instead of `~/.cache`. To put scratch on another disk, set
+`PI_STUDIO_AGENT_SCRATCH_ROOT` to an absolute path in the daemon's environment. Studio creates
+that directory if needed. If it already exists, it must belong to the daemon's user and must not
+be accessible to other users. Keep the root on a local filesystem. Do not share it between hosts
+or containers with separate process namespaces. Use a short path if a tool creates Unix sockets
+under `TMPDIR`.
+
+Agents get `TMPDIR` for ordinary temporary files and `PI_STUDIO_LARGE_TMP` for bulky build output,
+downloads, and test fixtures. Tools that ignore those variables need explicit output paths. Save
+anything worth keeping in the workspace: on systems with POSIX process groups, Studio sweeps scratch
+without prompting once a retired agent's process group has exited, or after 24 hours of verified
+inactivity. Studio leaves directories it cannot verify alone. Scratch is not a storage quota or a
+sandbox; processes that deliberately leave the agent's process group must not keep writing to it.
+
 ### Master password (remote unlock)
 
 `pi-studio password` sets a master password on this machine, on the terminal, with echo off. The

@@ -121,6 +121,8 @@ The human step-by-step for cutting and publishing a release lives in `docs/relea
   [ADR 003](docs/adr/003-share-app-visual-tokens.md) for the scope and rationale.
 
 ## Rules and notes
+- Studio owns the disposable directories it assigns to agent processes. See
+  [ADR 005](docs/adr/005-manage-agent-scratch.md) for the scratch layout and retention rules.
 - Keep concrete model assignments in `~/.agents/AGENTS.md` for agent instructions, or in Studio
   Settings or an explicit caller choice at runtime. Do not hard-code assignments or fallbacks.
   A provider adapter may list documented model IDs as selectable compatibility options, but must
