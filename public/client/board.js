@@ -477,19 +477,33 @@ const housekeepingBtn = document.getElementById("housekeepingBtn");
 const housekeepingMenu = document.getElementById("housekeepingMenu");
 const toolboxBtn = document.getElementById("toolboxBtn");
 const toolboxMenu = document.getElementById("toolboxMenu");
+// The `+` at the board's corner opens the same menu shape, hanging upward off a button at the bottom
+// edge: `up` says so, and the shell row it can reveal keeps the first item the focused one on open.
+const newThreadBtn = document.getElementById("newThread");
+const newMenu = document.getElementById("newMenu");
+const shellBox = document.getElementById("shellBox");
+const shellInput = document.getElementById("shellInput");
+const shellRunBtn = document.getElementById("shellRun");
 const headerMenus = [
   { btn: viewBtn, menu: viewMenu },
   { btn: housekeepingBtn, menu: housekeepingMenu },
   { btn: toolboxBtn, menu: toolboxMenu },
+  { btn: newThreadBtn, menu: newMenu, up: true },
 ];
 // The `new` confirmation lives in the housekeeping menu: shutting the menu resets it, so the next
 // opening starts at `new` rather than a lingering `sure?`. Assigned where `armedPress` runs.
 let resetNewBtn = () => {};
 
-function placeHeaderMenu(menu, anchor) {
+function placeHeaderMenu(menu, anchor, up = false) {
   const rect = anchor.getBoundingClientRect();
   const width = menu.offsetWidth || 170;
+  const height = menu.offsetHeight || 0;
   menu.style.left = `${Math.max(12, Math.min(rect.left, window.innerWidth - width - 12))}px`;
+  if (up) {
+    // The `+` stands at the bottom edge, so its menu grows upward off it and stays on screen.
+    menu.style.top = `${Math.max(12, rect.top - height - 4)}px`;
+    return;
+  }
   menu.style.top = `${rect.bottom + 4}px`;
 }
 
@@ -500,30 +514,42 @@ function closeHeaderMenus() {
     menu.hidden = true;
     btn.setAttribute("aria-expanded", "false");
     if (menu === housekeepingMenu) resetNewBtn();
+    if (menu === newMenu) shellBox.hidden = true;
     if (heldFocus) btn.focus();
   }
 }
 
-function toggleHeaderMenu(btn, menu) {
+function toggleHeaderMenu(btn, menu, up = false) {
   const opening = menu.hidden;
   closeHeaderMenus();
   shownConfig(false);
   closePick();
   if (!opening) return;
   menu.hidden = false;
+  if (menu === newMenu) newMenuGeneration++;
   btn.setAttribute("aria-expanded", "true");
-  placeHeaderMenu(menu, btn);
+  placeHeaderMenu(menu, btn, up);
   menu.querySelector("button")?.focus();
 }
 
 viewBtn.addEventListener("click", () => toggleHeaderMenu(viewBtn, viewMenu));
 housekeepingBtn.addEventListener("click", () => toggleHeaderMenu(housekeepingBtn, housekeepingMenu));
 toolboxBtn.addEventListener("click", () => toggleHeaderMenu(toolboxBtn, toolboxMenu));
+newThreadBtn.addEventListener("click", () => toggleHeaderMenu(newThreadBtn, newMenu, true));
+
+// The buttons a keyboard may travel to: a hidden row's press, like the shell run while its box is put
+// away, and a disabled one, are not stops on the way, or Up/Down/End would land where nothing shows.
+function focusableMenuItems(menu) {
+  return [...menu.querySelectorAll("button")].filter((item) => !item.disabled && !item.hidden && !item.closest("[hidden]"));
+}
 
 for (const { menu } of headerMenus) {
   menu.addEventListener("keydown", (event) => {
-    const items = [...menu.querySelectorAll("button")];
+    // Typing a command in the `+` menu's own field is not menu travel: the arrows stay in the words.
+    if (event.target.closest("input, textarea")) return;
+    const items = focusableMenuItems(menu);
     const at = items.indexOf(document.activeElement);
+    if (!items.length && event.key !== "Tab") return;
     if (event.key === "ArrowDown" || event.key === "ArrowUp") {
       event.preventDefault();
       const step = event.key === "ArrowDown" ? 1 : -1;
@@ -5445,7 +5471,7 @@ function renderMobilePicker() {
   });
   if (!sections.length) {
     const empty = el("p", "mobile-empty");
-    empty.textContent = "no cards yet — press + or t to start a thread";
+    empty.textContent = "no cards yet — press + for a thread, card, or command, or t for a thread";
     sections.push(empty);
   }
   mobileGroupsEl.replaceChildren(...sections);
@@ -12216,7 +12242,7 @@ peSave.addEventListener("click", async () => {
 runtimeSearch.addEventListener("input", () => (picking === "tools" ? drawTools(runtimeSearch.value) : drawModels(runtimeSearch.value)));
 window.addEventListener("resize", () => {
   if (!runtimePick.hidden) placeRuntimePick();
-  for (const { btn, menu } of headerMenus) if (!menu.hidden) placeHeaderMenu(menu, btn);
+  for (const { btn, menu, up } of headerMenus) if (!menu.hidden) placeHeaderMenu(menu, btn, up);
   if (!flowPeek.hidden) {
     sizeFlowPeek();
     placeFlowPeek();
@@ -12230,7 +12256,7 @@ document.addEventListener(
     if (!cmdPick.hidden && !event.target.closest("#cmdPick")) closeCmdPick();
     // The prompt editor is opened from this panel and is part of it: a press inside it is not a press
     // outside the settings, which would otherwise shut the panel the editor was opened from.
-    if (event.target.closest("#runtimePick, #cmdPick, .composer, #boardConfig, #configBtn, #promptEditor, .header-menu, #viewBtn, #housekeepingBtn, #toolboxBtn")) return;
+    if (event.target.closest("#runtimePick, #cmdPick, .composer, #boardConfig, #configBtn, #promptEditor, .header-menu, #viewBtn, #housekeepingBtn, #toolboxBtn, #newThread")) return;
     if (!runtimePick.hidden) closePick();
     if (!configPanel.hidden) shownConfig(false);
     closeHeaderMenus();
@@ -15815,7 +15841,7 @@ async function runSlash(inst, draft) {
 // ---------- threads -------------------------------------------------------
 // A thread is a card with an agent behind it. The server creates it, and it arrives on the
 // stream like any other card, so this waits for it rather than assuming it is already here.
-const newThreadBtn = document.getElementById("newThread");
+// `newThreadBtn` stands with the header menus above: `+` opens the menu, `t` starts a thread here.
 
 function focusThread(id) {
   let tries = 0;
@@ -15836,8 +15862,9 @@ function focusThread(id) {
 }
 
 /**
- * The one way to start a thread, for the `+` and for `t`. The request is in flight while the button
- * is disabled, so a second press in either hand waits rather than creating a card nobody asked for.
+ * The one way to start a thread, for the menu's first item and for `t`. The request is in flight
+ * while the button is disabled, so a second press in either hand waits rather than creating a card
+ * nobody asked for.
  */
 async function startThread() {
   if (newThreadBtn.disabled) return;
@@ -15861,7 +15888,159 @@ async function startThread() {
   }
 }
 
-newThreadBtn.addEventListener("click", () => void startThread());
+/**
+ * A blank note, persisted at once and opened for editing: the human's empty card. The daemon only
+ * leaves a note blank for the human's own `/card/note`, so the words stay empty until the editor
+ * takes them, and the card is found on the stream the way a thread is, then centred and edited.
+ */
+async function createEmptyCard() {
+  try {
+    const response = await fetch(`/card/note?${auth}`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ markdown: "" }),
+    });
+    await checkResponse(response);
+    const created = await response.json();
+    if (created.cardId) editCardWhenDrawn(created.cardId);
+  } catch (error) {
+    console.error(`pi-studio: could not create an empty card: ${error.message || error}`);
+    hintLine(`could not create an empty card: ${error.message || error}`, true);
+  }
+}
+
+function editCardWhenDrawn(id) {
+  let tries = 0;
+  const wait = () => {
+    const entry = byId.get(id);
+    if (!entry) {
+      // A card that never arrives is a dead board, not a slow one, so it stops asking.
+      if (tries++ < 60) setTimeout(wait, 50);
+      else console.error("pi-studio: the empty card never arrived");
+      return;
+    }
+    centerOn(entry);
+    startEditing(entry);
+  };
+  wait();
+}
+
+/**
+ * Opens of the `+` menu, counted so a shell run that is still in flight knows whether the menu it was
+ * started from is still the menu on screen: closing and reopening the menu is a new interaction, and
+ * its completion must neither clear the draft nor shut the menu the human has since opened.
+ */
+let newMenuGeneration = 0;
+
+/** Whether a finished shell run is still the interaction the human is in: same menu opening, and the
+ * field still holds the very draft that was submitted, so nothing newer is erased or shut away. */
+function shellRunIsCurrent(generation, draft) {
+  return generation === newMenuGeneration && shellInput.value === draft;
+}
+
+/** Shut only the `+` menu, leaving a menu the human opened in the meantime — the View menu among
+ * them — standing. A run that has wandered off its interaction does not reach here at all. */
+function closeNewMenu() {
+  if (newMenu.hidden) return;
+  const heldFocus = newMenu.contains(document.activeElement);
+  newMenu.hidden = true;
+  newThreadBtn.setAttribute("aria-expanded", "false");
+  shellBox.hidden = true;
+  if (heldFocus) newThreadBtn.focus();
+}
+
+/**
+ * The `+` menu's shell row, run from the board folder: no card is named, so the daemon answers
+ * from the board's own folder and the output lands as a card. An explicit run only, by the run
+ * press or Enter, and the resulting card is centred the way a thread is found. What finishes is
+ * settled against the draft and the menu opening it started from: a draft the human has since
+ * rewritten is neither cleared nor shut away with its menu.
+ */
+async function runShellCommand() {
+  const generation = newMenuGeneration;
+  const draft = shellInput.value;
+  const command = draft.trim();
+  if (!command) {
+    hintLine("nothing to run", true);
+    return;
+  }
+  if (shellRunBtn.disabled) return;
+  shellRunBtn.disabled = true;
+  hintLine(`running !${command.slice(0, 32)}`, false);
+  try {
+    const response = await fetch(`/shell?${auth}`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ command }),
+    });
+    await checkResponse(response);
+    const ran = await response.json();
+    const failed = ran.timedOut || ran.exitCode !== 0;
+    if (failed) {
+      const why = ran.timedOut
+        ? "stopped at the time limit"
+        : ran.exitCode === null || ran.exitCode === undefined
+          ? "the command did not start"
+          : `exit ${ran.exitCode}`;
+      if (shellRunIsCurrent(generation, draft)) closeNewMenu();
+      if (ran.cardId) focusCardWhenDrawn(ran.cardId);
+      hintLine(`${why} · ${lastSaid(ran.output)}`, true);
+      return;
+    }
+    if (shellRunIsCurrent(generation, draft)) {
+      shellInput.value = "";
+      closeNewMenu();
+    }
+    if (ran.cardId) focusCardWhenDrawn(ran.cardId);
+    hintLine(`!${command.slice(0, 32)} · on the board`, false);
+  } catch (error) {
+    const gone = error instanceof TypeError; // fetch rejects like this when nothing answers
+    hintLine(gone ? "board connection lost — reload the page" : `could not run it: ${error.message || error}`, true);
+  } finally {
+    shellRunBtn.disabled = false;
+  }
+}
+
+function focusCardWhenDrawn(id) {
+  let tries = 0;
+  const wait = () => {
+    const entry = byId.get(id);
+    if (!entry) {
+      // A card that never arrives is a dead board, not a slow one, so it stops asking.
+      if (tries++ < 60) setTimeout(wait, 50);
+      else console.error("pi-studio: the command output never arrived");
+      return;
+    }
+    centerOn(entry);
+  };
+  wait();
+}
+
+// The `+` opens the menu; the menu's own items do the work, with the first one the focused default.
+document.getElementById("createThreadBtn").addEventListener("click", () => {
+  closeHeaderMenus();
+  void startThread();
+});
+document.getElementById("createEmptyCardBtn").addEventListener("click", () => {
+  closeHeaderMenus();
+  void createEmptyCard();
+});
+document.getElementById("runCommandBtn").addEventListener("click", () => {
+  shellBox.hidden = false;
+  // The menu was placed for three rows: revealing the command row grows it downward off the
+  // corner button, so it is placed again upward before the input takes the focus.
+  placeHeaderMenu(newMenu, newThreadBtn, true);
+  shellInput.focus();
+});
+shellRunBtn.addEventListener("click", () => void runShellCommand());
+shellInput.addEventListener("keydown", (event) => {
+  if (event.key === "Enter") {
+    // Candidate selection belongs to the IME, including browsers that report it as key code 229.
+    if (event.isComposing || event.keyCode === 229) return;
+    event.preventDefault();
+    void runShellCommand();
+  }
+});
 
 /**
  * The sheet that is up, if one is: the activity detail and the clean receipt are dialogs drawn over the

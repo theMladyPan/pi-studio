@@ -68,7 +68,7 @@ test("the board checks its ordinary JSON replies through the shared helper, and 
 	const board = readFileSync(BOARD, "utf8");
 	assert.ok(board.includes('import { checkResponse } from "./request.js";'), "the board imports the shared check");
 	assert.ok(!board.includes("if (!response.ok) throw new Error((await response.text()).slice(0, 80) || response.statusText);"), "no inline copy of the shared throw is left");
-	assert.equal(board.match(/await checkResponse\(response\);/g)?.length ?? 0, 18, "the eighteen identical sites all check the same way");
+	assert.equal(board.match(/await checkResponse\(response\);/g)?.length ?? 0, 20, "the twenty identical sites all check the same way");
 
 	// The near-misses keep their own words: a footer line instead of a throw, a trimmed
 	// cut, another length, a body read back as text. Shared or not, their answers differ.

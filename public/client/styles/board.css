@@ -1330,6 +1330,16 @@
   .header-menu .hm-key { color: var(--muted); font-size: 11px; }
   .header-menu button.armed { color: #f85149; background: rgba(248, 81, 73, .12); }
   .header-menu button[aria-expanded="true"] { color: var(--accent); }
+  /* The `+` menu's shell row: the label says where the command runs, the input takes the words, and
+     the run press sits where a menu row would. It lives inside the menu so typing starts where the
+     choice was made, in the menu's own colours and type. */
+  .header-menu .new-shell { display: flex; flex-direction: column; gap: 6px; padding: 6px 6px 4px; border-top: 1px solid var(--border); }
+  .header-menu .new-shell[hidden] { display: none; }
+  .header-menu .new-shell label { color: var(--muted); font-size: 11px; }
+  .header-menu .new-shell input { font: 12px var(--mono); color: var(--text); background: var(--studio-color-page);
+    border: 1px solid var(--border); border-radius: 6px; padding: 6px 8px; }
+  .header-menu .new-shell input:focus { outline: none; border-color: var(--accent-dim); }
+  .header-menu .new-shell button { justify-content: center; }
   /* A sheet that has already said what goes with the press: its yes is red all the time, because the
      question was the sheet and the press is the answer. */
   .sheet .sheet-btn.danger { color: #f85149; border-color: rgba(248, 81, 73, .45); }
