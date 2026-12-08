@@ -455,6 +455,15 @@ export const activeTimelineEntry = new WeakMap();
 
 
 /**
+ * The assistant entry a failed `turn_end` left on its turn, keyed by that turn: a retry (the
+ * daemon's own, or pi's) drops exactly this entry, never the newest one that happens to read
+ * the same. A failed message with no text tracked no entry, so a textless failure leaves the
+ * earlier answer it retained alone. Kept off the thread like `activeTimelineEntry` above.
+ */
+export const failedTimelineEntry = new WeakMap();
+
+
+/**
  * The timeline entry for the message now streaming, created at its first text and grown in
  * place until `turn_end` reconciles it. Its text is this message's alone, never the retained
  * final message (`streamLast`) still joined into the legacy `reply`, so a retained answer is
@@ -529,21 +538,21 @@ export function appendTimelineSteer(turn, steer) {
 
 
 /**
- * A failed attempt a retry is about to repeat takes its own entry with it. Only the newest
- * assistant entry, and only when it still reads as the turn's retained reply, so an earlier
- * message that happens to say the same words is never the one dropped.
+ * A failed attempt a retry is about to repeat takes its own entry with it: the exact entry
+ * its failed `turn_end` left (`failedTimelineEntry`), never one matched by its words. The
+ * retained legacy reply names that same failure, so it goes with the entry — left behind, it
+ * would read as the answer the moment the timeline emptied and the client fell back to it.
  */
 export function dropFailedTimelineEntry(thread, turn) {
-	if (!turn?.timeline?.length || !turn.reply) return false;
-	for (let at = turn.timeline.length - 1; at >= 0; at -= 1) {
-		const entry = turn.timeline[at];
-		if (entry.kind !== "assistant") continue;
-		if (entry.text !== turn.reply) return false;
-		turn.timeline.splice(at, 1);
-		if (activeTimelineEntry.get(thread) === entry) activeTimelineEntry.delete(thread);
-		return true;
-	}
-	return false;
+	const entry = turn ? failedTimelineEntry.get(turn) : undefined;
+	if (turn) failedTimelineEntry.delete(turn);
+	if (!entry || !Array.isArray(turn?.timeline)) return false;
+	const at = turn.timeline.indexOf(entry);
+	if (at < 0) return false;
+	turn.timeline.splice(at, 1);
+	if (activeTimelineEntry.get(thread) === entry) activeTimelineEntry.delete(thread);
+	if (turn.reply === entry.text) turn.reply = "";
+	return true;
 }
 
 
