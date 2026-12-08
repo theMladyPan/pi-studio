@@ -49,6 +49,7 @@ import { onCommand } from "./routes/board/command.ts";
 import { onSourceControlCommit, onSourceControlConflict, onSourceControlContinue, onSourceControlDiff, onSourceControlDiscard, onSourceControlDiscardPreview, onSourceControlFileAtHead, onSourceControlIgnore, onSourceControlMessage, onSourceControlResolve, onSourceControlStage, onSourceControlStatus, onSourceControlUnstage } from "./routes/board/source-control.ts";
 import { attachTerminal, stopAllTerminals, terminalSize } from "./terminal.ts";
 import { logPluginLine, tapDaemon } from "./logs.ts";
+import { startAgentScratchSweep } from "./agent-scratch.ts";
 import { onLog, onLogs, onLogsStream } from "./routes/logs.ts";
 import { startPlugins, stopPlugins } from "./plugins/manager.ts";
 import { createPluginService } from "./plugins/service.ts";
@@ -1473,6 +1474,7 @@ export function start({ connectDictation }: { connectDictation?: DictationConnec
 		stopping = true;
 		dictation.stop();
 		stopAllTerminals();
+		for (const board of boards.values()) for (const child of board.children.values()) child.kill("SIGKILL");
 		void stopPluginsOnExit().finally(() => process.exit(0));
 	};
 	process.on("SIGTERM", stop);
@@ -1491,6 +1493,7 @@ export function start({ connectDictation }: { connectDictation?: DictationConnec
 		wantedPort = lastPort();
 	}
 	startListening(wantedPort, hosts);
+	startAgentScratchSweep();
 	// The plugins the human registered start after the socket is open, so a plugin that never answers its
 	// handshake delays nothing the human is waiting for. Each start is its own: one that fails is a line
 	// on stderr and the rest of the roster runs. Nothing is started before this call, and nothing here

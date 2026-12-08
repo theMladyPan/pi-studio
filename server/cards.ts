@@ -18,6 +18,7 @@ import { scheduleSave } from "./store.ts";
 import { randomUUID } from "node:crypto";
 import { finished } from "./waiters.ts";
 import type { ThreadCard } from "./types.ts";
+import { retireAgentScratch } from "./agent-scratch.ts";
 
 
 
@@ -302,6 +303,7 @@ export function cleanBoard(board) {
 		board.threads.delete(thread.id);
 		board.children.get(thread.id)?.kill("SIGKILL");
 		board.children.delete(thread.id);
+		retireAgentScratch(thread.id);
 	}
 	const trees = sweepTrees(board);
 	for (const card of board.cards.values()) {
@@ -338,6 +340,7 @@ export function clearBoard(board) {
 		board.children.get(thread.id)?.kill("SIGKILL");
 		board.children.delete(thread.id);
 		board.threads.delete(thread.id);
+		retireAgentScratch(thread.id);
 	}
 	board.cards.clear();
 	board.cardLinks = [];

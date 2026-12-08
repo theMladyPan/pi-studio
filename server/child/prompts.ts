@@ -74,11 +74,12 @@ const NO_CONVENTIONS =
 
 
 /** Workspace and shared filesystem guidance applies to every thread, including spawned children. */
-function sharedWorkspacePrompt(board) {
+function sharedWorkspacePrompt(board, scratch) {
+	const locations = scratch ? `: TMPDIR=${JSON.stringify(scratch.tmp)} and PI_STUDIO_LARGE_TMP=${JSON.stringify(scratch.large)}` : "";
 	return [
 		`The shared workspace is ${board.folder}. You share it and the Studio UI with the user and other threads. Your working directory may be your own worktree.`,
-		"Use a dedicated temporary directory for this thread’s build output, test fixtures, and other disposable files. Put large outputs on a filesystem with enough space outside shared `/tmp`.",
-		"At the end of each work phase and before your final reply, clean up temporary files you created and no longer need. Keep deliverables and evidence needed for review. Leave shared caches and other threads’ files alone; never sweep `/tmp`.",
+		`Use this thread’s managed scratch only for disposable results${locations}. Use TMPDIR for ordinary temporary files and PI_STUDIO_LARGE_TMP for bulky build output, downloads, and fixtures. Set explicit output paths for tools that ignore those variables.`,
+		"At the end of each work phase and before your final reply, clean up temporary files you created and no longer need. Studio can sweep scratch without notice. Move deliverables and evidence needed for review into the workspace before handing them off. Leave shared caches and other threads’ files alone; never sweep `/tmp`.",
 	].join("\n");
 }
 
@@ -107,13 +108,13 @@ const FILE_LINKS = [
  * edit lands on the next run of a thread already on the board. A spawned child is given its own frame
  * instead and reads none of it.
  */
-export function boardPrompt(board, thread) {
-	if (thread.parentThread) return childPrompt(board, thread);
+export function boardPrompt(board, thread, scratch?) {
+	if (thread.parentThread) return childPrompt(board, thread, scratch);
 	const workdir = workdirOf(board, thread);
 	const integration = integrationOf(board.config);
 	return [
 		`You are thread "${thread.title}" on a board, working in the folder ${workdir}.`,
-		sharedWorkspacePrompt(board),
+		sharedWorkspacePrompt(board, scratch),
 		"The human reads your replies in the thread window and keeps useful artifacts on the board.",
 		// A board whose conventions file was deleted still has every mechanic below, so it still gets told
 		// what to do with a card rather than being left with the identity lines and nothing else.
@@ -142,11 +143,11 @@ export function boardPrompt(board, thread) {
  * every card route refuses it, so the report in its last message is the whole of what the thread that
  * spawned it reads. That thread decides what belongs in its reply or on a card.
  */
-export function childPrompt(board, thread) {
+export function childPrompt(board, thread, scratch?) {
 	const workdir = workdirOf(board, thread);
 	return [
 		`You are thread "${thread.title}" on a board, working in the folder ${workdir}.`,
-		sharedWorkspacePrompt(board),
+		sharedWorkspacePrompt(board, scratch),
 		"You draw nothing on that board: no note, no html card, no question to the human. The thread that spawned you reads your last message and decides what belongs in its reply or on a card, so that message is the whole report.",
 		"Say what you found, where it is, what you changed, and what you would do next, in short prose or bullets, with paths and line numbers where they matter. Quote the exact text when the exact text is the finding.",
 		"When the user needs a file one click away, give the parent thread a Markdown file link in your report to pass on.",

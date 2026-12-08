@@ -28,6 +28,7 @@ import { randomToken } from "../paths.ts";
 import { join } from "node:path";
 import { sessionFile } from "../session.ts";
 import { scheduleSave } from "../store.ts";
+import { agentScratch, isolateAgentProcessGroup } from "../agent-scratch.ts";
 
 // A fresh child used only for standalone commands can have a session ID but no saved session.
 const commandOnlyChildren = new WeakSet();
@@ -69,15 +70,22 @@ export function ensureChild(board, thread) {
 	// What this board asks of a card. The bridge reads these two, because a tool description is read at the
 	// moment a model decides whether to call the tool, which is where a frequency rule earns its keep.
 	const cards = cardSettings(board.config);
-	const child = spawn(cli.command, [...cli.args, ...childArgv(board, thread)], {
+	const scratch = agentScratch().prepare(thread.id);
+	const child = spawn(cli.command, [...cli.args, ...childArgv(board, thread, scratch)], {
 		// A thread with a tree works in it: the child's whole notion of `here` is its own branch.
 		cwd: workdirOf(board, thread),
 		shell: false,
+		// On POSIX, the group can still be checked after Pi exits if one of its tools outlives it.
+		detached: isolateAgentProcessGroup,
 		stdio: ["pipe", "pipe", "pipe"],
 		// The bridge reads these: where the board is, what it may write to, whose card it is, and what the
 		// board wants of a card.
 		env: {
 			...process.env,
+			TMPDIR: scratch.tmp,
+			TMP: scratch.tmp,
+			TEMP: scratch.tmp,
+			PI_STUDIO_LARGE_TMP: scratch.large,
 			PI_STUDIO_URL: childBaseUrl(),
 			// Its own token, not the daemon's: the daemon then knows which thread is calling instead of
 			// trusting a field the caller wrote, and a child reaches only the routes a child may use.
@@ -128,6 +136,7 @@ export function ensureChild(board, thread) {
 		threadError(board, thread, `child failed to start: ${error.message}`);
 	});
 	child.on("close", (code, signal) => {
+		scratch.closed();
 		flushCommands(child, `the child exited before it answered the command (${signal ?? code})`);
 		if (!mine()) return;
 		board.children.delete(thread.id);
@@ -149,6 +158,13 @@ export function ensureChild(board, thread) {
 		logChild(thread.id, said ? `${reason}: ${said}` : reason, "error", { exit: signal ?? code ?? "no code" });
 		threadError(board, thread, said ? `${reason}: ${said}` : reason);
 	});
+	try {
+		scratch.launched(child.pid);
+	} catch (error) {
+		// A failed lease write leaves the pending marker in place, so the sweeper cannot race this process.
+		child.kill("SIGKILL");
+		throw error;
+	}
 	// RPC mode emits no session header, so get_state is the only place a session id can come from.
 	child.stdin.write(`${JSON.stringify({ id: "session", type: "get_state" })}\n`);
 	return child;
