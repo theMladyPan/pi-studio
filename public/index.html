@@ -68,6 +68,19 @@
        walk whatever buttons it finds, so a door the daemon reports lands in the same list as these. -->
   <span id="pluginDoors" hidden></span>
 </div>
+<!-- The `+` button's menu: a thread, a blank card, or a shell command. It hangs upward off the button
+     at the board's corner, so it keeps the header-menu shape and placement rather than a second dialog. -->
+<div class="header-menu" id="newMenu" hidden role="menu" aria-label="new">
+  <button id="createThreadBtn" type="button" role="menuitem" title="start a new thread (t)"><span>Create new thread</span><span class="hm-key">t</span></button>
+  <button id="createEmptyCardBtn" type="button" role="menuitem" title="add a blank note and edit it at once"><span>Create empty card</span></button>
+  <button id="runCommandBtn" type="button" role="menuitem" title="run a shell command in the board folder"><span>Run command</span></button>
+  <!-- The command is typed where the menu stands: an explicit run, and the label says where it runs. -->
+  <div id="shellBox" class="new-shell" hidden>
+    <label for="shellInput">runs in the board folder</label>
+    <input id="shellInput" type="text" placeholder="ls -la" autocomplete="off" spellcheck="false" />
+    <button id="shellRun" type="button">run</button>
+  </div>
+</div>
 
 <!-- The board's own numbers, the way a console keeps them along its bottom edge: what answers, what
      it has cost, how much of a context is in play, and how many threads are running. -->
@@ -286,7 +299,7 @@
   <div class="tr-body" id="trBody"></div>
 </aside>
 
-<button id="newThread" type="button" aria-label="start a new thread" title="start a new thread (t)">+</button>
+<button id="newThread" type="button" aria-haspopup="menu" aria-expanded="false" aria-label="add a thread, card, or command" title="add a thread, card, or command (+)">+</button>
 
 <div id="runtimePick" hidden>
   <input id="runtimeSearch" type="text" placeholder="search models…" autocomplete="off" spellcheck="false" />
@@ -379,7 +392,7 @@
 
 <div id="viewport">
   <div id="world"></div>
-  <div class="empty" id="empty">press + or t to start a thread</div>
+  <div class="empty" id="empty">press + for a thread, card, or command, or t for a thread</div>
 </div>
 
 <!-- The narrow presentation: a picker of cards grouped by thread, and the bar that stands over

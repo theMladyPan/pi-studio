@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+- feat: Let the `+` button open a menu offering a new thread, a blank note opened for editing, or a shell command run in the board folder, with `t` still starting a thread directly [t-2265a9b3].
+
 ## [0.13.0] - 2026-12-08
 
 Link cards with labeled arrows, show images directly on the board, and manage Git changes in bulk from the Source Control drawer. On mobile, tap the mic once to start dictating and again to stop.
