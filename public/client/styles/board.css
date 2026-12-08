@@ -303,6 +303,8 @@
   /* A run that talks, calls a tool and talks again says something on the way and something at the end.
      The way is kept above the answer, one muted block per message with a hairline between, so the
      answer underneath is read as the answer and not as the last paragraph of one long note. */
+  .turn-timeline { display: flex; flex-direction: column; gap: 5px; }
+  .turn-timeline:empty { display: none; }
   .turn-interim:empty { display: none; }
   .turn-note { padding: 0; font-size: 13px; color: var(--muted); }
   .turn-note strong { color: var(--text); }

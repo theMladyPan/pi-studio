@@ -28,6 +28,7 @@ import type { CardLink } from "./card-links.ts";
  * @property {string} [reply] the answer: the last message of the run, and nothing else
  * @property {{text: string, at: number, images?: {thumb: string, mimeType?: string}[]}[]} [steers] words steered into the run this turn answers, in the order they arrived, drawn ahead of its reply
  * @property {string[]} [interim] what the run said before it called a tool, one paragraph a message
+ * @property {{kind: "assistant", text: string, interim?: boolean}|{kind: "steer", text: string, at: number, images?: {thumb: string, mimeType?: string}[]}[]} [timeline] assistant messages and joined steers in arrival order, beside the legacy reply/interim/steers
  */
 
 /**

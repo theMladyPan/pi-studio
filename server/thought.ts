@@ -11,7 +11,7 @@ import { randomUUID } from "node:crypto";
 import { MAX_ROW_CHARS } from "./limits.ts";
 import { scheduleSave } from "./store.ts";
 import { threadError } from "./cards.ts";
-import { STREAM_MS, afterMessage, drainQueue, liveTurn, retryRun, stopStream, streamTick, streamTimers } from "./child/run.ts";
+import { STREAM_MS, afterMessage, clearTimelineAssistant, drainQueue, liveTurn, reconcileTimelineAssistant, retryRun, stopStream, streamTick, streamTimers, timelineAssistant } from "./child/run.ts";
 import { keptArgs } from "./child/argv.ts";
 import { describeTool, firstLine, headline, rowResult } from "./child/describe.ts";
 import { join } from "node:path";
@@ -401,6 +401,8 @@ export function handleChildLine(board, thread, line) {
 	if (event.type === "message_start" && event.message?.role === "assistant") {
 		// `contentIndex` counts from zero in every message, so a message is what keeps two blocks apart.
 		thoughtState(thread).message += 1;
+		// The previous message, if it ended without `turn_end`, is not the one streaming now.
+		clearTimelineAssistant(thread);
 		return;
 	}
 	if (event.type === "message_update") {
@@ -417,6 +419,9 @@ export function handleChildLine(board, thread, line) {
 			thread.streamParts ??= new Map();
 			const said = next.type === "text_end" ? String(next.content ?? "") : `${thread.streamParts.get(at) ?? ""}${String(next.delta ?? "")}`;
 			thread.streamParts.set(at, said);
+			// The entry lands now, before the throttled flush: a steer that arrives in the
+			// next 100ms is after this message on the timeline, not before all of it.
+			timelineAssistant(thread, liveTurn(board, thread).turn, [...thread.streamParts.values()].join(""));
 		} else {
 			return;
 		}
@@ -492,6 +497,9 @@ export function handleChildLine(board, thread, line) {
 		afterMessage(thread, text, wantedTool, failed);
 		thread.streamParts = new Map();
 		stopStream(thread);
+		// The authoritative text, in the entry that streamed (or a new one when no delta
+		// arrived). A failed message reads as the reply it is retained as, not as narration.
+		reconcileTimelineAssistant(thread, turn, text, wantedTool && !failed);
 		if (!text) {
 			// A message of nothing but tool calls settles nothing: the turn keeps what has arrived and
 			// the caret stays until a message has words in it. A failed one has no words coming, so it
@@ -544,6 +552,7 @@ export function handleChildLine(board, thread, line) {
 		thread.status = "idle";
 		thread.abortWanted = false;
 		stopStream(thread);
+		clearTimelineAssistant(thread);
 		settleThoughts(board, thread);
 		settleRows(board, thread);
 		// A run that edited has either cut its own branch or committed on the detached base, and this is

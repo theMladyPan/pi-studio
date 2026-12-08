@@ -11,7 +11,7 @@ import { ensureWorktree, shortId, workdirOf } from "../worktrees/make.ts";
 import { handleChildLine, thinkingRuns } from "../thought.ts";
 import { homeCard } from "../routes/board/message.ts";
 import { childBaseUrl } from "../main.ts";
-import { cardFor, plainCardFor, promptImages, threadError } from "../cards.ts";
+import { cardFor, plainCardFor, promptImages, threadError, thumbImages } from "../cards.ts";
 import { StringDecoder } from "node:string_decoder";
 import { lastLine, transientFailure } from "./describe.ts";
 import { nameThread, titleFromRequest } from "../worktrees/name.ts";
@@ -277,6 +277,9 @@ export function retryRun(board, thread, failed, whenSpent) {
 	const wait = RETRY_DELAY_MS[Math.min(pending.attempts, RETRY_DELAY_MS.length) - 1];
 	failed.status = "sent";
 	failed.error = `provider error — sending the message again (${pending.attempts} of ${RETRY_LIMIT})`;
+	// The failed attempt is not kept for the retry, the way `afterMessage` keeps no failed
+	// text for it: the resend says it again, and both on the timeline would read twice.
+	dropFailedTimelineEntry(thread, failed);
 	thread.status = "running";
 	update(board, thread);
 	pending.timer = setTimeout(() => {
@@ -361,6 +364,9 @@ export function beginRun(board, thread, target: { turn: number; cardId?: string 
 	thread.streamInterim = [];
 	thread.streamLast = "";
 	thread.streamParts = new Map();
+	// The next message gets an entry of its own. The timeline itself is kept, though: a
+	// retry answers the same turn again, and the entries before it are its history.
+	clearTimelineAssistant(thread);
 	thinkingRuns.delete(thread);
 	update(board, thread);
 }
@@ -436,6 +442,108 @@ export function runText(thread) {
 		interim: thread.streamInterim ?? [],
 		reply: [thread.streamLast ?? "", arriving].filter((part) => part).join("\n\n"),
 	};
+}
+
+
+/**
+ * The assistant entry still streaming, kept off the thread itself for the same reason as the
+ * flush timers below: it is the entry object inside the turn's timeline, and `/state`
+ * serialises whole threads. One entry per assistant message, so a message that was streamed
+ * and then reconciled at `turn_end` is one entry, never the same words twice.
+ */
+export const activeTimelineEntry = new WeakMap();
+
+
+/**
+ * The timeline entry for the message now streaming, created at its first text and grown in
+ * place until `turn_end` reconciles it. Its text is this message's alone, never the retained
+ * final message (`streamLast`) still joined into the legacy `reply`, so a retained answer is
+ * not drawn again inside the message that follows it.
+ */
+export function timelineAssistant(thread, turn, text) {
+	if (!turn || typeof text !== "string" || !text.trim()) return null;
+	turn.timeline ??= [];
+	let entry = activeTimelineEntry.get(thread);
+	if (!entry || !turn.timeline.includes(entry)) {
+		entry = { kind: "assistant", text };
+		turn.timeline.push(entry);
+		activeTimelineEntry.set(thread, entry);
+	} else {
+		entry.text = text;
+	}
+	return entry;
+}
+
+
+/**
+ * The authoritative text of a finished message, in place of what streamed. A tool-calling
+ * message is marked `interim`; any other is the answer it says. An empty text leaves no
+ * entry, so a tool-only message draws no blank block. The entry is no longer the streaming
+ * one, whatever the text was.
+ */
+export function reconcileTimelineAssistant(thread, turn, text, interim) {
+	const said = String(text ?? "").trim();
+	const active = activeTimelineEntry.get(thread);
+	if (!turn) {
+		activeTimelineEntry.delete(thread);
+		return null;
+	}
+	if (!said) {
+		if (active && Array.isArray(turn.timeline)) {
+			const at = turn.timeline.indexOf(active);
+			if (at >= 0) turn.timeline.splice(at, 1);
+		}
+		activeTimelineEntry.delete(thread);
+		return null;
+	}
+	const entry = timelineAssistant(thread, turn, said);
+	if (!entry) return null;
+	entry.text = said;
+	if (interim) entry.interim = true;
+	else delete entry.interim;
+	activeTimelineEntry.delete(thread);
+	return entry;
+}
+
+
+/** The next message starts clean: whatever streamed last is not the one growing now. */
+export function clearTimelineAssistant(thread) {
+	activeTimelineEntry.delete(thread);
+}
+
+
+/** A steer that joined the run, in the order it arrived, beside the legacy `steers` field. */
+export function appendTimelineSteer(turn, steer) {
+	if (!turn || typeof steer?.text !== "string") return null;
+	turn.timeline ??= [];
+	const images = thumbImages(steer.images);
+	const entry = {
+		kind: "steer",
+		text: steer.text,
+		at: Number.isFinite(steer.at) ? steer.at : Date.now(),
+		...(images.length ? { images } : {}),
+	};
+	turn.timeline.push(entry);
+	return entry;
+}
+
+
+/**
+ * A failed attempt a retry is about to repeat takes its own entry with it. Only the newest
+ * assistant entry, and only when it still reads as the turn's retained reply, so an earlier
+ * message that happens to say the same words is never the one dropped.
+ */
+export function dropFailedTimelineEntry(thread, turn) {
+	if (!turn?.timeline?.length || !turn.reply) return false;
+	for (let at = turn.timeline.length - 1; at >= 0; at -= 1) {
+		const entry = turn.timeline[at];
+		if (entry.kind !== "assistant") continue;
+		if (entry.text !== turn.reply) return false;
+		turn.timeline.splice(at, 1);
+		if (activeTimelineEntry.get(thread) === entry) activeTimelineEntry.delete(thread);
+		return true;
+	}
+	return false;
 }
 
 
