@@ -4,7 +4,7 @@
  * across three generations of on-disk shape that must keep loading.
  */
 import { join } from "node:path";
-import { STATE_VERSION, boardFile, isScratchFolder, readJsonFile, writeJsonFile } from "./paths.ts";
+import { STATE_VERSION, boardFile, isScratchFolder, readJsonFile, workspaceId, writeJsonFile } from "./paths.ts";
 import { card, diskRow } from "./bus.ts";
 import { retainedCardLinks } from "./card-links.ts";
 import { ownedCards } from "./routes/board/message.ts";
@@ -17,6 +17,8 @@ import { sweepTrees, thumbImages } from "./cards.ts";
 import { MAX_PUT_AWAY_CHILDREN } from "./limits.ts";
 import { ensureProjectStateDir, importLegacyProjectState, projectFolderGone } from "./state-storage.ts";
 import { ensureStateExcludes } from "./worktrees/make.ts";
+import { sessionFile } from "./session.ts";
+import { recoverTurnTimelines } from "./recover-timelines.ts";
 import { existsSync, statSync } from "node:fs";
 
 
@@ -332,6 +334,18 @@ export function restoredThread(raw, folder) {
 	// for a card also says. A hidden thread with no card behind it was put away by the human, so it is
 	// offered back like one rather than staying lost in a file nobody can reach.
 	if (thread.hidden && !thread.threadRoot && !thread.closedAt) thread.closedAt = thread.at;
+	// A legacy turn with steered words and no timeline recovers their order from the
+	// session transcript once, here after restoration (and after the fold inside it):
+	// only when every saved word matches one record, and never over a timeline the file
+	// already carries. A missing transcript leaves the turn as the file wrote it.
+	if (typeof folder === "string" && folder && typeof thread.sessionId === "string" && thread.sessionId) {
+		try {
+			const file = sessionFile({ id: workspaceId(folder), folder }, thread.sessionId);
+			if (file) recoverTurnTimelines(thread.turns, file);
+		} catch {
+			// Recovery is opportunistic; a board must still load.
+		}
+	}
 	return thread;
 }
 
