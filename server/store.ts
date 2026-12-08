@@ -18,7 +18,7 @@ import { MAX_PUT_AWAY_CHILDREN } from "./limits.ts";
 import { ensureProjectStateDir, importLegacyProjectState, projectFolderGone } from "./state-storage.ts";
 import { ensureStateExcludes } from "./worktrees/make.ts";
 import { sessionFile } from "./session.ts";
-import { recoverTurnTimelines } from "./recover-timelines.ts";
+import { hasRecoverableTurn, recoverTurnTimelines } from "./recover-timelines.ts";
 import { existsSync, statSync } from "node:fs";
 
 
@@ -338,7 +338,9 @@ export function restoredThread(raw, folder) {
 	// session transcript once, here after restoration (and after the fold inside it):
 	// only when every saved word matches one record, and never over a timeline the file
 	// already carries. A missing transcript leaves the turn as the file wrote it.
-	if (typeof folder === "string" && folder && typeof thread.sessionId === "string" && thread.sessionId) {
+	// Eligibility is decided before any session lookup, so a thread with nothing
+	// recoverable does no session I/O.
+	if (typeof folder === "string" && folder && typeof thread.sessionId === "string" && thread.sessionId && hasRecoverableTurn(thread.turns)) {
 		try {
 			const file = sessionFile({ id: workspaceId(folder), folder }, thread.sessionId);
 			if (file) recoverTurnTimelines(thread.turns, file);
