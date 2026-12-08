@@ -1,10 +1,11 @@
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
 import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 
-import { recoverTurnTimelines } from "../server/recover-timelines.ts";
+import { hasRecoverableTurn, recoverTurnTimelines } from "../server/recover-timelines.ts";
 import { restoredThread, restoredTurns, savedTurn } from "../server/store.ts";
 
 /**
@@ -12,9 +13,11 @@ import { restoredThread, restoredTurns, savedTurn } from "../server/store.ts";
  *
  * A legacy turn keeps `interim`, `reply` and `steers` but not their interleaving. The
  * session JSONL is the only place that order survives, so recovery matches the saved
- * words — and only those — against its records in record order: every word must match
- * exactly one record, and anything missing, repeated or already timed leaves the turn
- * exactly as the file wrote it.
+ * words — and only those — against its records in record order, anchored to the one
+ * user record that is this turn's own request: every word must match exactly one
+ * record (failed and aborted records count toward that tally) after the anchor and
+ * before the next top-level request, the assistant records must keep the saved
+ * order, and anything else leaves the turn exactly as the file wrote it.
  */
 
 const now = 1_700_000_000_000;
@@ -92,6 +95,7 @@ test("steered legacy words are interleaved in transcript record order", () => {
 
 test("the order comes from record order, not the saved clocks or list order", () => {
 	const { dir, file } = sessionFileOf([
+		user("q"),
 		assistant("first note.", "toolUse"),
 		assistant("second note.", "toolUse"),
 		user("steer one"),
@@ -130,6 +134,7 @@ test("the order comes from record order, not the saved clocks or list order", ()
 test("matching is exact and trimmed, across joined blocks and wrappers", () => {
 	// The steer sits after the last marker, with padding that trimming strips.
 	const { dir, file } = sessionFileOf([
+		user("q"),
 		message("assistant", [text("first "), text("note.")], "toolUse"),
 		message("user", [text(`preamble\n[user message]\nprologue\n[user message]\n  steer one \n`)]),
 		assistant("the final answer", "stop"),
@@ -157,6 +162,7 @@ test("matching is exact and trimmed, across joined blocks and wrappers", () => {
 
 test("a raw user record without a wrapper matches a steer too", () => {
 	const { dir, file } = sessionFileOf([
+		user("q"),
 		assistant("first note.", "toolUse"),
 		user("steer one", false),
 		assistant("the final answer", "stop"),
@@ -183,6 +189,7 @@ test("a raw user record without a wrapper matches a steer too", () => {
 
 test("a duplicate, missing or ambiguous word leaves the whole turn alone", () => {
 	const { dir, file } = sessionFileOf([
+		user("q"),
 		assistant("first note.", "toolUse"),
 		assistant("first note.", "toolUse"),
 		assistant("second note.", "toolUse"),
@@ -233,12 +240,8 @@ test("a duplicate, missing or ambiguous word leaves the whole turn alone", () =>
 	}
 });
 
-test("a missing session and a malformed line are safe, never fatal", () => {
-	const { dir, file } = sessionFileOf([
-		assistant("first note.", "toolUse"),
-		user("steer one"),
-		assistant("the final answer", "stop"),
-	]);
+test("a missing session is safe, and blank trailing lines are not malformed", () => {
+	const { dir, file } = sessionFileOf(interleavedSession());
 	try {
 		const failed: any = legacyTurn();
 		recoverTurnTimelines([failed], join(dir, "no-such-session.jsonl"));
@@ -246,23 +249,38 @@ test("a missing session and a malformed line are safe, never fatal", () => {
 		recoverTurnTimelines([failed], "");
 		assert.equal(failed.timeline, undefined);
 
-		// A line cut in half beside the needed records costs nothing.
-		writeFileSync(file, `${JSON.stringify(assistant("first note.", "toolUse"))}\n{"type":"message","message":{"role":"assistant","content":[{"type":"text","text":"the final` + "\n" +
-			`${JSON.stringify(user("steer one"))}\n${JSON.stringify(assistant("the final answer", "stop"))}\n`);
-		const kept: any = {
-			text: "q",
-			status: "answered",
-			mode: "queue",
-			at: now,
-			reply: "the final answer",
-			interim: ["first note."],
-			steers: [{ text: "steer one", at: now + 1 }],
-		};
+		// Blank lines after the last record (the usual trailing newline and more)
+		// carry nothing and reject nothing.
+		writeFileSync(file, `${interleavedSession().map((line) => JSON.stringify(line)).join("\n")}\n\n\n`);
+		const kept: any = legacyTurn();
 		recoverTurnTimelines([kept], file);
 		assert.deepEqual(
 			kept.timeline.map((entry: any) => entry.text),
-			["first note.", "steer one", "the final answer"],
+			["first note.", "steer one", "second note.", "steer two", "the final answer"],
 		);
+	} finally {
+		rmSync(dir, { recursive: true, force: true });
+	}
+});
+
+test("one corrupt line rejects the whole transcript for every turn", () => {
+	const { dir, file } = sessionFileOf(interleavedSession());
+	try {
+		// A line cut in half beside otherwise complete records: the records after it
+		// cannot vouch that nothing was lost before them, so no turn recovers.
+		const lines = interleavedSession().map((line) => JSON.stringify(line));
+		lines.splice(3, 0, '{"type":"message","message":{"role":"assistant","content":[{"type":"text","text":"the final');
+		writeFileSync(file, `${lines.join("\n")}\n`);
+		const turn: any = legacyTurn();
+		recoverTurnTimelines([turn], file);
+		assert.equal(turn.timeline, undefined);
+
+		// A valid-JSON line that is not a record is malformed too, not skipped.
+		const clean = interleavedSession().map((line) => JSON.stringify(line));
+		writeFileSync(file, `${clean.join("\n")}\n42\n`);
+		const other: any = legacyTurn();
+		recoverTurnTimelines([other], file);
+		assert.equal(other.timeline, undefined);
 	} finally {
 		rmSync(dir, { recursive: true, force: true });
 	}
@@ -297,6 +315,7 @@ test("rules that must not fire stay quiet", () => {
 
 test("failed and aborted records are not ordering evidence", () => {
 	const { dir, file } = sessionFileOf([
+		user("q"),
 		assistant("first note.", "toolUse"),
 		assistant("the final answer", "error"),
 		user("steer one"),
@@ -334,8 +353,91 @@ test("failed and aborted records are not ordering evidence", () => {
 	}
 });
 
-test("a steer keeps its pictures as thumbnails in the recovered order", () => {
+test("an older same-text success plus a failed current reply leaves the turn alone", () => {
+	// The reply words were answered once in an older run, and the current run's
+	// only attempt at them failed. Counting the failed record, the words occur
+	// twice, so no unique match exists; skipping the failure first would have
+	// lent the older success to this turn and persisted its wrong order.
 	const { dir, file } = sessionFileOf([
+		assistant("the final answer", "stop"),
+		user("q"),
+		assistant("first note.", "toolUse"),
+		user("steer one"),
+		assistant("the final answer", "error"),
+	]);
+	try {
+		const turn: any = {
+			text: "q",
+			status: "stopped",
+			mode: "queue",
+			at: now,
+			reply: "the final answer",
+			interim: ["first note."],
+			steers: [{ text: "steer one", at: now + 1 }],
+		};
+		recoverTurnTimelines([turn], file);
+		assert.equal(turn.timeline, undefined);
+	} finally {
+		rmSync(dir, { recursive: true, force: true });
+	}
+});
+
+test("a failed record beside a successful one spoils uniqueness too", () => {
+	const { dir, file } = sessionFileOf([
+		user("q"),
+		assistant("first note.", "toolUse"),
+		assistant("the final answer", "error"),
+		assistant("the final answer", "stop"),
+		user("steer one"),
+	]);
+	try {
+		const turn: any = {
+			text: "q",
+			status: "answered",
+			mode: "queue",
+			at: now,
+			reply: "the final answer",
+			interim: ["first note."],
+			steers: [{ text: "steer one", at: now + 1 }],
+		};
+		recoverTurnTimelines([turn], file);
+		assert.equal(turn.timeline, undefined);
+	} finally {
+		rmSync(dir, { recursive: true, force: true });
+	}
+});
+
+test("a word said only before the anchor does not place the turn", () => {
+	// The first note was said in an older run, before this turn's own request.
+	const { dir, file } = sessionFileOf([
+		assistant("first note.", "toolUse"),
+		user("q"),
+		user("steer one"),
+		assistant("the final answer", "stop"),
+	]);
+	try {
+		const turn: any = {
+			text: "q",
+			status: "answered",
+			mode: "queue",
+			at: now,
+			reply: "the final answer",
+			interim: ["first note."],
+			steers: [{ text: "steer one", at: now + 1 }],
+		};
+		recoverTurnTimelines([turn], file);
+		assert.equal(turn.timeline, undefined);
+	} finally {
+		rmSync(dir, { recursive: true, force: true });
+	}
+});
+
+test("a word said only after the next top-level request does not place the turn", () => {
+	// The second turn's request starts a new run; this turn's words are not in
+	// its window, even though they are unique in the file as a whole.
+	const { dir, file } = sessionFileOf([
+		user("q"),
+		user("the next question"),
 		assistant("first note.", "toolUse"),
 		user("steer one"),
 		assistant("the final answer", "stop"),
@@ -348,17 +450,151 @@ test("a steer keeps its pictures as thumbnails in the recovered order", () => {
 			at: now,
 			reply: "the final answer",
 			interim: ["first note."],
-			steers: [
-				{
-					text: "steer one",
-					at: now + 7,
-					images: [
-						{ thumb: "data:image/png;base64,AA==", mimeType: "image/png", data: "BYTES" },
-						{ thumb: "nope", mimeType: "image/png" },
-					],
-				},
-			],
+			steers: [{ text: "steer one", at: now + 1 }],
 		};
+		const next: any = {
+			text: "the next question",
+			status: "answered",
+			mode: "queue",
+			at: now + 10,
+			reply: "the next answer",
+		};
+		recoverTurnTimelines([turn, next], file);
+		assert.equal(turn.timeline, undefined);
+		assert.equal(next.timeline, undefined);
+	} finally {
+		rmSync(dir, { recursive: true, force: true });
+	}
+});
+
+test("a duplicated initiating prompt leaves both turns alone", () => {
+	const { dir, file } = sessionFileOf([
+		user("q"),
+		assistant("first note.", "toolUse"),
+		user("steer one"),
+		assistant("the final answer", "stop"),
+		user("q"),
+		assistant("first note.", "toolUse"),
+		user("steer one"),
+		assistant("the final answer", "stop"),
+	]);
+	try {
+		const make = (): any => ({
+			text: "q",
+			status: "answered",
+			mode: "queue",
+			at: now,
+			reply: "the final answer",
+			interim: ["first note."],
+			steers: [{ text: "steer one", at: now + 1 }],
+		});
+		const first = make();
+		const second = make();
+		recoverTurnTimelines([first, second], file);
+		assert.equal(first.timeline, undefined);
+		assert.equal(second.timeline, undefined);
+	} finally {
+		rmSync(dir, { recursive: true, force: true });
+	}
+});
+
+test("assistant records out of saved order leave the turn alone", () => {
+	// The transcript said the notes the other way round from the saved interim
+	// list, so the unique records are not this run's in this run's order.
+	const { dir, file } = sessionFileOf([
+		user("q"),
+		assistant("second note.", "toolUse"),
+		assistant("first note.", "toolUse"),
+		user("steer one"),
+		assistant("the final answer", "stop"),
+	]);
+	try {
+		const turn: any = {
+			text: "q",
+			status: "answered",
+			mode: "queue",
+			at: now,
+			reply: "the final answer",
+			interim: ["first note.", "second note."],
+			steers: [{ text: "steer one", at: now + 1 }],
+		};
+		recoverTurnTimelines([turn], file);
+		assert.equal(turn.timeline, undefined);
+	} finally {
+		rmSync(dir, { recursive: true, force: true });
+	}
+});
+
+test("a withdrawn turn whose text is a steer inside the run does not bound it", () => {
+	// The withdrawn turn was taken back before the child was told; its text in
+	// the session is the steer delivery inside this run, not a new top-level
+	// request, so the run's later words are still in window.
+	const { dir, file } = sessionFileOf([
+		user("q"),
+		assistant("first note.", "toolUse"),
+		user("steer one"),
+		assistant("second note.", "toolUse"),
+		assistant("the final answer", "stop"),
+	]);
+	try {
+		const turn: any = {
+			text: "q",
+			status: "answered",
+			mode: "queue",
+			at: now,
+			reply: "the final answer",
+			interim: ["first note.", "second note."],
+			steers: [{ text: "steer one", at: now + 1 }],
+		};
+		const withdrawn: any = {
+			text: "steer one",
+			status: "stopped",
+			mode: "queue",
+			at: now + 1,
+			error: "withdrawn",
+		};
+		recoverTurnTimelines([turn, withdrawn], file);
+		assert.deepEqual(
+			turn.timeline.map((entry: any) => entry.text),
+			["first note.", "steer one", "second note.", "the final answer"],
+		);
+		assert.equal(withdrawn.timeline, undefined);
+	} finally {
+		rmSync(dir, { recursive: true, force: true });
+	}
+});
+
+test("a steer keeps its pictures as thumbnails in the recovered order", () => {
+	const { dir, file } = sessionFileOf([
+		user("q"),
+		assistant("first note.", "toolUse"),
+		user("steer one"),
+		assistant("the final answer", "stop"),
+	]);
+	try {
+		// The thumbnails arrive cleaned by `restoredTurns`, as they do on a real
+		// load: the bytes and the bad thumb are already gone, and recovery
+		// carries what is left rather than gating it again.
+		const [turn] = restoredTurns([
+			{
+				text: "q",
+				status: "answered",
+				mode: "queue",
+				at: now,
+				reply: "the final answer",
+				interim: ["first note."],
+				steers: [
+					{
+						text: "steer one",
+						at: now + 7,
+						images: [
+							{ thumb: "data:image/png;base64,AA==", mimeType: "image/png", data: "BYTES" },
+							{ thumb: "nope", mimeType: "image/png" },
+						],
+					},
+				],
+			},
+		]);
 		recoverTurnTimelines([turn], file);
 		assert.deepEqual(turn.timeline, [
 			{ kind: "assistant", text: "first note.", interim: true },
@@ -370,6 +606,31 @@ test("a steer keeps its pictures as thumbnails in the recovered order", () => {
 			},
 			{ kind: "assistant", text: "the final answer" },
 		]);
+	} finally {
+		rmSync(dir, { recursive: true, force: true });
+	}
+});
+
+test("no candidate means no session read", { timeout: 5000 }, () => {
+	assert.equal(hasRecoverableTurn([]), false);
+	assert.equal(hasRecoverableTurn([{ text: "q", status: "answered", mode: "queue", at: now }]), false);
+	assert.equal(hasRecoverableTurn([legacyTurn()]), true);
+	const timed: any = legacyTurn();
+	timed.timeline = [{ kind: "assistant", text: "as saved" }];
+	assert.equal(hasRecoverableTurn([timed]), false);
+
+	// A FIFO blocks any reader until a writer arrives. A call with nothing
+	// recoverable returns at once, so it never tried to read it; a call with a
+	// candidate would block here and time out instead.
+	const dir = tempDir();
+	const fifo = join(dir, "session.jsonl");
+	try {
+		// `node:fs` has no mkfifo, so the fixture goes through the system tool.
+		execFileSync("mkfifo", [fifo]);
+		const ineligible: any = legacyTurn();
+		delete ineligible.steers;
+		recoverTurnTimelines([ineligible], fifo);
+		recoverTurnTimelines([], fifo);
 	} finally {
 		rmSync(dir, { recursive: true, force: true });
 	}
@@ -418,9 +679,30 @@ test("restoredThread recovers a legacy turn from its session, once", () => {
 	}
 });
 
+test("restoredThread with nothing recoverable does no session lookup", { timeout: 5000 }, () => {
+	// The session file is a FIFO: any lookup that went on to read it would
+	// block. An ineligible thread returns at once, so neither the lookup nor
+	// the read happened.
+	const sessionId = "01a1ac1a-6bc5-746e-ad81-800dc587082c";
+	const folder = tempDir();
+	const dir = join(folder, ".pi-studio", "sessions");
+	mkdirSync(dir, { recursive: true });
+	execFileSync("mkfifo", [join(dir, `2026-01-01T00-00-00-000Z_${sessionId}.jsonl`)]);
+	try {
+		const thread = restoredThread(
+			{ id: "t-quiet", title: "x", at: now, sessionId, turns: [{ text: "q", status: "answered", mode: "queue", at: now, reply: "the final answer" }] },
+			folder,
+	)!;
+		assert.equal(thread.turns[0].timeline, undefined);
+	} finally {
+		rmSync(folder, { recursive: true, force: true });
+	}
+});
+
 test("the legacy fold still runs before recovery", () => {
 	const sessionId = "01a1ac1a-6bc5-746e-ad81-800dc587082c";
 	const folder = threadFolder(sessionId, [
+		user("the question"),
 		assistant("first note.", "toolUse"),
 		user("steer one"),
 		assistant("the final answer", "stop"),
@@ -440,7 +722,7 @@ test("the legacy fold still runs before recovery", () => {
 				],
 			},
 			folder,
-		)!;
+	)!;
 		assert.equal(thread.turns.length, 1);
 		assert.deepEqual(
 			thread.turns[0].timeline?.map((entry: any) => entry.text),
