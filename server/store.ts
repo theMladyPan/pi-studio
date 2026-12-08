@@ -4,7 +4,7 @@
  * across three generations of on-disk shape that must keep loading.
  */
 import { join } from "node:path";
-import { STATE_VERSION, boardFile, isScratchFolder, readJsonFile, writeJsonFile } from "./paths.ts";
+import { STATE_VERSION, boardFile, isScratchFolder, readJsonFile, workspaceId, writeJsonFile } from "./paths.ts";
 import { card, diskRow } from "./bus.ts";
 import { retainedCardLinks } from "./card-links.ts";
 import { ownedCards } from "./routes/board/message.ts";
@@ -17,6 +17,8 @@ import { sweepTrees, thumbImages } from "./cards.ts";
 import { MAX_PUT_AWAY_CHILDREN } from "./limits.ts";
 import { ensureProjectStateDir, importLegacyProjectState, projectFolderGone } from "./state-storage.ts";
 import { ensureStateExcludes } from "./worktrees/make.ts";
+import { sessionFile } from "./session.ts";
+import { hasRecoverableTurn, recoverTurnTimelines } from "./recover-timelines.ts";
 import { existsSync, statSync } from "node:fs";
 
 
@@ -39,6 +41,29 @@ function cleanedSteers(raw) {
 				return images.length ? { images } : {};
 			})(),
 		}));
+}
+
+/** The ordered timeline as it is written and read back: assistant entries and steers, thumbnails only. */
+function cleanedTimeline(raw) {
+	return (Array.isArray(raw) ? raw : [])
+		.map((entry) => {
+			if (!entry || typeof entry.text !== "string") return null;
+			if (entry.kind === "assistant") {
+				if (!entry.text.trim()) return null;
+				return { kind: "assistant", text: String(entry.text), ...(entry.interim === true ? { interim: true } : {}) };
+			}
+			if (entry.kind === "steer") {
+				const images = thumbImages(entry.images);
+				return {
+					kind: "steer",
+					text: String(entry.text),
+					at: Number.isFinite(entry.at) ? entry.at : Date.now(),
+					...(images.length ? { images } : {}),
+				};
+			}
+			return null;
+		})
+		.filter(Boolean);
 }
 
 /** Everything a `Turn` needs and nothing that dies with the process. */
@@ -66,6 +91,12 @@ export function savedTurn(turn) {
 		// What the run said on the way is kept with the answer: a card that reopens without it reads as
 		// a run that answered out of nowhere.
 		...(turn.interim?.length ? { interim: turn.interim } : {}),
+		// The arrival order of what the run said and what was steered into it, beside the
+		// legacy fields above: a reload draws the conversation as it was read.
+		...(() => {
+			const timeline = cleanedTimeline(turn.timeline);
+			return timeline.length ? { timeline } : {};
+		})(),
 		...(turn.error ? { error: turn.error } : {}),
 		// A picture is written as its thumbnail: the bytes are the pages the turn was read on, and a board
 		// file carrying whole screenshots would grow by a megabyte each.
@@ -218,6 +249,11 @@ export function restoredTurns(raw) {
 				return steers.length ? { steers } : {};
 			})(),
 			...(Array.isArray(turn.interim) && turn.interim.length ? { interim: turn.interim.map(String) } : {}),
+			// As saved, cleaned the same way: an older file with no timeline stays without one.
+			...(() => {
+				const timeline = cleanedTimeline(turn.timeline);
+				return timeline.length ? { timeline } : {};
+			})(),
 			...(typeof turn.error === "string" && turn.error ? { error: turn.error } : {}),
 			// The same gate the message came through: a thumbnail the file cannot vouch for is dropped.
 			...(() => {
@@ -237,6 +273,10 @@ export function restoredTurns(raw) {
 				...(before.steers ?? []),
 				{ text: restored.text, at: restored.at, ...(restored.images ? { images: restored.images } : {}) },
 			];
+			// A turn that already carries a timeline keeps the folded steer on it too.
+			if (Array.isArray(before.timeline)) {
+				before.timeline.push({ kind: "steer", text: restored.text, at: restored.at, ...(restored.images ? { images: restored.images } : {}) });
+			}
 			continue;
 		}
 		turns.push(restored);
@@ -294,6 +334,20 @@ export function restoredThread(raw, folder) {
 	// for a card also says. A hidden thread with no card behind it was put away by the human, so it is
 	// offered back like one rather than staying lost in a file nobody can reach.
 	if (thread.hidden && !thread.threadRoot && !thread.closedAt) thread.closedAt = thread.at;
+	// A legacy turn with steered words and no timeline recovers their order from the
+	// session transcript once, here after restoration (and after the fold inside it):
+	// only when every saved word matches one record, and never over a timeline the file
+	// already carries. A missing transcript leaves the turn as the file wrote it.
+	// Eligibility is decided before any session lookup, so a thread with nothing
+	// recoverable does no session I/O.
+	if (typeof folder === "string" && folder && typeof thread.sessionId === "string" && thread.sessionId && hasRecoverableTurn(thread.turns)) {
+		try {
+			const file = sessionFile({ id: workspaceId(folder), folder }, thread.sessionId);
+			if (file) recoverTurnTimelines(thread.turns, file);
+		} catch {
+			// Recovery is opportunistic; a board must still load.
+		}
+	}
 	return thread;
 }
 

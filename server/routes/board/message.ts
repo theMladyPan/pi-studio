@@ -12,7 +12,7 @@ import { runtimeDefaults } from "../../workspaces.ts";
 import { MODEL_UNASSIGNED } from "../../models.ts";
 import { card, update, updateCard } from "../../bus.ts";
 import { acceptedImages, promptImages, thumbImages, threadError } from "../../cards.ts";
-import { liveTurn, prompt } from "../../child/run.ts";
+import { appendTimelineSteer, liveTurn, prompt } from "../../child/run.ts";
 import { holdThreadInput, isCompacting } from "../../waiters.ts";
 import { cancelAutoClose } from "./lifecycle.ts";
 import { chipSections, MAX_CHIPS } from "./chips.ts";
@@ -225,10 +225,11 @@ export async function messageOnBoard(board, body) {
 	const joined = running && mode === "steer" && thread.answering ? liveTurn(board, thread) : null;
 	if (joined?.turn) {
 		const answering = joined.turn;
-		answering.steers = [
-			...(answering.steers ?? []),
-			{ text: said.slice(0, 4000), at: Date.now(), ...(thumbs.length ? { images: thumbs } : {}) },
-		];
+		const steer = { text: said.slice(0, 4000), at: Date.now(), ...(thumbs.length ? { images: thumbs } : {}) };
+		answering.steers = [...(answering.steers ?? []), steer];
+		// At arrival, beside the legacy list: a steer between two assistant messages is
+		// between them on the timeline, not ahead of every answer the run wrote.
+		appendTimelineSteer(answering, steer);
 		index = thread.answering.turn;
 		if (joined.card) updateCard(board, joined.card);
 		else update(board, thread);

@@ -3198,11 +3198,129 @@ function paintInterim(wrap, turn) {
 }
 
 /**
+ * The ordered timeline a turn carries, when it has one: assistant messages and joined steers
+ * in arrival order. A turn with none is a legacy turn, drawn from `interim`, `steers` and
+ * `reply` as it always was — its order was never recorded, so none is invented here.
+ */
+function timelineEntries(turn) {
+  if (!Array.isArray(turn.timeline)) return null;
+  const entries = turn.timeline.filter(
+    (entry) =>
+      entry &&
+      (entry.kind === "assistant" || entry.kind === "steer") &&
+      typeof entry.text === "string" &&
+      (entry.kind === "steer" || entry.text.trim()),
+  );
+  return entries.length ? entries : null;
+}
+
+/** The assistant text of the timeline, for the tick that only grows it. */
+function timelineTexts(turn) {
+  const entries = timelineEntries(turn);
+  return entries ? entries.map((entry) => (entry.kind === "assistant" ? entry.text : "")).join("\u0000") : "";
+}
+
+/**
+ * One assistant entry repainted in place: its node stays the one the tick before drew, so a
+ * growing answer costs one entry repainted, not the conversation rebuilt around it.
+ */
+function paintAssistantNode(node, entry, turn, isLastAssistant) {
+  node.dataset.text = entry.text || "";
+  const caretShown = Boolean(turn.streaming && isLastAssistant && !entry.interim);
+  node.dataset.caret = caretShown ? "1" : "";
+  node.replaceChildren();
+  if (entry.text) {
+    const body = renderMarkdown(entry.text);
+    node.appendChild(body);
+    if (caretShown) {
+      const caret = el("span", "caret");
+      caret.setAttribute("aria-hidden", "true");
+      const lastBlock = body.lastElementChild;
+      if (lastBlock && lastBlock.tagName === "P") lastBlock.append(caret);
+      else node.appendChild(caret);
+    }
+  } else if (caretShown) {
+    const caret = el("span", "caret");
+    caret.setAttribute("aria-hidden", "true");
+    node.appendChild(caret);
+  }
+}
+
+/** One timeline entry as a node: narration muted, an answer as an answer, a steer as a steer. */
+function timelineEntryNode(entry, turn, isLastAssistant) {
+  if (entry.kind === "steer") {
+    const node = steerNode(entry);
+    node.dataset.kind = "steer";
+    return node;
+  }
+  const node = el("div", entry.interim ? "turn-note note-body" : "turn-a note-body");
+  node.dataset.kind = "assistant";
+  node.dataset.interim = entry.interim ? "1" : "";
+  paintAssistantNode(node, entry, turn, isLastAssistant);
+  return node;
+}
+
+/** Every timeline entry as a node, in order. */
+function timelineNodes(turn) {
+  const entries = timelineEntries(turn) || [];
+  let lastAssistant = -1;
+  entries.forEach((entry, at) => {
+    if (entry.kind === "assistant") lastAssistant = at;
+  });
+  return entries.map((entry, at) => timelineEntryNode(entry, turn, at === lastAssistant));
+}
+
+/**
+ * The timeline repainted for a tick: only an assistant entry whose text moved is repainted,
+ * in its own node, so the steers and finished messages around it keep their nodes, their
+ * selection and the scroll. A change in the entries themselves rebuilds the container.
+ */
+function paintTimeline(wrap, turn) {
+  const container = wrap.querySelector(".turn-timeline");
+  if (!container) return;
+  const entries = timelineEntries(turn);
+  if (!entries) {
+    container.replaceChildren();
+    return;
+  }
+  let lastAssistant = -1;
+  entries.forEach((entry, at) => {
+    if (entry.kind === "assistant") lastAssistant = at;
+  });
+  const rebuilt =
+    container.children.length !== entries.length ||
+    entries.some((entry, at) => {
+      const node = container.children[at];
+      return (
+        !node ||
+        node.dataset.kind !== entry.kind ||
+        (entry.kind === "assistant" && (node.dataset.interim === "1") !== Boolean(entry.interim))
+      );
+    });
+  if (rebuilt) {
+    container.replaceChildren(...timelineNodes(turn));
+    return;
+  }
+  entries.forEach((entry, at) => {
+    if (entry.kind !== "assistant") return;
+    const node = container.children[at];
+    const caretShown = Boolean(turn.streaming && at === lastAssistant && !entry.interim);
+    if (node.dataset.text !== (entry.text || "") || node.dataset.caret !== (caretShown ? "1" : "")) {
+      paintAssistantNode(node, entry, turn, at === lastAssistant);
+    }
+  });
+}
+
+/**
  * The answer of one turn, drawn again from the text as it now reads. A run writes into this
  * element about ten times a second, so it is the one node that gets repainted on its own instead
  * of the card being rebuilt around it.
  */
 function paintAnswer(wrap, turn) {
+  if (timelineEntries(turn)) {
+    paintTimeline(wrap, turn);
+    return;
+  }
   paintInterim(wrap, turn);
   const answer = wrap.querySelector(".turn-a");
   if (!answer) return;
@@ -3300,14 +3418,22 @@ function turnNode(entry, turn, index) {
   // A connection error fits on this line; a longer reason is readable in full on hover.
   if (turn.error) status.title = turn.error;
   wrap.appendChild(status);
-  // What the run said on the way, above the answer: one block each, ruled apart, muted. It draws
-  // nothing at all on a run that answered in one message.
-  wrap.appendChild(el("div", "turn-interim"));
-  // What was steered into the run, in the order it arrived, ahead of the answer it shaped.
-  for (const steer of Array.isArray(turn.steers) ? turn.steers : []) wrap.appendChild(steerNode(steer));
-  // Always there, even before the answer has a word: an empty one draws nothing, and having it
-  // from the start means a growing answer is one element to fill, not a node to add.
-  wrap.appendChild(el("div", "turn-a note-body"));
+  if (timelineEntries(turn)) {
+    // The run's messages and what was steered into it, in the order they arrived: a steer
+    // between two messages is drawn between them, not ahead of every answer.
+    const timeline = el("div", "turn-timeline");
+    timeline.replaceChildren(...timelineNodes(turn));
+    wrap.appendChild(timeline);
+  } else {
+    // What the run said on the way, above the answer: one block each, ruled apart, muted. It draws
+    // nothing at all on a run that answered in one message.
+    wrap.appendChild(el("div", "turn-interim"));
+    // What was steered into the run, in the order it arrived, ahead of the answer it shaped.
+    for (const steer of Array.isArray(turn.steers) ? turn.steers : []) wrap.appendChild(steerNode(steer));
+    // Always there, even before the answer has a word: an empty one draws nothing, and having it
+    // from the start means a growing answer is one element to fill, not a node to add.
+    wrap.appendChild(el("div", "turn-a note-body"));
+  }
   paintAnswer(wrap, turn);
   return wrap;
 }
@@ -3463,6 +3589,7 @@ function withdrawnTurn(turn) {
 /** What a turn draws besides its answer. A turn that changes here has to be redrawn whole. */
 function turnShape(turn) {
   const notes = Array.isArray(turn.interim) ? turn.interim : [];
+  const timeline = timelineEntries(turn);
   return [
     turn.text,
     turn.status,
@@ -3474,6 +3601,15 @@ function turnShape(turn) {
     turn.error,
     notes.length,
     notes.join("\u0000"),
+    // The timeline's shape, not its words: an assistant entry growing is the tick
+    // `paintTimeline` answers, and only a new, moved or re-marked entry redraws the turn.
+    JSON.stringify(
+      timeline
+        ? timeline.map((entry) =>
+            entry.kind === "steer" ? entry : { kind: "assistant", interim: Boolean(entry.interim) },
+          )
+        : null,
+    ),
   ].join("\u0000");
 }
 
@@ -3584,39 +3720,73 @@ function paintThread(entry, data) {
   // Reading position: an answer growing under someone who is already at the bottom keeps them
   // there; someone who scrolled up to read is left where they are.
   const atBottom = entry.scroll.scrollHeight - entry.scroll.scrollTop - entry.scroll.clientHeight < 24;
-  // A reply arriving in deltas would otherwise rebuild the whole conversation ten times a second,
-  // taking the column's scroll and any selection being read with it. While nothing but an answer
-  // moves, only that answer is repainted.
-  const drawn = entry.turnNodes ?? (entry.turnNodes = []);
-  const settled =
-    drawn.length === rows.length && rows.every(({ turn }, at) => turnShape(turn) === turnShape(drawn[at].turn));
-  if (settled) {
-    // The run writes into the turn it was asked about, which is not always the last one: a message
-    // queued behind the run sits after it, and the answer under it keeps arriving while it waits.
-    const moved = rows.findIndex(({ turn }, at) => {
-      const before = drawn[at].turn;
-      return (
-        turn.reply !== before.reply ||
-        (turn.interim ?? []).join("\u0000") !== (before.interim ?? []).join("\u0000") ||
-        Boolean(turn.streaming) !== Boolean(before.streaming)
-      );
-    });
-    if (moved >= 0) {
-      paintAnswer(drawn[moved].node, rows[moved].turn);
-      drawn[moved].turn = { ...rows[moved].turn };
-    }
-  } else if (entry.thread.querySelector(".turn-edit")) {
-    // Someone is rewriting a queued message. Rebuilding the conversation under the field would take
-    // the words being typed with it, so the paint is held rather than dropped: the editor replays it when
-    // it closes, and the next broadcast draws the turn once the edit is done.
-    entry.threadHeldBack = true;
-  } else {
-    const nodes = rows.map(({ turn, index }) => turnNode(entry, turn, index));
-    entry.thread.classList.remove("defer-turn-layout");
-    entry.thread.replaceChildren(...nodes);
-    deferOldTurns(entry.thread);
-    entry.turnNodes = rows.map(({ turn }, at) => ({ turn: { ...turn }, node: nodes[at] }));
+  // One reconciliation pass, keyed by the daemon's own turn index. A withdrawn turn is filtered
+  // out of the rows above, so a row's place on screen is no longer the turn it draws: matching by
+  // that place would hand every later row the node — and the captured index its edit and withdraw
+  // acts submit — of the turn before it. A reply arriving in deltas would otherwise rebuild the
+  // whole conversation ten times a second, taking the column's scroll and any selection being
+  // read with it, so a turn whose shape did not move is repainted in place instead.
+  const reset = entry.turnNodes === undefined;
+  const drawn = reset ? [] : entry.turnNodes;
+  // An explicit reset (an editor closing, a failed save) forgets the cache so the next paint trusts
+  // nothing drawn: the old rows go first, or the fresh ones would append beside them.
+  if (reset) entry.thread.replaceChildren();
+  const byIndex = new Map();
+  for (const item of drawn) {
+    if (item && typeof item.index === "number" && !byIndex.has(item.index)) byIndex.set(item.index, item);
   }
+  let kept = false;
+  const next = [];
+  for (const { turn, index } of rows) {
+    const before = byIndex.get(index);
+    const node = before?.node;
+    if (before?.turn && node && turnShape(turn) === turnShape(before.turn)) {
+      // Nothing but the answer moved — or nothing moved at all. An answer delta is painted before
+      // the snapshot advances, or the snapshot would carry text the DOM never showed and every
+      // later delta would read as already drawn. The run writes into the turn it was asked about,
+      // which is not always the last one, so this runs for whichever row moved.
+      const answerMoved =
+        turn.reply !== before.turn.reply ||
+        (turn.interim ?? []).join("\u0000") !== (before.turn.interim ?? []).join("\u0000") ||
+        timelineTexts(turn) !== timelineTexts(before.turn) ||
+        Boolean(turn.streaming) !== Boolean(before.turn.streaming);
+      if (answerMoved) paintAnswer(node, turn);
+      next.push({ index, turn: { ...turn }, node });
+      continue;
+    }
+    if (before && node && node.querySelector?.(".turn-edit")) {
+      // Someone is rewriting this queued message. Redrawing it would take the words being typed
+      // with it, so its paint is held rather than dropped: the snapshot stays where it was, so the
+      // replay when the editor closes — and the next paint after it — still sees the change to
+      // draw. Other turns update normally in the meantime.
+      kept = true;
+      next.push({ index, turn: before.turn, node });
+      continue;
+    }
+    const fresh = turnNode(entry, turn, index);
+    if (before && node) node.replaceWith(fresh);
+    else entry.thread.appendChild(fresh);
+    next.push({ index, turn: { ...turn }, node: fresh });
+  }
+  if (kept) entry.threadHeldBack = true;
+  const keptNodes = new Set(next.map((one) => one.node));
+  for (const item of drawn) {
+    if (item?.node && !keptNodes.has(item.node)) item.node.remove?.();
+  }
+  // Surviving nodes keep their place unless the order actually moved: lifting every row to
+  // re-append it would take a reader's selection with it.
+  const desired = next.map((one) => one.node);
+  const current = entry.thread.children ? Array.from(entry.thread.children) : [];
+  if (current.length !== desired.length || current.some((one, at) => one !== desired[at])) {
+    entry.thread.replaceChildren(...desired);
+  }
+  // A conversation that gained or lost a turn re-lays its old turns so their heights are
+  // remembered again; a turn redrawn in place leaves the rest's heights standing.
+  if (rows.length !== drawn.length) {
+    entry.thread.classList.remove("defer-turn-layout");
+    deferOldTurns(entry.thread);
+  }
+  entry.turnNodes = next;
   if (!firstPaint && !fresh && !(Boolean(last?.streaming) && atBottom)) return;
   // The first paint opens the conversation at the bottom, and the pin holds it there through the
   // drawings and the fitting that land after this frame. A card created empty opens the same way when
@@ -4808,6 +4978,7 @@ function cardChanged(before, after) {
       old.status !== turn.status ||
       old.reply !== turn.reply ||
       JSON.stringify(old.images ?? null) !== JSON.stringify(turn.images ?? null) ||
+      JSON.stringify(old.timeline ?? null) !== JSON.stringify(turn.timeline ?? null) ||
       (old.interim ?? []).join("\u0000") !== (turn.interim ?? []).join("\u0000")
     );
   });
