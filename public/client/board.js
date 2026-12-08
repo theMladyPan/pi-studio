@@ -526,6 +526,7 @@ function toggleHeaderMenu(btn, menu, up = false) {
   closePick();
   if (!opening) return;
   menu.hidden = false;
+  if (menu === newMenu) newMenuGeneration++;
   btn.setAttribute("aria-expanded", "true");
   placeHeaderMenu(menu, btn, up);
   menu.querySelector("button")?.focus();
@@ -536,12 +537,19 @@ housekeepingBtn.addEventListener("click", () => toggleHeaderMenu(housekeepingBtn
 toolboxBtn.addEventListener("click", () => toggleHeaderMenu(toolboxBtn, toolboxMenu));
 newThreadBtn.addEventListener("click", () => toggleHeaderMenu(newThreadBtn, newMenu, true));
 
+// The buttons a keyboard may travel to: a hidden row's press, like the shell run while its box is put
+// away, and a disabled one, are not stops on the way, or Up/Down/End would land where nothing shows.
+function focusableMenuItems(menu) {
+  return [...menu.querySelectorAll("button")].filter((item) => !item.disabled && !item.hidden && !item.closest("[hidden]"));
+}
+
 for (const { menu } of headerMenus) {
   menu.addEventListener("keydown", (event) => {
     // Typing a command in the `+` menu's own field is not menu travel: the arrows stay in the words.
     if (event.target.closest("input, textarea")) return;
-    const items = [...menu.querySelectorAll("button")];
+    const items = focusableMenuItems(menu);
     const at = items.indexOf(document.activeElement);
+    if (!items.length && event.key !== "Tab") return;
     if (event.key === "ArrowDown" || event.key === "ArrowUp") {
       event.preventDefault();
       const step = event.key === "ArrowDown" ? 1 : -1;
@@ -15918,12 +15926,40 @@ function editCardWhenDrawn(id) {
 }
 
 /**
+ * Opens of the `+` menu, counted so a shell run that is still in flight knows whether the menu it was
+ * started from is still the menu on screen: closing and reopening the menu is a new interaction, and
+ * its completion must neither clear the draft nor shut the menu the human has since opened.
+ */
+let newMenuGeneration = 0;
+
+/** Whether a finished shell run is still the interaction the human is in: same menu opening, and the
+ * field still holds the very draft that was submitted, so nothing newer is erased or shut away. */
+function shellRunIsCurrent(generation, draft) {
+  return generation === newMenuGeneration && shellInput.value === draft;
+}
+
+/** Shut only the `+` menu, leaving a menu the human opened in the meantime — the View menu among
+ * them — standing. A run that has wandered off its interaction does not reach here at all. */
+function closeNewMenu() {
+  if (newMenu.hidden) return;
+  const heldFocus = newMenu.contains(document.activeElement);
+  newMenu.hidden = true;
+  newThreadBtn.setAttribute("aria-expanded", "false");
+  shellBox.hidden = true;
+  if (heldFocus) newThreadBtn.focus();
+}
+
+/**
  * The `+` menu's shell row, run from the board folder: no card is named, so the daemon answers
  * from the board's own folder and the output lands as a card. An explicit run only, by the run
- * press or Enter, and the resulting card is centred the way a thread is found.
+ * press or Enter, and the resulting card is centred the way a thread is found. What finishes is
+ * settled against the draft and the menu opening it started from: a draft the human has since
+ * rewritten is neither cleared nor shut away with its menu.
  */
 async function runShellCommand() {
-  const command = shellInput.value.trim();
+  const generation = newMenuGeneration;
+  const draft = shellInput.value;
+  const command = draft.trim();
   if (!command) {
     hintLine("nothing to run", true);
     return;
@@ -15946,13 +15982,15 @@ async function runShellCommand() {
         : ran.exitCode === null || ran.exitCode === undefined
           ? "the command did not start"
           : `exit ${ran.exitCode}`;
-      closeHeaderMenus();
+      if (shellRunIsCurrent(generation, draft)) closeNewMenu();
       if (ran.cardId) focusCardWhenDrawn(ran.cardId);
       hintLine(`${why} · ${lastSaid(ran.output)}`, true);
       return;
     }
-    shellInput.value = "";
-    closeHeaderMenus();
+    if (shellRunIsCurrent(generation, draft)) {
+      shellInput.value = "";
+      closeNewMenu();
+    }
     if (ran.cardId) focusCardWhenDrawn(ran.cardId);
     hintLine(`!${command.slice(0, 32)} · on the board`, false);
   } catch (error) {
@@ -15997,6 +16035,8 @@ document.getElementById("runCommandBtn").addEventListener("click", () => {
 shellRunBtn.addEventListener("click", () => void runShellCommand());
 shellInput.addEventListener("keydown", (event) => {
   if (event.key === "Enter") {
+    // Candidate selection belongs to the IME, including browsers that report it as key code 229.
+    if (event.isComposing || event.keyCode === 229) return;
     event.preventDefault();
     void runShellCommand();
   }

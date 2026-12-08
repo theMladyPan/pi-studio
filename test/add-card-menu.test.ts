@@ -103,6 +103,31 @@ test("only the internal option, never the body, leaves a note blank at the servi
 	assert.equal((written.card as any).markdown, "");
 });
 
+test("the internal option leaves only an exactly empty, unkeyed note blank", () => {
+	// A missing or non-string body, and whitespace alone, keep the old refusal even with the option.
+	for (const body of [{}, { markdown: 42 }, { markdown: null }, { markdown: "   " }]) {
+		assert.throws(
+			() => noteOnBoard(board, body, { allowEmpty: true }),
+			(error: any) => error.status === 400 && error.message === "empty note",
+			JSON.stringify(body),
+		);
+	}
+	// A keyed blank would clear the card it names, so it is refused and the card keeps its words.
+	const keyed = noteOnBoard(board, { markdown: "held words", key: "blank-guard" });
+	assert.throws(
+		() => noteOnBoard(board, { markdown: "", key: "blank-guard" }, { allowEmpty: true }),
+		(error: any) => error.status === 400 && error.message === "empty note",
+	);
+	assert.equal(board.cards.get(keyed.cardId).markdown, "held words");
+	// The human route is bound the same way: no markdown at all is not an empty card.
+	return (async () => {
+		const { res } = fakeRes();
+		await onNote(fakeReq({}), res, board, { human: true });
+		assert.equal(res.status, 400);
+		assert.equal(res.body, "empty note");
+	})();
+});
+
 // --------------------------------------------------------------- end to end
 
 test("a booted daemon leaves a human blank note on the board", async () => {
@@ -208,4 +233,132 @@ test("upward placement keeps the menu above the corner button and on screen", ()
 	const clipped = menu();
 	place(clipped, anchor({ left: 50, top: 80, bottom: 120 }), true);
 	assert.equal(clipped.style.top, "12px");
+});
+
+test("menu travel skips hidden and disabled buttons, including the put-away shell run", () => {
+	const start = BOARD_SOURCE.indexOf("function focusableMenuItems(");
+	const end = BOARD_SOURCE.indexOf("for (const { menu } of headerMenus)");
+	assert.ok(start >= 0 && end > start, "the travel list is not marked off");
+	const focusable = (new Function(`${BOARD_SOURCE.slice(start, end)}\nreturn focusableMenuItems;`) as any)() as (menu: any) => any[];
+	const button = (extra: Record<string, unknown> = {}) => ({ disabled: false, hidden: false, closest: () => null, ...extra });
+	// The run press sits in the shell row: while the row is hidden its closest hidden ancestor holds it.
+	let shellShown = false;
+	const shellRun = button({ closest: (selector: string) => (selector === "[hidden]" && !shellShown ? { hidden: true } : null) });
+	const items = [button(), button({ hidden: true }), button({ disabled: true }), shellRun, button()];
+	const menu = { querySelectorAll: () => items };
+	assert.deepEqual(focusable(menu), [items[0], items[4]], "a hidden row's run press is a travel stop");
+	shellShown = true;
+	assert.deepEqual(focusable(menu), [items[0], shellRun, items[4]], "the shown run press is not a travel stop");
+	assert.ok(BOARD_SOURCE.includes("const items = focusableMenuItems(menu);"), "menu travel does not use the filtered list");
+});
+
+test("Enter in the shell field does not submit while the IME is composing", () => {
+	const start = BOARD_SOURCE.indexOf('shellInput.addEventListener("keydown"');
+	const end = BOARD_SOURCE.indexOf("/**\n * The sheet that is up");
+	assert.ok(start >= 0 && end > start, "the shell key handler is not marked off");
+	let handler: ((event: any) => void) | undefined;
+	const input = { addEventListener: (_kind: string, fn: (event: any) => void) => { handler = fn; } };
+	let runs = 0;
+	(new Function("shellInput", "runShellCommand", BOARD_SOURCE.slice(start, end)) as any)(input, () => { runs++; });
+	assert.ok(handler, "the shell field listens for no keys");
+	const press = (event: Record<string, unknown>) => {
+		let prevented = 0;
+		handler!({ preventDefault: () => prevented++, ...event });
+		return prevented;
+	};
+	assert.equal(press({ key: "Enter", isComposing: true }), 0, "a composing Enter is prevented");
+	assert.equal(press({ key: "Enter", keyCode: 229 }), 0, "a 229 Enter is prevented");
+	assert.equal(runs, 0, "the IME submitted the command");
+	assert.equal(press({ key: "Enter" }), 1, "a plain Enter does not submit");
+	assert.equal(runs, 1, "a plain Enter does not submit the command");
+	assert.equal(press({ key: "a" }), 0, "another key is prevented");
+	assert.equal(runs, 1, "another key submitted the command");
+});
+
+test("a finished shell run settles only its own draft and its own menu", async () => {
+	const runStart = BOARD_SOURCE.indexOf("let newMenuGeneration");
+	const runEnd = BOARD_SOURCE.indexOf("function focusCardWhenDrawn");
+	const toggleStart = BOARD_SOURCE.indexOf("function toggleHeaderMenu(");
+	const toggleEnd = BOARD_SOURCE.indexOf('viewBtn.addEventListener("click"');
+	assert.ok(runStart >= 0 && runEnd > runStart && toggleStart >= 0 && toggleEnd > toggleStart, "the shell run is not marked off");
+	const setup = (ran: Record<string, unknown>) => {
+		const input = { value: "ls -la" };
+		const runBtn = { disabled: false };
+		const shellBox = { hidden: true };
+		const expiry = { value: false };
+		const shown: string[] = [];
+		const newMenu: any = {
+			hidden: true,
+			querySelector: () => ({ focus() {} }),
+			contains: () => true,
+			setAttribute() {},
+		};
+		const corner: any = { setAttribute() {}, focus() { expiry.value = true; } };
+		let resolveFetch!: (value: any) => void;
+		let closedAll = 0;
+		const api = (new Function(
+			"shellInput", "shellRunBtn", "newMenu", "shellBox", "newThreadBtn", "document", "fetch", "checkResponse", "hintLine", "focusCardWhenDrawn", "lastSaid", "auth", "closeHeaderMenus", "shownConfig", "closePick", "placeHeaderMenu",
+			`${BOARD_SOURCE.slice(runStart, runEnd)}\n${BOARD_SOURCE.slice(toggleStart, toggleEnd)}\nreturn { runShellCommand, toggleHeaderMenu };`,
+		) as any)(
+			input, runBtn, newMenu, shellBox, corner,
+			{ activeElement: {} },
+			() => new Promise((resolve) => { resolveFetch = resolve; }),
+			async () => {},
+			(line: string) => shown.push(line),
+			() => {},
+			(output: unknown) => String(output ?? ""),
+			"token=fake",
+			() => { closedAll++; newMenu.hidden = true; shellBox.hidden = true; },
+			() => {}, () => {}, () => {},
+		) as { runShellCommand: () => Promise<void>; toggleHeaderMenu: (btn: any, menu: any, up?: boolean) => void };
+		return {
+			api, input, runBtn, shellBox, newMenu, corner,
+			finish: () => resolveFetch({ json: async () => ran }),
+			closedAll: () => closedAll,
+			resetClosedAll: () => { closedAll = 0; },
+		};
+	};
+
+	// The run's own interaction: the draft is cleared and only the `+` menu shuts.
+	{
+		const { api, input, shellBox, newMenu, finish, closedAll, resetClosedAll } = setup({ exitCode: 0, cardId: "card-1", output: "ok" });
+		api.toggleHeaderMenu({ setAttribute() {} }, newMenu, true);
+		assert.equal(newMenu.hidden, false, "the + menu did not open");
+		const pending = api.runShellCommand();
+		resetClosedAll();
+		finish();
+		await pending;
+		assert.equal(input.value, "", "the submitted draft was not cleared");
+		assert.equal(newMenu.hidden, true, "the + menu was not shut");
+		assert.equal(shellBox.hidden, true, "the shell row was not put away");
+		assert.equal(closedAll(), 0, "completion shut every header menu");
+	}
+
+	// A draft rewritten while the run was in flight is neither cleared nor shut away.
+	{
+		const { api, input, newMenu, finish } = setup({ exitCode: 0, cardId: "card-1", output: "ok" });
+		api.toggleHeaderMenu({ setAttribute() {} }, newMenu, true);
+		const pending = api.runShellCommand();
+		input.value = "pwd";
+		finish();
+		await pending;
+		assert.equal(input.value, "pwd", "a newer draft was erased");
+		assert.equal(newMenu.hidden, false, "the + menu was shut under a newer draft");
+	}
+
+	// Closing and reopening the `+` menu while pending is a new interaction: it stays open.
+	{
+		const { api, input, newMenu, finish } = setup({ exitCode: 0, cardId: "card-1", output: "ok" });
+		const corner = { setAttribute() {} };
+		api.toggleHeaderMenu(corner, newMenu, true);
+		const pending = api.runShellCommand();
+		api.toggleHeaderMenu(corner, newMenu, true); // shut
+		assert.equal(newMenu.hidden, true, "the + menu did not shut");
+		api.toggleHeaderMenu(corner, newMenu, true); // the human's new opening
+		assert.equal(newMenu.hidden, false, "the + menu did not reopen");
+		finish();
+		await pending;
+		assert.equal(newMenu.hidden, false, "completion shut a reopened menu");
+		assert.equal(input.value, "ls -la", "completion cleared a reopened menu's draft");
+	}
 });

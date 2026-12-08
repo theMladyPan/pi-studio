@@ -1336,7 +1336,7 @@
   .header-menu .new-shell { display: flex; flex-direction: column; gap: 6px; padding: 6px 6px 4px; border-top: 1px solid var(--border); }
   .header-menu .new-shell[hidden] { display: none; }
   .header-menu .new-shell label { color: var(--muted); font-size: 11px; }
-  .header-menu .new-shell input { font: 12px var(--mono); color: var(--text); background: #0d1117;
+  .header-menu .new-shell input { font: 12px var(--mono); color: var(--text); background: var(--studio-color-page);
     border: 1px solid var(--border); border-radius: 6px; padding: 6px 8px; }
   .header-menu .new-shell input:focus { outline: none; border-color: var(--accent-dim); }
   .header-menu .new-shell button { justify-content: center; }
