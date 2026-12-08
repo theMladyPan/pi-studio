@@ -1,4 +1,4 @@
-import { randomUUID } from "node:crypto";
+import { randomBytes, randomUUID } from "node:crypto";
 import { lstatSync, mkdirSync, readdirSync, readFileSync, renameSync, rmdirSync, writeFileSync } from "node:fs";
 import { rm } from "node:fs/promises";
 import { homedir } from "node:os";
@@ -7,7 +7,7 @@ import { log } from "./logs.ts";
 
 const DAY = 24 * 60 * 60 * 1000;
 const SWEEP_INTERVAL = 15 * 60 * 1000;
-const BOOT = /^daemon-([1-9]\d*)-[a-f0-9-]{36}$/;
+const BOOT = /^d([1-9]\d*)-[a-f0-9]{12}$/;
 const THREAD = /^[a-z0-9][a-z0-9-]{0,99}$/i;
 const TOMBSTONE = /^\.sweep-[a-f0-9-]{36}$/;
 
@@ -69,8 +69,10 @@ export const isolateAgentProcessGroup = process.platform !== "win32";
 
 /** One namespace per daemon boot. The parent is a trusted setting, never a path supplied by a thread. */
 export function makeAgentScratch(root: string, { now = Date.now, processGone = gone, canSweep = isolateAgentProcessGroup } = {}) {
-	const boot = `daemon-${process.pid}-${randomUUID()}`;
+	// Keep this component short: some tools put Unix sockets in TMPDIR.
+	const boot = `d${process.pid}-${randomBytes(6).toString("hex")}`;
 	const own = join(root, boot);
+	let initialized = false;
 	const removing = new Set<string>();
 	const checkedThread = (thread: string) => {
 		if (!THREAD.test(thread)) throw new Error("invalid Studio thread ID for scratch");
@@ -115,7 +117,12 @@ export function makeAgentScratch(root: string, { now = Date.now, processGone = g
 	return {
 		prepare(thread: string) {
 			const dir = checkedThread(thread);
-			for (const path of [root, own, dir]) ensurePrivateDirectory(path);
+			ensurePrivateDirectory(root);
+			if (!initialized) {
+				mkdirSync(own, { mode: 0o700 });
+				initialized = true;
+			}
+			for (const path of [own, dir]) ensurePrivateDirectory(path);
 			const tmp = join(dir, "tmp");
 			const large = join(dir, "large");
 			for (const path of [tmp, large]) ensurePrivateDirectory(path);

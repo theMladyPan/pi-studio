@@ -311,6 +311,7 @@ test("a child with no tree of its own is given one before it starts", async () =
 		const scratch = JSON.parse(readFileSync(join(stub.cwdFile, "..", "scratch.json"), "utf8"));
 		assert.ok(scratch.tmp.endsWith(join(thread.id, "tmp")) && existsSync(scratch.tmp));
 		assert.ok(scratch.large.endsWith(join(thread.id, "large")) && existsSync(scratch.large));
+		if (process.platform !== "win32") assert.equal(process.kill(-started.pid, 0), true);
 		const at = started.spawnargs.indexOf("--append-system-prompt");
 		assert.ok(started.spawnargs[at + 1].includes(`TMPDIR=${JSON.stringify(scratch.tmp)}`));
 	} finally {

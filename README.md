@@ -158,7 +158,9 @@ Studio gives every agent a private scratch directory under
 Studio uses it instead of `~/.cache`. To put scratch on another disk, set
 `PI_STUDIO_AGENT_SCRATCH_ROOT` to an absolute path in the daemon's environment. Studio creates
 that directory if needed. If it already exists, it must belong to the daemon's user and must not
-be accessible to other users.
+be accessible to other users. Keep the root on a local filesystem. Do not share it between hosts
+or containers with separate process namespaces. Use a short path if a tool creates Unix sockets
+under `TMPDIR`.
 
 Agents get `TMPDIR` for ordinary temporary files and `PI_STUDIO_LARGE_TMP` for bulky build output,
 downloads, and test fixtures. Tools that ignore those variables need explicit output paths. Save
