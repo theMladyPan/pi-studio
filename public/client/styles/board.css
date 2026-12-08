@@ -256,19 +256,28 @@
   .turn + .turn { border-top: 1px dashed #21262d; padding-top: 8px; }
   .turn-q { color: #f0e6d2; background: #2a2415; border-left: 3px solid #d29922;
     padding: 6px 9px; border-radius: 4px; white-space: pre-wrap; font-size: 13px; }
-  /* A message the child has not been told yet waits behind the run as a draft: dashed, dimmer, and on a
-     line that says so. The one the agent already has is the solid bubble the conversation is made of. */
-  .turn.queued .turn-q { background: #1c1a12; border-left-style: dashed; color: #cbbf9f; }
+  /* A message the child has not been told yet waits behind the run as a draft: dimmer text and a subdued
+     solid border say so, and a slow sweep crosses the bubble's background alone — never its text, its
+     editor, or its controls. The one the agent already has is the solid bubble the conversation is made of. */
+  .turn.queued .turn-q { color: var(--muted); border-left: 3px solid var(--border-bright);
+    background-color: #1c1a12;
+    background-image: linear-gradient(100deg, transparent 0%, var(--studio-color-warning-subtle) 45%, var(--studio-color-warning-subtle) 55%, transparent 100%);
+    background-size: 200% 100%; background-repeat: no-repeat;
+    animation: queued-sweep 4s linear infinite; }
+  /* One pass in the first 30% of the 4s cycle (~1.2s, left to right), then the rest of the cycle at rest. */
+  @keyframes queued-sweep {
+    0% { background-position: 120% 0; }
+    30% { background-position: -20% 0; }
+    100% { background-position: -20% 0; }
+  }
+  .turn.queued[data-editing] .turn-q { animation: none; }
+  @media (prefers-reduced-motion: reduce) { .turn.queued .turn-q { animation: none; } }
   .turn-status { font: 11px var(--mono); color: var(--muted); text-transform: uppercase;
     letter-spacing: .5px; display: flex; align-items: center; gap: 6px; }
-  .turn-status.answered { color: var(--green); }
   .turn-status.stopped { color: #f85149; }
-  .turn-status.sent { color: var(--accent); }
-  .turn-status.queued { color: #d29922; }
   /* Words steered into the run while it was going: drawn on the turn the run answers, ahead of its
      reply, in the accent's colour so they read as an interruption of that run and not as a new ask. */
   .turn-steer { display: flex; flex-direction: column; gap: 3px; }
-  .turn-steer-label { font: 11px var(--mono); color: var(--accent); text-transform: uppercase; letter-spacing: .5px; }
   .turn-steer-q { color: #f0e6d2; background: rgba(88,166,255,.08); border-left: 3px solid var(--accent);
     padding: 6px 9px; border-radius: 4px; white-space: pre-wrap; font-size: 13px; }
   /* What a waiting message may still be given: its words rewritten, or itself taken back. */

@@ -323,11 +323,13 @@ class Element {
 	#text = "";
 	tag: string;
 	className = "";
+	title = "";
 	parent: Element | null = null;
 	offsetHeight = 0;
 	scrollHeight = 0;
 	scrollTop = 0;
 	clientHeight = 0;
+	style: Record<string, string> = {};
 	constructor(tag: string) {
 		this.tag = tag;
 	}
@@ -347,6 +349,8 @@ class Element {
 		if (at >= 0) this.parent.children.splice(at, 1);
 		this.parent = null;
 	}
+	focus() {}
+	setSelectionRange(_start: number, _end: number) {}
 	get classList() {
 		const classes = new Set(this.className.split(/\s+/).filter(Boolean));
 		return {
@@ -479,7 +483,7 @@ test("the client draws timeline entries in order, and legacy turns as before", (
 		(timeline?.children ?? []).map((child) => [child.className, child.textContent]),
 		[
 			["turn-note note-body", "first message."],
-			["turn-steer", "steered into the runsteer words"],
+			["turn-steer", "steer words"],
 			["turn-a note-body", "final answer"],
 		],
 	);
@@ -497,9 +501,127 @@ test("the client draws timeline entries in order, and legacy turns as before", (
 	assert.equal(legacy.querySelector(".turn-timeline"), null, "a legacy turn drew a timeline");
 	assert.deepEqual(
 		legacy.children.map((child) => child.className),
-		["turn-q", "turn-status answered", "turn-interim", "turn-steer", "turn-a note-body"],
+		["turn-q", "turn-interim", "turn-steer", "turn-a note-body"],
 		"the legacy turn's drawing changed",
 	);
+});
+
+test("quiet message states: sent, answered and steer draw no label, stopped keeps its reason", () => {
+	const { turnNode } = loadClient();
+	const entry = { id: "t-order" };
+	const draw = (turn: any) => turnNode(entry, turn, 0);
+
+	const sent = draw({ text: "a question", status: "sent", mode: "queue", streaming: true, reply: "hel" });
+	assert.equal(sent.querySelector(".turn-status"), null, "a sent turn drew a status row");
+	assert.ok(!sent.textContent.includes("sent to the agent"), "a sent turn still said sent to the agent");
+
+	const steered = draw({ text: "a question", status: "sent", mode: "steer", streaming: true, reply: "hel" });
+	assert.equal(steered.querySelector(".turn-status"), null, "a steered turn drew a status row");
+	assert.ok(!steered.textContent.includes("steered into the run"), "a steered turn still said steered into the run");
+
+	const answered = draw({ text: "a question", status: "answered", mode: "queue", streaming: false, reply: "an answer" });
+	assert.equal(answered.querySelector(".turn-status"), null, "an answered turn drew a status row");
+	assert.ok(!answered.textContent.includes("answered"), "an answered turn still said answered");
+
+	const timeline = draw({
+		text: "a question",
+		status: "answered",
+		mode: "queue",
+		streaming: false,
+		timeline: [{ kind: "steer", text: "steer words", at: 1 }],
+	});
+	assert.equal(timeline.querySelector(".turn-steer-label"), null, "a steer entry drew its label");
+	assert.equal(timeline.querySelector(".turn-steer")?.textContent, "steer words");
+
+	const queued = draw({ text: "queued words", status: "queued", mode: "queue", streaming: false });
+	const queuedStatus = queued.querySelector(".turn-status");
+	assert.ok(queuedStatus, "a queued turn drew no status row for its controls");
+	assert.equal(queued.querySelector(".turn-label"), null, "a queued turn drew waiting copy");
+	assert.deepEqual(queuedStatus.children.map((child) => child.className), ["turn-acts"], "the queued row holds more than its controls");
+	assert.deepEqual(queuedStatus.children[0].children.map((child) => child.textContent), ["edit", "\u00d7"], "the queued controls changed");
+	assert.ok(!queued.textContent.includes("waits for the run"), "a queued turn still said it waits for the run");
+
+	const stopped = draw({ text: "a question", status: "stopped", mode: "queue", streaming: false, error: "boom" });
+	const stoppedStatus = stopped.querySelector(".turn-status");
+	assert.ok(stoppedStatus, "a stopped turn drew no status row");
+	assert.equal(stoppedStatus.textContent, "stopped \u00b7 boom", "a stopped turn lost its reason");
+	assert.equal(stoppedStatus.title, "boom");
+
+	const stoppedBare = draw({ text: "a question", status: "stopped", mode: "queue", streaming: false });
+	assert.equal(stoppedBare.querySelector(".turn-status")?.textContent, "stopped");
+});
+
+test("queued edit and withdraw act on the daemon index, not the screen row", async () => {
+	const { entry, paint } = paintSetup();
+	paint([withdrawn(queuedTurn("A words")), queuedTurn("B words"), queuedTurn("C words")]);
+	assert.deepEqual(entry.turnNodes.map((one: any) => one.index), [1, 2]);
+	const [bRow, cRow] = entry.thread.children;
+	const acts = (row: any) => row.querySelector(".turn-acts").children;
+	const click = (button: any) => (button.listeners.click as any)({ stopPropagation: () => {} });
+
+	const calls: any[] = [];
+	const holder = globalThis as any;
+	const realFetch = holder.fetch;
+	holder.fetch = async (url: string, init: any) => {
+		calls.push({ url, body: JSON.parse(init.body) });
+		return { ok: true, text: async () => "" };
+	};
+	holder.footNote = () => {};
+	holder.auth = "";
+	try {
+		click(acts(bRow)[1]);
+		await new Promise((resolve) => setTimeout(resolve, 0));
+		assert.deepEqual(calls.map((call) => [call.url.includes("/message/drop"), call.body]), [[true, { cardId: "t-order", turn: 1 }]], "withdraw submitted the screen row instead of the daemon turn");
+	} finally {
+		holder.fetch = realFetch;
+		delete holder.footNote;
+		delete holder.auth;
+	}
+
+	click(acts(cRow)[0]);
+	const editor = cRow.querySelector(".turn-edit");
+	assert.ok(editor, "edit on the C row opened no editor");
+	assert.equal(editor.value, "C words", "edit opened the wrong turn's words");
+	assert.equal(cRow.dataset.editing, "1");
+	assert.equal(bRow.querySelector(".turn-edit"), null, "edit opened an editor on the B row");
+});
+
+test("an answer-only tick keeps the queued bubble node, so its sweep does not restart", () => {
+	const { entry, paint } = paintSetup();
+	const streaming = { text: "first question", status: "sent", mode: "queue", streaming: true, reply: "v1" };
+	paint([streaming, queuedTurn("queued words")]);
+	const streamingNode = entry.thread.children[0];
+	const queuedNode = entry.thread.children[1];
+	paint([{ ...streaming, reply: "v2" }, queuedTurn("queued words")]);
+	assert.equal(entry.thread.children[0], streamingNode, "an answer-only tick rebuilt the streaming turn");
+	assert.equal(entry.thread.children[1], queuedNode, "an answer-only tick rebuilt the queued bubble and reset its sweep");
+	assert.ok(streamingNode.querySelector(".turn-a")?.textContent.includes("v2"));
+});
+
+test("the queued sweep is a background-only rule, off while editing and off under reduced motion", () => {
+	const css = readFileSync(new URL("../public/client/styles/board.css", import.meta.url), "utf8");
+	const queuedRule = css.match(/\.turn\.queued \.turn-q \{([^}]*)\}/)?.[1] ?? "";
+	assert.ok(queuedRule, "no .turn.queued .turn-q rule");
+	assert.ok(queuedRule.includes("color: var(--muted)"), "the queued bubble does not wear the muted text token");
+	assert.ok(queuedRule.includes("border-left: 3px solid"), "the queued border is not a solid one");
+	assert.ok(!queuedRule.includes("dashed"), "the queued border is still dashed");
+	assert.ok(!queuedRule.includes("opacity"), "the queued rule dims more than the bubble itself");
+	assert.ok(queuedRule.includes("background-image: linear-gradient"), "the sweep is not a background gradient");
+	assert.ok(queuedRule.includes("var(--studio-color-warning-subtle)"), "the sweep does not wear the shared warning tint token");
+	assert.ok(queuedRule.includes("animation: queued-sweep 4s"), "the sweep does not repeat on the approved 4-second cycle");
+
+	const keyframes = css.match(/@keyframes queued-sweep \{([\s\S]*?)\n  \}/)?.[1] ?? "";
+	assert.ok(keyframes, "no queued-sweep keyframes");
+	assert.ok(keyframes.includes("30%"), "the sweep pass is not the first ~1.2s of the 4s cycle");
+	assert.ok(keyframes.includes("100%"), "the sweep does not hold still for the rest of the cycle");
+	assert.ok(!/opacity|color|border/.test(keyframes), "the keyframes move more than the background");
+
+	assert.ok(css.includes(".turn.queued[data-editing] .turn-q { animation: none; }"), "the sweep still runs under the open editor");
+	assert.ok(css.includes("@media (prefers-reduced-motion: reduce) { .turn.queued .turn-q { animation: none; } }"), "reduced motion does not leave the queued bubble still");
+	assert.ok(!/\.turn\.queued \.turn-q::/.test(css), "the sweep is a pseudo-element over the text");
+	assert.ok(!/\.turn\.(sent|answered)[^{]*\{[^}]*animation:/.test(css), "a sent or answered turn animates");
+	assert.ok(!/\.turn-steer[^{]*\{[^}]*animation:/.test(css), "a steer animates");
+	assert.ok(!/\.turn\.queued \{[^}]*opacity/.test(css), "the whole queued turn is dimmed");
 });
 
 test("paintThread redraws only the changed turn, keeping the rest and an open editor", () => {

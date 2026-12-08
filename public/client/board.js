@@ -3328,8 +3328,7 @@ function paintAnswer(wrap, turn) {
   if (turn.reply) {
     const body = renderMarkdown(turn.reply);
     answer.appendChild(body);
-    // The caret is the only thing that says the text is still arriving: the status line says
-    // `sent` for a run that is going, which reads the same as one that has stalled.
+    // The caret is the only thing that says the text is still arriving.
     if (turn.streaming) {
       const caret = el("span", "caret");
       caret.setAttribute("aria-hidden", "true");
@@ -3343,18 +3342,6 @@ function paintAnswer(wrap, turn) {
     caret.setAttribute("aria-hidden", "true");
     answer.appendChild(caret);
   }
-}
-
-/**
- * What a turn's own line says. The two that matter read apart at a glance: a message the child has been
- * given is the one the run is working on, and a message waiting behind the run is a draft that can still
- * be changed.
- */
-function turnLabel(turn) {
-  if (turn.status === "answered") return "answered";
-  if (turn.status === "stopped") return turn.error ? `stopped · ${turn.error}` : "stopped";
-  if (turn.status === "sent") return turn.mode === "steer" ? "steered into the run" : "sent to the agent";
-  return "queued · waits for the run";
 }
 
 /**
@@ -3384,9 +3371,6 @@ function shotRow(images) {
  */
 function steerNode(steer) {
   const wrap = el("div", "turn-steer");
-  const label = el("span", "turn-steer-label");
-  label.textContent = "steered into the run";
-  wrap.appendChild(label);
   const words = el("div", "turn-steer-q");
   words.textContent = steer.text || "";
   wrap.appendChild(words);
@@ -3410,14 +3394,22 @@ function turnNode(entry, turn, index) {
     question.title = "press twice to rewrite this message";
     question.addEventListener("dblclick", () => startEditingTurn(entry, wrap, index));
   }
-  const status = el("div", `turn-status ${turn.status || "queued"}`);
-  const label = el("span", "turn-label");
-  label.textContent = turnLabel(turn);
-  status.appendChild(label);
-  if (turn.status === "queued") status.appendChild(queuedActs(entry, wrap, index));
-  // A connection error fits on this line; a longer reason is readable in full on hover.
-  if (turn.error) status.title = turn.error;
-  wrap.appendChild(status);
+  // Only a stopped turn and a queued one's controls earn a row: sent and answered say nothing, because
+  // the bubble and the answer say it, and a queued turn's dim bubble says it is still the human's to change.
+  // A stopped turn's reason is the one status a reader cannot read anywhere else.
+  if (turn.status === "stopped" || turn.status === "queued") {
+    const status = el("div", `turn-status ${turn.status || "queued"}`);
+    if (turn.status === "stopped") {
+      const label = el("span", "turn-label");
+      label.textContent = turn.error ? `stopped · ${turn.error}` : "stopped";
+      status.appendChild(label);
+    } else {
+      status.appendChild(queuedActs(entry, wrap, index));
+    }
+    // A connection error fits on this line; a longer reason is readable in full on hover.
+    if (turn.error) status.title = turn.error;
+    wrap.appendChild(status);
+  }
   if (timelineEntries(turn)) {
     // The run's messages and what was steered into it, in the order they arrived: a steer
     // between two messages is drawn between them, not ahead of every answer.
