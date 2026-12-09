@@ -16,6 +16,10 @@
 .commit{padding:0 10px 0 0;gap:4px;min-height:68px}.lanes{width:44px;height:68px;flex:none}.lanes path{fill:none;stroke-width:2}.lanes circle{stroke:white;stroke-width:1.5}.commit-meta{font-size:.73rem;color:var(--muted);display:flex;align-items:center;gap:6px;flex-wrap:wrap;font-family:ui-monospace,monospace}.ref{background:var(--tint);color:var(--accent);border-radius:5px;padding:1px 4px;font-weight:700}.diff{margin:0;padding:0;max-width:100%;overflow:auto;background:var(--surface);border:1px solid var(--line);border-radius:14px;font: .8rem/1.7 ui-monospace,monospace}.diff span{display:block;min-width:max-content;padding:0 11px}.add{background:var(--tint)}.del{background:var(--warm-bg)}
 @media (min-width:550px) and (min-height:540px){body{display:grid;place-items:center;min-height:100dvh;padding:14px}.app{height:min(820px,calc(100dvh - 28px));border:1px solid #c5d3c9;border-radius:27px;box-shadow:0 18px 46px #24372d22}}
 @media (max-width:390px){.bar{padding-inline:13px}.scroll{padding-inline:13px}.composer{padding-inline:9px}.row{gap:8px}.commit{gap:3px}.primary{padding-inline:12px}}
+.app{position:relative}.tabs{grid-template-columns:repeat(4,1fr)}.quick-launch,.wheel-action{-webkit-tap-highlight-color:transparent}.quick-launch{touch-action:none;user-select:none;-webkit-touch-callout:none}.quick-launch .tab-icon{padding-inline:13px;background:var(--ink);color:#fff}.quick-launch[aria-expanded=true]{position:relative;z-index:4;color:var(--accent)}.quick-launch[aria-expanded=true] .tab-icon{background:var(--accent)}
+.wheel{position:absolute;inset:0;z-index:3;overflow:hidden;background:linear-gradient(180deg,#1725218f,#172521eb);color:#fff;touch-action:none}.wheel[hidden]{display:none}.wheel::before{content:"";position:absolute;left:var(--cx);top:var(--cy);width:calc(2 * var(--radius));height:calc(2 * var(--radius));transform:translate(-50%,-50%);border:1px dashed #edf8ef55;border-radius:50%;clip-path:inset(0 0 50% 0);pointer-events:none}.wheel-guide{position:absolute;left:13px;right:13px;top:max(12px,calc(var(--cy) - var(--radius) - 117px));text-align:center;display:grid;gap:3px;pointer-events:none}.wheel-guide strong{font:500 1.65rem Georgia,serif}.wheel-guide span{font-size:.77rem;color:#dcefe7}.wheel-action{position:absolute;transform:translate(-50%,-50%);display:grid;justify-items:center;place-content:center;gap:3px;width:52px;min-height:53px;padding:4px 0;border:1px solid #d5e6db;background:var(--paper);color:var(--ink);border-radius:17px;font-size:.67rem;font-weight:720;box-shadow:0 6px 16px #13211b40}.wheel-action .icon{width:19px;height:19px}.wheel-action:hover,.wheel-action.is-target{background:#aee6c9;border-color:#aee6c9;outline:2px solid #aee6c980;outline-offset:3px}
+.quick-sheet{color:var(--ink);background:var(--paper);width:min(100%,458px);max-width:100%;max-height:min(78dvh,600px);position:fixed;inset:auto 0 0;margin:0 auto;border:1px solid var(--line);border-radius:23px 23px 0 0;padding:16px 16px calc(17px + env(safe-area-inset-bottom));box-shadow:0 -8px 40px #17252130;overflow:auto}.quick-sheet::backdrop{background:#17252172}.sheet-head{display:flex;justify-content:space-between;align-items:flex-start;gap:10px;margin-bottom:15px}.sheet-head h2{font:500 1.85rem Georgia,serif;letter-spacing:-.03em}.sheet-head .eyebrow{margin-bottom:4px}.sheet-head .icon-btn{border:1px solid var(--line);background:var(--surface)}.setting-line{margin:-3px 0 16px;color:var(--muted);font-size:.8rem}.sheet-stack .row{min-height:54px}.sheet-stack .row[aria-pressed=true]{background:var(--tint)}.sheet-stack .row[aria-pressed=true] .chev{color:var(--accent)}.context-value{display:flex;justify-content:space-between;align-items:baseline;gap:10px;margin-bottom:8px}.context-value strong{font-size:1.55rem}.context-meter{display:block;width:100%;height:13px;accent-color:var(--accent);margin-bottom:8px}.file-preview{margin-top:12px}.activity-list{margin:0;padding:0;list-style:none}.activity-list li{padding:10px 0}.activity-list li+li{border-top:1px solid var(--line)}.activity-list span{display:block;color:var(--muted);font-size:.76rem}
+@media (min-width:550px) and (min-height:540px){.quick-sheet{bottom:max(15px,calc((100dvh - 818px) / 2));border-radius:22px}}
 </style>
 </head>
 <body>
@@ -23,7 +27,9 @@
   <header class="bar" id="bar"></header>
   <main class="screen" id="screen"><noscript>Enable JavaScript to try the mobile board. This prototype uses sample data.</noscript></main>
   <nav class="tabs" id="tabs" aria-label="Board sections"></nav>
+  <div class="wheel" id="quick-wheel" role="group" aria-label="Quick tools" hidden></div>
 </div>
+<dialog class="quick-sheet" id="quick-sheet" aria-labelledby="quick-title"></dialog>
 <script>
 'use strict';
 const shapes = {
@@ -34,7 +40,15 @@ const shapes = {
   right:'<path d="m9 6 6 6-6 6"/>', left:'<path d="m14 6-6 6 6 6"/>',
   mic:'<rect x="9" y="3" width="6" height="12" rx="3"/><path d="M5.5 11a6.5 6.5 0 0 0 13 0M12 17.5v3m-3 0h6"/>',
   volume:'<path d="M4 10v4h4l4 4V6l-4 4H4Zm11 0a3 3 0 0 1 0 4m2-6a6 6 0 0 1 0 8"/>',
-  file:'<path d="M6 3h7l5 5v13H6zM13 3v5h5m-9 5h6m-6 4h6"/>'
+  file:'<path d="M6 3h7l5 5v13H6zM13 3v5h5m-9 5h6m-6 4h6"/>',
+  quick:'<path d="M12 2v3m0 14v3M2 12h3m14 0h3"/><circle cx="12" cy="12" r="6"/><path d="M12 10v4m-2-2h4"/>',
+  model:'<rect x="6" y="6" width="12" height="12" rx="2"/><path d="M9 3v3m6-3v3M9 18v3m6-3v3M3 9h3m-3 6h3m12-6h3m-3 6h3m-8-4h4v4h-4z"/>',
+  context:'<path d="M4 20V4m0 16h16M8 16v-4m4 4V8m4 8V5"/>',
+  mode:'<path d="M12 3 3 8l9 5 9-5-9-5ZM3 12l9 5 9-5M3 16l9 5 9-5"/>',
+  activity:'<path d="M3 12h5l2-6 4 12 2-6h5"/>',
+  folder:'<path d="M3 7a2 2 0 0 1 2-2h5l2 2h7a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2Z"/>',
+  close:'<path d="m7 7 10 10M17 7 7 17"/>',
+  check:'<path d="m5 12 4 4L19 6"/>'
 };
 const icon = (name, cls = '') => `<svg class="icon ${cls}" viewBox="0 0 24 24" aria-hidden="true">${shapes[name]}</svg>`;
 const esc = value => String(value).replace(/[&<>"']/g, ch => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'})[ch]);
@@ -59,12 +73,38 @@ const commits = [
 const files = {'git-view.css':['  .diff {','-   overflow: hidden;','+   overflow-x: auto;','  }'], 'mobile-board.md':['  ## Review flow','- Open the Git drawer.','+ Tap Git, choose a commit, then open a changed file.']};
 const sections = {threads:['Threads','thread'],cards:['Cards','cards'],git:['Git','git']};
 const tabs = document.querySelector('#tabs');
+const wheel = document.querySelector('#quick-wheel');
+const sheet = document.querySelector('#quick-sheet');
+const tools = [
+  {id:'model',label:'Model',mark:'model'}, {id:'context',label:'Context',mark:'context'},
+  {id:'mode',label:'Mode',mark:'mode'}, {id:'activity',label:'Activity',mark:'activity'},
+  {id:'files',label:'Files',mark:'folder'}
+];
+const models = {'Cedar Fast':'Fast for short exchanges','Cedar Depth':'More time for complex work','Quartz Small':'For quick checks and edits'};
+const modes = {Agent:'Work directly in this thread',Plan:'Develop an approach before making changes',Boss:'Delegate work to child threads',Discuss:'Talk through the work'};
+const settings = {workspace:{model:'Cedar Fast',mode:'Agent'}};
+const usage = {mobile:24,voice:36,release:12};
+const activity = [
+  {thread:'mobile',title:'Posted a review question',time:'Just now'},
+  {thread:'voice',title:'Started a voice handoff check',time:'2 min ago'},
+  {thread:'mobile',title:'Added the mobile screen map',time:'4 min ago'},
+  {thread:'release',title:'Reviewed the branch and notes',time:'13 min ago'}
+];
+const sampleFiles = {
+  'docs/mobile-board.md':'# Mobile board\n\nThreads, Cards, and Git keep common tasks one tap away.\nUse Quick to open tools without leaving the current screen.',
+  'ui/git-view.css':'.diff {\n  overflow-x: auto;\n}',
+  'README.md':'# Field notes\n\nSample workspace for the mobile board prototype.'
+};
+let gesture = null, wheelLayout = null, armed = null, panel = null, filePath = '';
 const bar = document.querySelector('#bar');
 const screen = document.querySelector('#screen');
 const trails = {threads:[{}],cards:[{}],git:[{}]};
 const drafts = {}, turns = {}, answers = {};
 let section = 'threads', query = '', branch = 'all', voice = null, playback = null;
 const loc = () => trails[section].at(-1);
+const currentThread = () => loc().kind === 'thread' ? loc().id : null;
+const resolveSettings = (id = currentThread()) => ({...settings.workspace,...settings[id]});
+const settingsText = id => {const value = resolveSettings(id); return `${value.model} · ${value.mode}`;};
 const scroll = () => screen.querySelector('.scroll');
 const mast = (kicker, title, sub = '') => `<div class="mast"><div class="eyebrow">${esc(kicker)}</div><h1>${esc(title)}</h1>${sub ? `<p>${esc(sub)}</p>` : ''}</div>`;
 const pill = (text, warm = false) => `<span class="pill ${warm ? 'warm' : ''}">${esc(text)}</span>`;
@@ -117,7 +157,7 @@ function threadDetail(id){
   const thread = threads[id];
   const status = id === 'mobile' && answers.question ? 'Answered' : thread.state;
   return `<div class="toolbar">${pill(status,status === 'Review requested')}<button class="chip listen" data-action="listen" aria-pressed="false">${icon('volume')} Listen</button></div>` +
-    mast('Thread',thread.title,thread.summary) + `<div class="messages" id="messages">${messages(id)}</div>` +
+    mast('Thread',thread.title,thread.summary) + `<p class="setting-line" id="thread-settings">${esc(settingsText(id))}</p><div class="messages" id="messages">${messages(id)}</div>` +
     (id === 'mobile' ? `<div class="related">${group('Thread cards',['question','map'].map(cardRow))}</div>` : '');
 }
 function graph(commit,index,length){
@@ -144,7 +184,11 @@ function render(){
   const {kind,id,offset} = loc();
   const inThread = kind === 'thread';
   bar.innerHTML = `${kind ? `<button class="icon-btn back" data-action="back" aria-label="Back">${icon('left')}</button>` : '<span class="brand" aria-hidden="true">π</span>'}<span class="scope">${kind ? sections[section][0] : 'Pi Studio'}</span><span class="tag">Prototype · sample data</span>`;
-  tabs.innerHTML = Object.entries(sections).map(([key,[label,mark]]) => `<button class="tab" data-action="tab" data-id="${key}" ${key === section ? 'aria-current="page"' : ''}><span class="tab-icon">${icon(mark)}</span>${label}</button>`).join('');
+  const tab = key => {
+    const [label,mark] = sections[key];
+    return `<button class="tab" data-action="tab" data-id="${key}" ${key === section ? 'aria-current="page"' : ''}><span class="tab-icon">${icon(mark)}</span>${label}</button>`;
+  };
+  tabs.innerHTML = `${tab('threads')}${tab('cards')}<button class="tab quick-launch" id="quick-launch" aria-controls="quick-wheel" aria-expanded="false"><span class="tab-icon">${icon('quick')}</span>Quick</button>${tab('git')}`;
   const views = {thread:threadDetail,card:cardDetail,commit:commitDetail,file:fileDetail};
   const roots = {threads:threadsList,cards:cardsList,git:gitList};
   screen.innerHTML = `<div class="scroll ${inThread ? 'conversation' : kind ? 'detail' : ''}">${kind ? views[kind](id) : roots[section]()}</div>` +
@@ -240,6 +284,140 @@ function bindComposer(id){
     showVoice('Sample message sent. No data left this page.');
   });
 }
+const launcher = () => document.querySelector('#quick-launch');
+function showWheel(){
+  cancelVoice();
+  const trigger = launcher().getBoundingClientRect();
+  const bounds = wheel.parentElement.getBoundingClientRect();
+  const x = trigger.left + trigger.width / 2;
+  const y = trigger.top + trigger.height / 2;
+  const radius = Math.min(120,x - bounds.left - 28,bounds.right - x - 28);
+  wheelLayout = {x,y,radius};
+  wheel.style.setProperty('--cx',`${x - bounds.left}px`);
+  wheel.style.setProperty('--cy',`${y - bounds.top}px`);
+  wheel.style.setProperty('--radius',`${radius}px`);
+  wheel.innerHTML = `<div class="wheel-guide"><strong>Quick tools</strong><span>Slide and release, or tap a tool.</span></div>${tools.map(({id,label,mark},i) => {
+    const angle = (-162 + i * 36) * Math.PI / 180;
+    const left = x - bounds.left + Math.cos(angle) * radius;
+    const top = y - bounds.top + Math.sin(angle) * radius;
+    return `<button class="wheel-action" style="left:${left}px;top:${top}px" data-tool="${id}">${icon(mark)}${label}</button>`;
+  }).join('')}`;
+  launcher().setAttribute('aria-expanded','true');
+  bar.inert = screen.inert = true;
+  for(const tab of tabs.querySelectorAll('[data-action="tab"]')) tab.inert = true;
+  wheel.hidden = false;
+}
+function hideWheel({focus = false} = {}){
+  if(wheel.hidden) return;
+  wheel.hidden = true;
+  gesture = wheelLayout = armed = null;
+  launcher().setAttribute('aria-expanded','false');
+  bar.inert = screen.inert = false;
+  for(const tab of tabs.querySelectorAll('[data-action="tab"]')) tab.inert = false;
+  if(focus) launcher().focus();
+}
+function pointToTool(event){
+  const {x,y,radius} = wheelLayout;
+  const dx = event.clientX - x, dy = event.clientY - y;
+  const distance = Math.hypot(dx,dy);
+  if(distance >= 24) gesture.moved = true;
+  const sector = Math.floor((Math.atan2(dy,dx) * 180 / Math.PI + 180) / 36);
+  const target = distance >= 32 && distance <= radius + 46 && dy < 0 ? tools[sector]?.id : null;
+  if(armed === target) return;
+  armed = target;
+  for(const button of wheel.querySelectorAll('[data-tool]')) button.classList.toggle('is-target', button.dataset.tool === target);
+  wheel.querySelector('.wheel-guide strong').textContent = tools.find(tool => tool.id === target)?.label || 'Quick tools';
+}
+function openTool(id){
+  hideWheel();
+  panel = id;
+  filePath = '';
+  renderPanel();
+  sheet.showModal();
+}
+function optionRows(options,kind,value){
+  return `<div class="stack sheet-stack">${Object.entries(options).map(([label,description]) => `<button class="row" data-option="${esc(label)}" aria-pressed="${value === label}"><span class="row-mark">${icon(kind)}</span><span class="row-copy"><span class="row-title">${esc(label)}</span><span class="row-sub">${esc(description)}</span></span>${icon(value === label ? 'check' : 'right','chev')}</button>`).join('')}</div>`;
+}
+function panelBody(thread){
+  const value = resolveSettings(thread);
+  switch(panel){
+    case 'model': return optionRows(models,panel,value.model);
+    case 'mode': return optionRows(modes,panel,value.mode);
+    case 'context': {
+      if(!thread) return '<div class="body-card">Open a thread to see how much context it is using.</div>';
+      const used = Math.min(128,usage[thread] + (turns[thread]?.length ?? 0));
+      return `<div class="body-card"><div class="context-value"><strong>${used}k / 128k</strong><span class="sub">sample tokens</span></div><progress class="context-meter" value="${used}" max="128" aria-label="Sample context used"></progress><p class="sub">${128 - used}k tokens available in this sample context window.</p></div>`;
+    }
+    case 'activity': return `<div class="body-card"><ol class="activity-list">${activity.filter(item => !thread || item.thread === thread).map(item => `<li><strong>${esc(item.title)}</strong><span>${esc(threads[item.thread].title)} · ${esc(item.time)}</span></li>`).join('')}</ol></div>`;
+    case 'files': return filePanel();
+  }
+}
+function filePanel(){
+  if(Object.hasOwn(sampleFiles,filePath)) return `<button class="chip" data-path="${esc(filePath.includes('/') ? filePath.split('/')[0] + '/' : '')}">‹ Back to files</button><pre class="diff file-preview" tabindex="0"><span>${esc(sampleFiles[filePath])}</span></pre>`;
+  const paths = [...new Set(Object.keys(sampleFiles).filter(name => name.startsWith(filePath)).map(name => {
+    const relative = name.slice(filePath.length);
+    return filePath + (relative.includes('/') ? relative.split('/')[0] + '/' : relative);
+  }))];
+  return `${filePath ? '<button class="chip toolbar" data-path="">‹ Workspace files</button>' : ''}<div class="stack sheet-stack">${paths.map(path => `<button class="row" data-path="${esc(path)}"><span class="row-mark">${icon(path.endsWith('/') ? 'folder' : 'file')}</span><span class="row-copy"><span class="row-title">${esc(path.slice(filePath.length))}</span></span>${icon('right','chev')}</button>`).join('')}</div>`;
+}
+function renderPanel(){
+  const thread = currentThread();
+  const label = tools.find(tool => tool.id === panel).label;
+  const place = panel === 'files' ? (filePath || 'Field notes / workspace') : thread ? threads[thread].title : ['model','mode'].includes(panel) ? 'Workspace defaults' : 'Workspace';
+  sheet.innerHTML = `<header class="sheet-head"><div><div class="eyebrow">${esc(place)}</div><h2 id="quick-title">${label}</h2></div><button class="icon-btn" type="button" data-dismiss autofocus aria-label="Close ${label}">${icon('close')}</button></header>${panelBody(thread)}`;
+}
+tabs.addEventListener('pointerdown',event => {
+  const button = event.target.closest('#quick-launch');
+  if(!button || event.button !== 0 || !event.isPrimary) return;
+  event.preventDefault();
+  const wasOpen = !wheel.hidden;
+  if(!wasOpen) showWheel();
+  button.setPointerCapture(event.pointerId);
+  gesture = {pointer:event.pointerId,wasOpen,moved:false};
+});
+tabs.addEventListener('pointermove',event => { if(gesture?.pointer === event.pointerId) pointToTool(event); });
+tabs.addEventListener('pointerup',event => {
+  if(gesture?.pointer !== event.pointerId) return;
+  pointToTool(event);
+  const keepOpen = !gesture.wasOpen && !gesture.moved;
+  gesture = null;
+  if(armed) openTool(armed);
+  else if(keepOpen) wheel.querySelector('[data-tool]').focus();
+  else hideWheel({focus:true});
+});
+for(const type of ['pointercancel','lostpointercapture']) tabs.addEventListener(type,event => {
+  if(gesture?.pointer === event.pointerId) hideWheel({focus:true});
+});
+tabs.addEventListener('click',event => {
+  if(!event.target.closest('#quick-launch') || event.detail !== 0) return;
+  if(wheel.hidden){showWheel(); wheel.querySelector('[data-tool]').focus();}
+  else hideWheel({focus:true});
+});
+wheel.addEventListener('click',event => {
+  const tool = event.target.closest('[data-tool]');
+  if(tool) openTool(tool.dataset.tool);
+  else hideWheel({focus:true});
+});
+sheet.addEventListener('click',event => {
+  const control = event.target.closest('button');
+  if(control?.hasAttribute('data-dismiss')) sheet.close();
+  if(control?.dataset.option){
+    const id = currentThread() || 'workspace';
+    (settings[id] ??= {})[panel] = control.dataset.option;
+    const line = document.querySelector('#thread-settings');
+    if(line) line.textContent = settingsText(id);
+    sheet.close();
+  }
+  if(control?.hasAttribute('data-path')){
+    filePath = control.dataset.path;
+    renderPanel(); sheet.querySelector('[data-dismiss]').focus();
+  }
+});
+sheet.addEventListener('close',() => launcher().focus());
+document.addEventListener('keydown',event => {
+  if(event.key === 'Escape' && !wheel.hidden){event.preventDefault(); hideWheel({focus:true});}
+});
+window.addEventListener('resize',() => hideWheel());
 document.addEventListener('click',event => {
   const button = event.target.closest('button[data-action]');
   if(!button) return;
@@ -256,8 +434,8 @@ document.addEventListener('click',event => {
   }
 });
 screen.addEventListener('input',event => { if(event.target.id === 'card-search'){query = event.target.value; document.querySelector('#card-results').innerHTML = cardResults();} });
-document.addEventListener('visibilitychange',() => {if(document.hidden){cancelVoice();stopListen();}});
-window.addEventListener('blur',() => {cancelVoice();stopListen();});
+document.addEventListener('visibilitychange',() => {if(document.hidden){cancelVoice();stopListen();hideWheel();}});
+window.addEventListener('blur',() => {cancelVoice();stopListen();hideWheel();});
 render();
 window.speechSynthesis?.getVoices();
 </script>

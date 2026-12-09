@@ -6,7 +6,7 @@
 - fix: Keep assistant messages and steering messages in arrival order during a run and after a reload. Recover older conversations from their original transcripts when the messages match unambiguously, so steering messages appear beside the responses they shaped [t-f40d965f] [t-012295ad] [t-bdd4aec7] [t-238af4ca] [t-096f7f26] [t-8cc2f339].
 - feat: Quiet the conversation's own labels — sent, answered and steered messages draw no status line, while a stopped turn keeps its reason. A queued message reads as a draft in muted text with a subdued solid border and a slow sweep across its background alone, still under reduced motion and while it is being rewritten, keeping its edit and withdraw controls [t-f40d965f].
 - feat: Give each Studio agent its own directory for temporary files and large build output, outside shared `/tmp` by default. Studio reclaims disposable files after agent retirement or 24 hours of verified inactivity [t-bd5c038a].
-- feat: Add a standalone mobile board prototype to try phone layouts for threads, cards, voice controls, and Git history with sample data [t-815ed9ad].
+- feat: Add a standalone mobile board prototype for threads, cards, voice controls, and Git history. Try the Quick wheel for model, context, mode, activity, and files with sample data [t-815ed9ad].
 
 ## [0.13.0] - 2026-12-08
 
