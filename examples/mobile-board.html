@@ -1,0 +1,265 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="color-scheme" content="light">
+<title>Pi Studio · Mobile board prototype</title>
+<style>
+:root{--ink:#172521;--muted:#52645e;--accent:#146652;--tint:#dcefe7;--paper:#f9faf6;--surface:#fff;--line:#dce5de;--warm:#8d4829;--warm-bg:#f9e9dc;--branch:#7951a3;font-family:system-ui,-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;color:var(--ink);background:#e5ebe3}
+*{box-sizing:border-box}body{margin:0}button,input,textarea,select{font:inherit;color:inherit}button{cursor:pointer}button:focus-visible,input:focus-visible,textarea:focus-visible,select:focus-visible{outline:2px solid var(--accent);outline-offset:2px}button:disabled{opacity:.5;cursor:default}h1,h2,p{margin:0}svg{display:block}button svg{pointer-events:none}.icon{width:21px;height:21px;flex:none;fill:none;stroke:currentColor;stroke-width:1.75;stroke-linecap:round;stroke-linejoin:round}
+.app{width:min(100%,460px);height:100dvh;margin:auto;background:var(--paper);display:grid;grid-template-rows:auto minmax(0,1fr) auto;overflow:hidden}.bar{display:flex;align-items:center;gap:12px;padding:calc(10px + env(safe-area-inset-top)) 18px 10px;border-bottom:1px solid var(--line);min-height:62px;background:var(--paper)}.brand{font:700 22px/1 Georgia,serif;background:var(--ink);color:#fff;border-radius:12px;display:grid;place-items:center;width:36px;height:36px;flex:none}.scope{font-size:.875rem;font-weight:700;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.tag{margin-left:auto;color:var(--muted);background:#edf1eb;border-radius:20px;padding:4px 8px;white-space:nowrap;font-size:.6875rem;font-weight:650;letter-spacing:.04em;text-transform:uppercase}.screen{min-height:0;min-width:0;display:flex;flex-direction:column}.scroll{overflow:auto;min-height:0;flex:1;overscroll-behavior:contain;padding:22px 18px}.mast{padding:1px 0 22px}.eyebrow,.group-title{font-size:.6875rem;line-height:1.4;letter-spacing:.11em;text-transform:uppercase;font-weight:750;color:var(--muted)}.mast h1{font:500 clamp(2.375rem,10vw,3rem)/1.07 Georgia,serif;letter-spacing:-.05em;margin:5px 0 7px}.mast p,.sub{color:var(--muted);font-size:.875rem;line-height:1.45;overflow-wrap:anywhere}.back{margin-left:-7px}.icon-btn{width:44px;height:44px;display:grid;place-items:center;background:transparent;border:0;border-radius:14px}.icon-btn:hover,.chip:hover{background:#edf2ed}
+.group{margin:0 0 20px}.group-title{display:flex;justify-content:space-between;margin:0 2px 8px}.stack{overflow:hidden;border:1px solid var(--line);border-radius:17px;background:var(--surface)}.stack>*+*{border-top:1px solid var(--line)}.row{display:flex;width:100%;min-height:66px;align-items:center;gap:11px;text-align:left;background:transparent;border:0;padding:11px 12px}.row:hover{background:#f0f5ef}.row.callout{background:#fffaf6}.row.callout:hover{background:#fdf1e7}.row-mark{display:grid;place-items:center;flex:none;width:36px;height:36px;border-radius:11px;color:var(--accent);background:var(--tint)}.row-mark.warm{color:var(--warm);background:var(--warm-bg)}.row-mark .icon{width:18px;height:18px}.row-copy{flex:1;min-width:0;display:grid;gap:3px}.row-title{font-size:.925rem;font-weight:680;line-height:1.25;overflow-wrap:anywhere}.row-sub{font-size:.77rem;line-height:1.35;color:var(--muted);overflow-wrap:anywhere}.chev{color:var(--muted);width:15px;height:15px}.pill{display:inline-flex;align-items:center;gap:5px;background:var(--tint);color:var(--accent);border-radius:20px;padding:3px 8px;font-size:.7rem;font-weight:700}.pill.warm{background:var(--warm-bg);color:var(--warm)}.pill::before{content:"";width:5px;height:5px;border-radius:50%;background:currentColor}.empty{padding:18px;color:var(--muted)}
+.tabs{display:grid;grid-template-columns:repeat(3,1fr);gap:4px;padding:6px 12px calc(7px + env(safe-area-inset-bottom));border-top:1px solid var(--line);background:var(--paper)}.tab{border:0;background:transparent;color:var(--muted);border-radius:14px;min-height:51px;display:grid;place-content:center;justify-items:center;gap:3px;font-size:.72rem;font-weight:700}.tab-icon{padding:3px 17px;border-radius:20px}.tab[aria-current]{color:var(--accent)}.tab[aria-current] .tab-icon{background:var(--tint)}
+.toolbar{display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin:0 0 16px}.field,.chip{min-height:44px;border:1px solid var(--line);border-radius:13px;background:var(--surface);padding:0 12px;font-size:.85rem}.field{width:100%;margin-bottom:16px}.chip{font-weight:650}.chip[aria-pressed=true]{background:var(--tint);border-color:#b8d8ca;color:var(--accent)}.toolbar select{min-width:0;max-width:100%}.body-card{padding:16px;border:1px solid var(--line);border-radius:17px;background:var(--surface);font-size:.93rem;line-height:1.55;overflow-wrap:anywhere}.body-card p+p{margin-top:12px}.choices{display:grid;gap:8px;margin-top:16px}.related{margin-top:22px}.primary{background:var(--accent);color:white;border:0;border-radius:13px;padding:0 15px;min-height:44px;font-weight:700}.choice{text-align:left}
+.conversation .mast{padding-bottom:12px}.conversation .mast h1,.detail .mast h1{font-size:clamp(1.9rem,8vw,2.4rem)}.messages{display:grid;gap:14px}.bubble{max-width:92%;font-size:.875rem;line-height:1.5;overflow-wrap:anywhere}.bubble.you{justify-self:end;background:var(--tint);border-radius:16px 16px 4px 16px;padding:10px 13px}.bubble.pi{justify-self:start;background:var(--surface);border:1px solid var(--line);border-radius:16px 16px 16px 4px;padding:12px 13px}.speaker{font-size:.68rem;font-weight:750;text-transform:uppercase;letter-spacing:.07em;color:var(--accent);margin-bottom:4px}.composer{background:var(--paper);border-top:1px solid var(--line);padding:9px 14px;display:grid;grid-template-columns:minmax(0,1fr);gap:5px}.composer-row{display:flex;align-items:end;gap:7px}.composer textarea{resize:none;flex:1;min-width:0;min-height:48px;max-height:80px;padding:10px 11px;background:var(--surface);border:1px solid var(--line);border-radius:13px;font-size:1rem}.mic{width:48px;height:48px;border:1px solid var(--line);border-radius:15px;background:var(--tint);color:var(--accent);display:grid;place-items:center;touch-action:none;user-select:none;-webkit-touch-callout:none}.mic[aria-pressed=true]{background:var(--warm-bg);color:var(--warm);border-color:#ebc0a7}.composer .primary{height:48px}.voice-line{font-size:.75rem;color:var(--muted);min-height:1.2em;line-height:1.35}.listen{display:flex;align-items:center;gap:6px}.listen .icon{width:17px;height:17px}
+.commit{padding:0 10px 0 0;gap:4px;min-height:68px}.lanes{width:44px;height:68px;flex:none}.lanes path{fill:none;stroke-width:2}.lanes circle{stroke:white;stroke-width:1.5}.commit-meta{font-size:.73rem;color:var(--muted);display:flex;align-items:center;gap:6px;flex-wrap:wrap;font-family:ui-monospace,monospace}.ref{background:var(--tint);color:var(--accent);border-radius:5px;padding:1px 4px;font-weight:700}.diff{margin:0;padding:0;max-width:100%;overflow:auto;background:var(--surface);border:1px solid var(--line);border-radius:14px;font: .8rem/1.7 ui-monospace,monospace}.diff span{display:block;min-width:max-content;padding:0 11px}.add{background:var(--tint)}.del{background:var(--warm-bg)}
+@media (min-width:550px) and (min-height:540px){body{display:grid;place-items:center;min-height:100dvh;padding:14px}.app{height:min(820px,calc(100dvh - 28px));border:1px solid #c5d3c9;border-radius:27px;box-shadow:0 18px 46px #24372d22}}
+@media (max-width:390px){.bar{padding-inline:13px}.scroll{padding-inline:13px}.composer{padding-inline:9px}.row{gap:8px}.commit{gap:3px}.primary{padding-inline:12px}}
+</style>
+</head>
+<body>
+<div class="app">
+  <header class="bar" id="bar"></header>
+  <main class="screen" id="screen"><noscript>Enable JavaScript to try the mobile board. This prototype uses sample data.</noscript></main>
+  <nav class="tabs" id="tabs" aria-label="Board sections"></nav>
+</div>
+<script>
+'use strict';
+const shapes = {
+  thread:'<path d="M20 11.5a7.5 7.5 0 0 1-7.5 7.5H5l1.5-3A7.5 7.5 0 1 1 20 11.5Z"/><path d="M9 10h6m-6 4h4"/>',
+  cards:'<rect x="5" y="7" width="13" height="13" rx="2"/><path d="M8 4h10a3 3 0 0 1 3 3v10M8 11h7m-7 4h5"/>',
+  git:'<circle cx="7" cy="5" r="2"/><circle cx="7" cy="19" r="2"/><circle cx="17" cy="7" r="2"/><path d="M7 7v10m10-8c0 5-10 2-10 8"/>',
+  question:'<circle cx="12" cy="12" r="9"/><path d="M9.5 9.5a2.5 2.5 0 1 1 4.3 1.7c-1.1 1-1.8 1.2-1.8 2.6m0 2.6h.01"/>',
+  right:'<path d="m9 6 6 6-6 6"/>', left:'<path d="m14 6-6 6 6 6"/>',
+  mic:'<rect x="9" y="3" width="6" height="12" rx="3"/><path d="M5.5 11a6.5 6.5 0 0 0 13 0M12 17.5v3m-3 0h6"/>',
+  volume:'<path d="M4 10v4h4l4 4V6l-4 4H4Zm11 0a3 3 0 0 1 0 4m2-6a6 6 0 0 1 0 8"/>',
+  file:'<path d="M6 3h7l5 5v13H6zM13 3v5h5m-9 5h6m-6 4h6"/>'
+};
+const icon = (name, cls = '') => `<svg class="icon ${cls}" viewBox="0 0 24 24" aria-hidden="true">${shapes[name]}</svg>`;
+const esc = value => String(value).replace(/[&<>"']/g, ch => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'})[ch]);
+const threads = {
+  mobile:{title:'Mobile board', summary:'An app-like board for your phone', state:'Review requested', prompt:'Can we keep Git one tap away without crowding the composer?', reply:'Yes. Give Git its own bottom tab, keep the mic next to the draft, and open commit details on a separate screen.'},
+  voice:{title:'Voice latency', summary:'Checking the first and repeat voice turns', state:'Running', prompt:'Where should we measure voice latency?', reply:'Measure mic readiness, the final transcript, and first audible reply separately.'},
+  release:{title:'Release cleanup', summary:'Reviewed the branch and its notes', state:'Done', prompt:'What changed in the latest branch?', reply:'The branch adds a compact commit list and keeps wide diffs inside their own scroll area.'}
+};
+const cards = {
+  question:{kind:'Question', title:'Should replies play automatically?', text:'When you turn Listen on, should the thread speak new replies as they arrive, or should each reply have its own Play button?', owner:'mobile', choices:['Speak while Listen is on','Play each reply on demand']},
+  map:{kind:'Note', title:'Mobile board screen map', text:'Threads is the place to follow work and send a prompt. Cards is the library for notes and decisions. Git is the place to follow changes from branch to commit to diff.', owner:'mobile'},
+  checks:{kind:'Checklist', title:'Voice handoff checks', text:'Try a first recording, a repeat recording, and a recording interrupted by an app switch. Check whether the words at the beginning and end are intact.', owner:'voice'},
+  release:{kind:'Note', title:'Release notes draft', text:'The compact Git view keeps branch and merge lines in view while you read commit subjects. Details and file diffs open as separate screens.', owner:'release'}
+};
+const commits = [
+  {id:'8e12bc7', subject:'Merge compact Git view', branch:'main', ref:'HEAD · main', author:'Nora', parents:['7a3d820','e04ae91'], main:true, graph:['M12 34V68','M12 34C12 52 28 48 28 68']},
+  {id:'e04ae91', subject:'Keep wide diffs in their own scroll area', branch:'mobile/git', ref:'mobile/git', author:'Ivo', parents:['c93eff0'], graph:['M12 0V68','M28 0V68']},
+  {id:'7a3d820', subject:'Document the phone review flow', branch:'main', author:'Nora', parents:['ae7fc35'], main:true, graph:['M12 0V68','M28 0V68']},
+  {id:'c93eff0', subject:'Stack branch labels below commit subjects', branch:'mobile/git', author:'Ivo', parents:['ae7fc35'], graph:['M12 0V68','M28 0V34C28 54 12 50 12 68']},
+  {id:'ae7fc35', subject:'Add sample workspace', branch:'main', author:'Nora', parents:[], main:true, graph:['M12 0V34']}
+];
+const files = {'git-view.css':['  .diff {','-   overflow: hidden;','+   overflow-x: auto;','  }'], 'mobile-board.md':['  ## Review flow','- Open the Git drawer.','+ Tap Git, choose a commit, then open a changed file.']};
+const sections = {threads:['Threads','thread'],cards:['Cards','cards'],git:['Git','git']};
+const tabs = document.querySelector('#tabs');
+const bar = document.querySelector('#bar');
+const screen = document.querySelector('#screen');
+const trails = {threads:[{}],cards:[{}],git:[{}]};
+const drafts = {}, turns = {}, answers = {};
+let section = 'threads', query = '', branch = 'all', voice = null, playback = null;
+const loc = () => trails[section].at(-1);
+const scroll = () => screen.querySelector('.scroll');
+const mast = (kicker, title, sub = '') => `<div class="mast"><div class="eyebrow">${esc(kicker)}</div><h1>${esc(title)}</h1>${sub ? `<p>${esc(sub)}</p>` : ''}</div>`;
+const pill = (text, warm = false) => `<span class="pill ${warm ? 'warm' : ''}">${esc(text)}</span>`;
+const row = ({action,id,title,sub,mark,warm}) => `<button class="row${warm ? ' callout' : ''}" data-action="${action}" data-id="${id}"><span class="row-mark${warm ? ' warm' : ''}">${icon(mark)}</span><span class="row-copy"><span class="row-title">${esc(title)}</span><span class="row-sub">${esc(sub)}</span></span>${icon('right','chev')}</button>`;
+const group = (title, items) => `<section class="group"><h2 class="group-title">${esc(title)}</h2><div class="stack">${items.join('')}</div></section>`;
+const threadRow = (id, sub, warm = false) => row({action:'thread',id,title:threads[id].title,sub,mark:'thread',warm});
+const cardRow = id => row({action:'card',id,title:cards[id].title,sub:answers[id] ? 'Answered' : cards[id].kind,mark:cards[id].choices ? 'question' : 'cards',warm:cards[id].choices && !answers[id]});
+function remember(){loc().offset = scroll()?.scrollTop ?? 0;}
+function change(next, detail){
+  remember(); cancelVoice(); stopListen();
+  if(detail) trails[next].push({...detail, fromSection: section});
+  section = next;
+  render();
+}
+function back(){
+  if(trails[section].length === 1) return;
+  cancelVoice(); stopListen();
+  section = trails[section].pop().fromSection;
+  render();
+}
+function threadsList(){
+  return mast('Field notes / workspace','Threads','Check what needs you and pick up where you left off.') +
+    (!answers.question ? group('Needs you',[threadRow('mobile','A question is waiting for your reply.',true)]) : '') +
+    group('Running',[threadRow('voice','Checking the voice path')]) +
+    group('Recent',[...(answers.question ? [threadRow('mobile','Question answered')] : []),threadRow('release','Reviewed the branch and its notes')]);
+}
+function cardResults(){
+  const found = Object.keys(cards).filter(id => `${cards[id].title} ${cards[id].kind} ${threads[cards[id].owner].title}`.toLowerCase().includes(query.trim().toLowerCase()));
+  const pending = found.filter(id => cards[id].choices && !answers[id]);
+  return (pending.length ? group('Needs you',pending.map(cardRow)) : '') +
+    Object.keys(threads).map(owner => {
+      const ids = found.filter(id => cards[id].owner === owner && !pending.includes(id));
+      return ids.length ? group(threads[owner].title,ids.map(cardRow)) : '';
+    }).join('') + (found.length ? '' : '<p class="empty">No matching cards.</p>');
+}
+function cardsList(){
+  return mast('Field notes / workspace','Cards','Notes and decisions from across the board.') +
+    `<input class="field" id="card-search" type="search" aria-label="Search cards" placeholder="Search cards" value="${esc(query)}"><div id="card-results">${cardResults()}</div>`;
+}
+function cardDetail(id){
+  const card = cards[id];
+  return mast(`${card.kind} / ${threads[card.owner].title}`,card.title) + `<div class="body-card"><p>${esc(card.text)}</p>${card.choices ? `<div class="choices">${answers[id] ? `<p>${pill('Answered')} ${esc(answers[id])}</p>` : card.choices.map((choice,index) => `<button class="chip choice" data-action="answer" data-id="${index}">${esc(choice)}</button>`).join('')}</div>` : ''}</div>` +
+    `<div class="related">${group('Related thread',[threadRow(card.owner,threads[card.owner].summary)])}</div>`;
+}
+function messages(id){
+  const thread = threads[id];
+  return [[true,thread.prompt],[false,thread.reply],...(turns[id] || [])].map(([you,text]) => `<article class="bubble ${you ? 'you' : 'pi'}"><div class="speaker">${you ? 'You' : 'Pi · sample'}</div><p>${esc(text)}</p></article>`).join('');
+}
+function threadDetail(id){
+  const thread = threads[id];
+  const status = id === 'mobile' && answers.question ? 'Answered' : thread.state;
+  return `<div class="toolbar">${pill(status,status === 'Review requested')}<button class="chip listen" data-action="listen" aria-pressed="false">${icon('volume')} Listen</button></div>` +
+    mast('Thread',thread.title,thread.summary) + `<div class="messages" id="messages">${messages(id)}</div>` +
+    (id === 'mobile' ? `<div class="related">${group('Thread cards',['question','map'].map(cardRow))}</div>` : '');
+}
+function graph(commit,index,length){
+  const mainOnly = branch === 'main';
+  const paths = mainOnly ? [`M12 ${index === 0 ? 34 : 0}V${index === length-1 ? 34 : 68}`] : commit.graph;
+  return `<svg class="lanes" viewBox="0 0 44 68" aria-hidden="true">${paths.map((path,i) => `<path d="${path}" stroke="${i ? 'var(--branch)' : 'var(--accent)'}"/>`).join('')}<circle cx="${commit.main ? 12 : 28}" cy="34" r="5" fill="${commit.main ? 'var(--accent)' : 'var(--branch)'}"/></svg>`;
+}
+function gitList(){
+  const visible = branch === 'main' ? commits.filter(commit => commit.main) : commits;
+  return mast('Field notes / source control','Git graph','field-notes · sample repository') +
+    `<div class="toolbar" aria-label="Branch filter"><button class="chip" data-action="branch" data-id="all" aria-pressed="${branch === 'all'}">All branches</button><button class="chip" data-action="branch" data-id="main" aria-pressed="${branch === 'main'}">Mainline</button></div>` +
+    group('Commit history',visible.map((commit,index) => `<button class="row commit" data-action="commit" data-id="${commit.id}">${graph(commit,index,visible.length)}<span class="row-copy"><span class="row-title">${esc(commit.subject)}</span><span class="commit-meta">${commit.id}${commit.ref ? ` <span class="ref">${esc(commit.ref)}</span>` : ''}</span></span>${icon('right','chev')}</button>`));
+}
+function commitDetail(id){
+  const commit = commits.find(item => item.id === id);
+  const names = commit.branch === 'mobile/git' ? ['git-view.css'] : ['mobile-board.md'];
+  return mast('Git / commit',commit.subject,`${commit.id} · ${commit.author} · ${commit.branch}`) +
+    `<div class="body-card"><p><strong>Parents</strong> · ${esc(commit.parents.join(', ') || 'Initial commit')}</p></div><div class="related">${group('Sample file changes',names.map(name => row({action:'file',id:name,title:name,sub:'View diff',mark:'file'})))}</div>`;
+}
+function fileDetail(name){
+  return mast('Git / file diff',name) + `<pre class="diff" tabindex="0" aria-label="Sample diff">${files[name].map(line => `<span class="${line.startsWith('+') ? 'add' : line.startsWith('-') ? 'del' : ''}">${esc(line)}</span>`).join('')}</pre>`;
+}
+function render(){
+  const {kind,id,offset} = loc();
+  const inThread = kind === 'thread';
+  bar.innerHTML = `${kind ? `<button class="icon-btn back" data-action="back" aria-label="Back">${icon('left')}</button>` : '<span class="brand" aria-hidden="true">π</span>'}<span class="scope">${kind ? sections[section][0] : 'Pi Studio'}</span><span class="tag">Prototype · sample data</span>`;
+  tabs.innerHTML = Object.entries(sections).map(([key,[label,mark]]) => `<button class="tab" data-action="tab" data-id="${key}" ${key === section ? 'aria-current="page"' : ''}><span class="tab-icon">${icon(mark)}</span>${label}</button>`).join('');
+  const views = {thread:threadDetail,card:cardDetail,commit:commitDetail,file:fileDetail};
+  const roots = {threads:threadsList,cards:cardsList,git:gitList};
+  screen.innerHTML = `<div class="scroll ${inThread ? 'conversation' : kind ? 'detail' : ''}">${kind ? views[kind](id) : roots[section]()}</div>` +
+    (inThread ? `<form class="composer" id="composer"><div class="composer-row"><textarea id="draft" rows="1" aria-label="Message draft" placeholder="Message Pi…">${esc(drafts[id] || '')}</textarea><button type="button" class="mic" id="mic" aria-label="Hold to talk (simulated)" aria-pressed="false">${icon('mic')}</button><button class="primary" id="send" ${drafts[id]?.trim() ? '' : 'disabled'}>Send</button></div><p class="voice-line" id="voice-status" role="status">Hold the mic to try simulated dictation.</p></form>` : '');
+  scroll().scrollTop = offset || 0;
+  if(inThread) bindComposer(id);
+}
+function showVoice(text){ const line = document.querySelector('#voice-status'); if(line) line.textContent = text; }
+function cancelVoice(){
+  if(!voice) return;
+  const active = voice;
+  voice = null;
+  clearTimeout(active.timer);
+  active.mic.setAttribute('aria-pressed','false');
+  const send = document.querySelector('#send');
+  if(send) send.disabled = !drafts[active.id]?.trim();
+  showVoice('Dictation cancelled. Draft kept.');
+}
+function syncListen(){
+  const button = screen.querySelector('[data-action="listen"]');
+  if(button){
+    button.setAttribute('aria-pressed',String(Boolean(playback)));
+    button.innerHTML = `${icon('volume')} ${playback ? 'Stop' : 'Listen'}`;
+  }
+}
+function stopListen(){
+  if(!playback) return;
+  playback = null;
+  window.speechSynthesis?.cancel();
+  syncListen();
+  showVoice('Playback stopped.');
+}
+function listen(id){
+  if(playback){stopListen();return;}
+  if(voice) return;
+  const synth = window.speechSynthesis;
+  const local = synth?.getVoices().find(voice => voice.localService && voice.lang.startsWith('en'));
+  if(!local || !window.SpeechSynthesisUtterance){showVoice('No local English voice available in this browser.'); return;}
+  const utterance = new SpeechSynthesisUtterance(turns[id]?.at(-1)?.[1] || threads[id].reply);
+  utterance.voice = local;
+  playback = utterance;
+  syncListen();
+  showVoice('Playing sample reply…');
+  const finish = message => {
+    if(playback !== utterance) return;
+    playback = null; syncListen(); showVoice(message);
+  };
+  utterance.onend = () => finish('Playback finished.');
+  utterance.onerror = () => finish('Sample playback unavailable.');
+  synth.speak(utterance);
+}
+function bindComposer(id){
+  const draft = document.querySelector('#draft');
+  const mic = document.querySelector('#mic');
+  const send = document.querySelector('#send');
+  const update = () => { drafts[id] = draft.value; send.disabled = Boolean(voice) || !draft.value.trim(); };
+  function start(pointer){
+    if(voice) return;
+    stopListen();
+    voice = {id,mic,pointer};
+    mic.setAttribute('aria-pressed','true'); update();
+    showVoice('Recording sample · release to transcribe');
+  }
+  function end(){
+    const active = voice;
+    if(!active || active.timer) return;
+    mic.setAttribute('aria-pressed','false');
+    showVoice('Transcribing sample…');
+    active.timer = setTimeout(() => {
+      if(voice !== active) return;
+      voice = null;
+      draft.value += `${draft.value.trim() ? ' ' : ''}Show me what changed in the latest commit.`;
+      update(); showVoice('Sample added to draft.');
+    },300);
+  }
+  mic.addEventListener('pointerdown',event => {
+    if(event.button !== 0 || !event.isPrimary || voice) return;
+    event.preventDefault(); mic.setPointerCapture(event.pointerId); start(event.pointerId);
+  });
+  mic.addEventListener('pointerup',event => { if(voice?.pointer === event.pointerId) end(); });
+  mic.addEventListener('pointercancel',event => { if(voice?.pointer === event.pointerId) cancelVoice(); });
+  mic.addEventListener('lostpointercapture',event => { if(voice?.pointer === event.pointerId && !voice.timer) cancelVoice(); });
+  mic.addEventListener('click',event => { if(event.detail === 0 && !voice){start(null);end();} });
+  draft.addEventListener('input',update);
+  document.querySelector('#composer').addEventListener('submit',event => {
+    event.preventDefault(); if(voice || !draft.value.trim()) return;
+    const reply = 'This is a sample reply. Open Git and tap “Merge compact Git view” to inspect the commit.';
+    (turns[id] ??= []).push([true,draft.value.trim()],[false,reply]);
+    draft.value = ''; update();
+    const list = document.querySelector('#messages');
+    list.innerHTML = messages(id);
+    list.lastElementChild.scrollIntoView({block:'nearest'});
+    showVoice('Sample message sent. No data left this page.');
+  });
+}
+document.addEventListener('click',event => {
+  const button = event.target.closest('button[data-action]');
+  if(!button) return;
+  const {action,id} = button.dataset;
+  switch(action){
+    case 'tab': if(section !== id) change(id); else if(loc().kind){cancelVoice(); stopListen(); trails[id].splice(1); render();} break;
+    case 'back': back(); break;
+    case 'thread': change('threads',{kind:action,id}); break;
+    case 'card': change('cards',{kind:action,id}); break;
+    case 'commit': case 'file': change('git',{kind:action,id}); break;
+    case 'answer': answers[loc().id] = cards[loc().id].choices[Number(id)]; remember(); render(); break;
+    case 'branch': branch = id; render(); screen.querySelector(`[data-action="branch"][data-id="${id}"]`).focus(); break;
+    case 'listen': listen(loc().id); break;
+  }
+});
+screen.addEventListener('input',event => { if(event.target.id === 'card-search'){query = event.target.value; document.querySelector('#card-results').innerHTML = cardResults();} });
+document.addEventListener('visibilitychange',() => {if(document.hidden){cancelVoice();stopListen();}});
+window.addEventListener('blur',() => {cancelVoice();stopListen();});
+render();
+window.speechSynthesis?.getVoices();
+</script>
+</body>
+</html>
