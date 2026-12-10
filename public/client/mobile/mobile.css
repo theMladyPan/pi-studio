@@ -1,0 +1,243 @@
+:root {
+  color-scheme: dark;
+  color: var(--studio-color-text);
+  background: var(--studio-color-page);
+  font-family: var(--studio-font-ui);
+}
+
+/* The Mobile preference never changes other Studio surfaces. */
+:root[data-theme="light"] {
+  color-scheme: light;
+  --studio-color-page: #f5f8fb;
+  --studio-color-panel: #fff;
+  --studio-color-raised: #eef3f8;
+  --studio-color-inset: #e7eef6;
+  --studio-color-surface-hover: #eaf1f8;
+  --studio-color-scrim: rgb(20 39 61 / .48);
+  --studio-color-divider: #d3dee9;
+  --studio-color-divider-emphasis: #a7b8cb;
+  --studio-color-control-border: #8193a6;
+  --studio-color-text: #14283b;
+  --studio-color-text-muted: #4a6278;
+  --studio-color-on-solid: #fff;
+  --studio-color-accent: #1b61a2;
+  --studio-color-success: #217541;
+  --studio-color-warning: #855300;
+  --studio-color-danger-text: #a52924;
+  --studio-color-danger-strong: #b3322d;
+  --studio-color-needs-human: #92406f;
+  --studio-shadow-card: 0 8px 24px rgb(20 39 61 / .14);
+  --studio-shadow-popover: 0 18px 40px rgb(20 39 61 / .24);
+}
+
+*, *::before, *::after { box-sizing: border-box; }
+[hidden] { display: none !important; }
+body { margin: 0; overflow: hidden; }
+button, input, select, textarea { font: inherit; color: inherit; }
+input:not([type="checkbox"]):not([type="radio"]), textarea, select { font-size: 1rem; }
+button:not(:disabled) { cursor: pointer; }
+a { color: var(--studio-color-accent); }
+h1, h2, p { margin: 0; }
+:is(button, a, input, textarea, select):focus-visible {
+  outline: var(--studio-focus-width) solid var(--studio-color-accent);
+  outline-offset: var(--studio-focus-offset);
+}
+.icon {
+  display: block;
+  width: 21px;
+  height: 21px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.75;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  flex: none;
+  pointer-events: none;
+}
+
+.mobile-app {
+  --mobile-safe-left: env(safe-area-inset-left, 0px);
+  --mobile-safe-right: env(safe-area-inset-right, 0px);
+  --mobile-safe-bottom: env(safe-area-inset-bottom, 0px);
+  --mobile-height: var(--mobile-viewport-height, 100dvh);
+  --mobile-gutter: var(--studio-space-l);
+  position: fixed;
+  inset: var(--mobile-viewport-top, 0px) 0 auto;
+  width: min(100%, 460px);
+  height: var(--mobile-height);
+  display: grid;
+  grid-template-rows: auto minmax(0, 1fr) auto;
+  margin-inline: auto;
+  background: var(--studio-color-page);
+  overflow: hidden;
+}
+.keyboard-open .mobile-app { --mobile-safe-bottom: 0px; }
+
+.mobile-bar {
+  display: flex;
+  align-items: center;
+  gap: var(--studio-space-s);
+  min-width: 0;
+  padding: calc(env(safe-area-inset-top, 0px) + var(--studio-space-xs))
+    calc(var(--mobile-gutter) + var(--mobile-safe-right)) var(--studio-space-xs)
+    calc(var(--mobile-gutter) + var(--mobile-safe-left));
+  border-bottom: var(--studio-border-width) solid var(--studio-color-divider);
+}
+.mobile-brand, .mobile-icon-button {
+  flex: none;
+  display: grid;
+  place-items: center;
+}
+.mobile-brand {
+  width: 36px;
+  height: 36px;
+  border-radius: var(--studio-radius-panel);
+  background: var(--studio-color-accent);
+  color: var(--studio-color-on-solid);
+  font: 700 1.4rem Georgia, serif;
+}
+.mobile-bar.has-back .mobile-brand { display: none; }
+.mobile-scope {
+  min-width: 0;
+  margin-right: auto;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  font-weight: 700;
+}
+.mobile-icon-button, .mobile-classic {
+  position: relative;
+  min-width: 44px;
+  min-height: 44px;
+  border: 0;
+  border-radius: var(--studio-radius-panel);
+  background: transparent;
+}
+.mobile-classic {
+  display: grid;
+  place-items: center;
+  padding-inline: var(--studio-space-s);
+  color: var(--studio-color-accent);
+  font-size: var(--studio-type-ui);
+  font-weight: 700;
+  text-decoration: none;
+}
+.mobile-icon-button:hover, .mobile-classic:hover { background: var(--studio-color-surface-hover); }
+.mobile-theme-sun, :root[data-theme="light"] .mobile-theme-moon { display: none; }
+:root[data-theme="light"] .mobile-theme-sun { display: block; }
+#mobile-theme[data-preference="system"]::after {
+  content: "";
+  position: absolute;
+  top: 9px;
+  right: 9px;
+  width: 5px;
+  height: 5px;
+  border-radius: var(--studio-radius-pill);
+  background: var(--studio-color-accent);
+}
+
+.mobile-screen, .mobile-surface {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-height: 0;
+  min-width: 0;
+}
+.mobile-screen, #mobile-conversation { overflow: hidden; }
+.mobile-surface {
+  overflow: auto;
+  overscroll-behavior: contain;
+  padding-inline: var(--mobile-safe-left) var(--mobile-safe-right);
+}
+#mobile-git, .mobile-missing {
+  padding: var(--studio-space-l) calc(var(--mobile-gutter) + var(--mobile-safe-right))
+    var(--studio-space-l) calc(var(--mobile-gutter) + var(--mobile-safe-left));
+}
+.mobile-connection {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--studio-space-xs) var(--studio-space-s);
+  padding: var(--studio-space-xs) calc(var(--mobile-gutter) + var(--mobile-safe-right))
+    var(--studio-space-xs) calc(var(--mobile-gutter) + var(--mobile-safe-left));
+  color: var(--studio-color-text-muted);
+  font-size: var(--studio-type-label);
+  background: var(--studio-color-raised);
+  border-bottom: var(--studio-border-width) solid var(--studio-color-divider);
+  overflow-wrap: anywhere;
+}
+.mobile-connection p { flex: 1 1 100%; }
+.mobile-connection [href], .mobile-connection button {
+  display: inline-flex;
+  align-items: center;
+  min-height: 44px;
+  padding-inline: var(--studio-space-s);
+  font-weight: 650;
+}
+.mobile-connection[data-status="fresh"] { background: transparent; }
+.mobile-connection[data-status="fresh"] p::before {
+  content: "";
+  display: inline-block;
+  width: 6px;
+  height: 6px;
+  margin-inline-end: var(--studio-space-xs);
+  border-radius: var(--studio-radius-pill);
+  background: var(--studio-color-success);
+  vertical-align: .1em;
+}
+.mobile-connection[data-status="stale"], .mobile-connection[data-status="signed-out"],
+.mobile-connection[data-status="unavailable"] {
+  background: var(--studio-color-warning-subtle);
+  color: var(--studio-color-warning);
+}
+.mobile-missing { gap: var(--studio-space-s); }
+.mobile-missing p { color: var(--studio-color-text-muted); }
+.mobile-missing button { align-self: flex-start; min-height: 44px; margin-top: var(--studio-space-s); padding-inline: var(--studio-space-l); }
+
+.mobile-tabs {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: var(--studio-space-xs);
+  padding: var(--studio-space-xs) calc(var(--mobile-gutter) + var(--mobile-safe-right))
+    calc(var(--studio-space-xs) + var(--mobile-safe-bottom)) calc(var(--mobile-gutter) + var(--mobile-safe-left));
+  border-top: var(--studio-border-width) solid var(--studio-color-divider);
+}
+.mobile-tab {
+  display: grid;
+  place-content: center;
+  justify-items: center;
+  gap: var(--studio-space-xs);
+  min-height: 51px;
+  border: 0;
+  border-radius: var(--studio-radius-panel);
+  background: transparent;
+  color: var(--studio-color-text-muted);
+  text-decoration: none;
+  font-size: var(--studio-type-label);
+  font-weight: 700;
+  -webkit-tap-highlight-color: transparent;
+}
+.keyboard-open .mobile-tab { min-height: 44px; gap: 0; }
+.mobile-tab-icon {
+  padding: 2px var(--studio-space-l);
+  border-radius: var(--studio-radius-pill);
+}
+.mobile-tab[aria-current], .mobile-tab:hover { color: var(--studio-color-accent); }
+.mobile-tab[aria-current] .mobile-tab-icon { background: var(--studio-color-accent-subtle); }
+.quick-launch { touch-action: none; user-select: none; -webkit-touch-callout: none; }
+.quick-launch .mobile-tab-icon { color: var(--studio-color-on-solid); background: var(--studio-color-accent); }
+
+.mobile-scroll { flex: 1; min-height: 0; min-width: 0; overflow: auto; overscroll-behavior: contain; }
+.mobile-noscript { padding: var(--studio-space-l); color: var(--studio-color-text-muted); }
+
+@media (min-width: 550px) and (min-height: 540px) {
+  :root:not(.keyboard-open) .mobile-app {
+    height: min(820px, calc(var(--mobile-height) - 28px));
+    top: calc(var(--mobile-viewport-top, 0px) + max(14px, (var(--mobile-height) - 820px) / 2));
+    border: var(--studio-border-width) solid var(--studio-color-divider);
+    border-radius: calc(2 * var(--studio-radius-panel));
+    box-shadow: var(--studio-shadow-card);
+  }
+}
+@media (max-width: 390px) { .mobile-app { --mobile-gutter: var(--studio-space-m); } }
+EOF

@@ -1,0 +1,526 @@
+const TOOLS = [
+	["model", "Model", '<rect x="6" y="6" width="12" height="12" rx="2"/><path d="M9 3v3m6-3v3M9 18v3m6-3v3M3 9h3m-3 6h3m12-6h3m-3 6h3m-8-4h4v4h-4z"/>'],
+	["context", "Context", '<path d="M4 20V4m0 16h16M8 16v-4m4 4V8m4 8V5"/>'],
+	["mode", "Mode", '<path d="M12 3 3 8l9 5 9-5-9-5ZM3 12l9 5 9-5M3 16l9 5 9-5"/>'],
+	["activity", "Activity", '<path d="M3 12h5l2-6 4 12 2-6h5"/>'],
+	["files", "Files", '<path d="M3 7a2 2 0 0 1 2-2h5l2 2h7a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2Z"/>'],
+	["git", "Git", '<circle cx="6" cy="5" r="2"/><circle cx="6" cy="19" r="2"/><circle cx="18" cy="6" r="2"/><path d="M6 7v10c0-7 12-3 12-9"/>'],
+];
+const MODES = [
+	["agent", "Agent", "Work directly in this thread"],
+	["plan", "Plan", "Plan an approach and run small checks"],
+	["boss", "Boss", "Delegate work to child threads"],
+	["discuss", "Discuss", "Read, check and discuss the work"],
+];
+const SECTOR = Math.PI / TOOLS.length;
+const MODEL_PAGE = 40;
+const FILE_PAGE = 60;
+const ACTIVITY_LIMIT = 40;
+const numbers = new Intl.NumberFormat();
+const times = new Intl.DateTimeFormat(undefined, { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" });
+
+function node(tag, name, text) {
+	const el = document.createElement(tag);
+	if (name) el.className = `mobile-quick-${name}`;
+	if (text !== undefined) el.textContent = text;
+	return el;
+}
+
+function button(text, name, click) {
+	const el = node("button", name, text);
+	el.type = "button";
+	el.addEventListener("click", click);
+	return el;
+}
+
+function row(title, detail, click) {
+	const el = button("", "row", click);
+	el.append(node("strong", "row-title", title));
+	if (detail) el.append(node("span", "muted", detail));
+	return el;
+}
+
+function text(el, value) {
+	if (el.textContent !== value) el.textContent = value;
+}
+
+function threadName(thread) {
+	return thread?.title?.trim() || (thread ? `Untitled thread · ${thread.id.slice(0, 8)}` : "Thread unavailable");
+}
+
+function modelName(card) {
+	return card?.provider && card.model ? `${card.provider}/${card.model}` : "";
+}
+
+function modeName(card) {
+	return MODES.find(([id]) => id === card?.mode)?.[0] ?? "agent";
+}
+
+export function mountQuick({ launcher, wheel, sheet, inertRoots, request, navigate }) {
+	const listeners = new AbortController();
+	const { signal } = listeners;
+	const inert = new Map();
+	const writes = new Map();
+	let route;
+	let board;
+	let panel;
+	let gesture;
+	let layout;
+	let armed = -1;
+	let backdropPress = false;
+
+	launcher.classList.add("mobile-quick-launcher");
+	launcher.setAttribute("aria-controls", wheel.id);
+	launcher.setAttribute("aria-expanded", "false");
+	wheel.classList.add("mobile-quick-wheel");
+	wheel.hidden = true;
+	sheet.classList.add("mobile-quick-sheet");
+	const guide = node("div", "guide");
+	const guideTitle = node("strong", "guide-title", "Quick tools");
+	guide.append(guideTitle, node("span", "guide-hint", "Slide and release, or tap a tool."));
+	const tools = TOOLS.map(([id, label, shape], index) => {
+		const el = button("", "tool", () => { if (!wheel.hidden && !gesture) openTool(index); });
+		el.dataset.tool = id;
+		el.innerHTML = `<svg viewBox="0 0 24 24" aria-hidden="true">${shape}</svg>${label}`;
+		return el;
+	});
+	wheel.replaceChildren(guide, ...tools);
+
+	function setArmed(index) {
+		if (armed === index) return;
+		tools[armed]?.classList.remove("is-target");
+		tools[index]?.classList.add("is-target");
+		armed = index;
+		text(guideTitle, TOOLS[index]?.[1] ?? "Quick tools");
+	}
+
+	function placeWheel() {
+		const trigger = launcher.getBoundingClientRect();
+		const bounds = wheel.getBoundingClientRect();
+		const x = trigger.left + trigger.width / 2 - bounds.left;
+		const y = trigger.top + trigger.height / 2 - bounds.top;
+		const radius = Math.max(0, Math.min(126, x - 30, bounds.width - x - 30, y - 34));
+		layout = { x, y, radius, bounds };
+		wheel.style.setProperty("--quick-x", `${x}px`);
+		wheel.style.setProperty("--quick-y", `${y}px`);
+		wheel.style.setProperty("--quick-radius", `${radius}px`);
+		tools.forEach((el, index) => {
+			const angle = -Math.PI + (index + 0.5) * SECTOR;
+			el.style.left = `${x + Math.cos(angle) * radius}px`;
+			el.style.top = `${y + Math.sin(angle) * radius}px`;
+		});
+	}
+
+	function blockBackground(root) {
+		if (root === launcher || root === wheel) return;
+		// The shell may hand us the whole tab bar; keep the launcher available for capture and focus.
+		if (root.contains(launcher) || root.contains(wheel)) {
+			for (const child of root.children) blockBackground(child);
+		} else if (!inert.has(root)) {
+			inert.set(root, root.inert);
+			root.inert = true;
+		}
+	}
+
+	function showWheel() {
+		for (const root of inertRoots) blockBackground(root);
+		wheel.hidden = false;
+		launcher.setAttribute("aria-expanded", "true");
+		placeWheel();
+	}
+
+	function hideWheel() {
+		if (wheel.hidden) return false;
+		const pointer = gesture?.pointer;
+		gesture = layout = undefined;
+		if (pointer !== undefined && launcher.hasPointerCapture(pointer)) launcher.releasePointerCapture(pointer);
+		setArmed(-1);
+		wheel.hidden = true;
+		launcher.setAttribute("aria-expanded", "false");
+		for (const [root, previous] of inert) root.inert = previous;
+		inert.clear();
+		return true;
+	}
+
+	function point(event) {
+		const { x, y, radius, bounds } = layout;
+		const dx = event.clientX - bounds.left - x;
+		const dy = event.clientY - bounds.top - y;
+		const distance = Math.hypot(dx, dy);
+		if (Math.hypot(event.clientX - gesture.x, event.clientY - gesture.y) >= 24) gesture.moved = true;
+		const inside = event.clientX >= bounds.left && event.clientX <= bounds.right && event.clientY >= bounds.top;
+		setArmed(gesture.moved && inside && dy < 0 && distance >= 32 && distance <= radius + 44
+			? Math.floor((Math.atan2(dy, dx) + Math.PI) / SECTOR) : -1);
+	}
+
+	function dismiss() {
+		const wasOpen = hideWheel() || Boolean(panel);
+		panel?.read?.abort();
+		panel = undefined;
+		backdropPress = false;
+		if (sheet.open) sheet.close();
+		if (wasOpen) launcher.focus({ preventScroll: true });
+	}
+
+	function threadFor(p) {
+		const card = board?.cards.get(p.threadId);
+		return card?.type === "sticky" ? card : undefined;
+	}
+
+	function writeBlock(p, thread) {
+		if (!p.threadId) return "Open a thread to change its settings.";
+		if (!thread) return "This thread is unavailable.";
+		if (thread.status === "stopped" || thread.status === "dead") return "This thread has ended.";
+		if (p.id === "mode" && thread.parentThread) return "A spawned thread takes a role instead of a mode.";
+		if (board.status !== "fresh") return "Wait for a fresh board connection to change this thread.";
+		return "";
+	}
+
+	function refresh() {
+		if (!panel) return;
+		const p = panel;
+		const thread = threadFor(p);
+		text(p.scope, p.id === "files" ? "Workspace · Read-only" : p.threadId ? `Thread · ${threadName(thread)}` : "Workspace");
+		p.refresh?.(thread);
+	}
+
+	async function read(p, path, query, receive) {
+		p.read?.abort();
+		const controller = new AbortController();
+		p.read = controller;
+		const result = await request(path, { method: "GET", query, signal: controller.signal, mutation: false });
+		if (panel !== p || controller.signal.aborted) return;
+		p.read = undefined;
+		receive(result);
+	}
+
+	function settingsPanel(p) {
+		const model = p.id === "model";
+		const key = `${p.id}/${p.threadId}`;
+		const valueOf = model ? modelName : modeName;
+		const current = node("p", "current");
+		const notice = node("p", "muted");
+		notice.setAttribute("role", "status");
+		const list = node("div", "list");
+		const filter = node("input", "filter");
+		filter.type = "search";
+		filter.placeholder = "Find a model";
+		filter.setAttribute("aria-label", "Find a model");
+		const catalogNote = node("p", "muted");
+		const retry = button("Retry model list", "control", loadModels);
+		const more = button("More models", "control", () => {
+			limit += MODEL_PAGE;
+			drawOptions();
+			options[limit - MODEL_PAGE]?.el.focus({ preventScroll: true });
+		});
+		const review = button("Review and enable changes", "control", () => {
+			writes.delete(key);
+			refresh();
+		});
+		let catalog;
+		let options = [];
+		let limit = MODEL_PAGE;
+		filter.hidden = retry.hidden = more.hidden = review.hidden = true;
+		p.body.append(node("p", "muted", "Changes apply only to the open thread."), current, notice, review);
+		if (model) p.body.append(filter, catalogNote, retry);
+		p.body.append(list, more);
+
+		function drawOptions() {
+			const needle = filter.value.trim().toLowerCase();
+			const matches = model && needle ? catalog.filter((option) => option.value.toLowerCase().includes(needle)) : catalog;
+			options = matches.slice(0, limit).map((option) => ({
+				...option,
+				el: row(option.label, option.detail, () => save(option.body)),
+			}));
+			list.replaceChildren(...options.map(({ el }) => el));
+			if (model) {
+				more.hidden = matches.length <= limit;
+				text(catalogNote, matches.length ? (p.catalogNote ?? "") : catalog.length ? "No matching models." : (p.catalogNote || "No models are available."));
+			}
+			refresh();
+		}
+
+		function loadModels() {
+			p.catalogStarted = true;
+			retry.hidden = true;
+			text(catalogNote, "Loading models…");
+			void read(p, "/models", undefined, (result) => {
+				if (result.outcome !== "ok" || !Array.isArray(result.data?.models)) {
+					text(catalogNote, result.error || "Could not load models.");
+					retry.hidden = false;
+					return;
+				}
+				p.catalogNote = result.data.trouble;
+				catalog = result.data.models.map(({ provider, model, context }) => ({
+					value: `${provider}/${model}`, label: model, detail: context ? `${provider} · ${context} context` : provider,
+					body: { provider, model },
+				}));
+				filter.hidden = catalog.length === 0;
+				drawOptions();
+			});
+		}
+
+		async function save(fields) {
+			const thread = threadFor(p);
+			const held = writes.get(key);
+			if (panel !== p || writeBlock(p, thread) || held?.pending || held?.unknown) return;
+			const before = valueOf(thread);
+			const wanted = model ? modelName(fields) : fields.mode;
+			if ((held?.confirmed && held.before === before ? held.confirmed : before) === wanted) return;
+			const state = { pending: true };
+			writes.set(key, state);
+			refresh();
+			const result = await request(`/${p.id}`, { method: "POST", mutation: true, body: { cardId: p.threadId, threadOnly: true, ...fields } });
+			state.pending = false;
+			if (result.outcome === "ok" && result.data?.card?.id === p.threadId) {
+				state.before = before;
+				state.confirmed = valueOf(result.data.card);
+				state.message = `${p.label} updated.`;
+			} else if (result.outcome === "unknown" || result.outcome === "ok") {
+				state.unknown = true;
+				state.message = `${p.label} change not confirmed. Review the current setting before trying again.`;
+			} else state.message = result.error || `${p.label} change was not applied.`;
+			// A later visit still sees a pending or uncertain write, but its callback never paints a different tool.
+			if (panel?.id === p.id && panel.threadId === p.threadId) refresh();
+		}
+
+		p.refresh = (thread) => {
+			if (model && thread && !p.catalogStarted) loadModels();
+			const block = writeBlock(p, thread);
+			const held = writes.get(key);
+			const actual = valueOf(thread);
+			if (held?.confirmed && (held.before !== actual || !thread)) delete held.confirmed;
+			const selected = held?.confirmed || actual;
+			const modeLabel = MODES.find(([id]) => id === selected)?.[1];
+			const waiting = !model && thread?.status === "sent" && thread.modeAtRun && thread.modeAtRun !== selected;
+			list.hidden = !thread || (!model && Boolean(thread.parentThread));
+			text(current, !thread ? "" : model ? `Current model: ${selected || "Unassigned"}` : thread.parentThread
+				? `Role: ${thread.role || "Spawned thread"}` : `Current mode: ${modeLabel}${waiting ? " · Applies on the next run" : ""}`);
+			text(notice, held?.pending ? "Saving…" : [held?.message, block].filter(Boolean).join(" "));
+			review.hidden = !held?.unknown || Boolean(block);
+			for (const { el, value } of options) {
+				const pressed = String(Boolean(thread) && value === selected);
+				const disabled = String(Boolean(block || held?.pending || held?.unknown));
+				if (el.getAttribute("aria-pressed") !== pressed) el.setAttribute("aria-pressed", pressed);
+				if (el.getAttribute("aria-disabled") !== disabled) el.setAttribute("aria-disabled", disabled);
+			}
+		};
+		filter.addEventListener("input", () => { limit = MODEL_PAGE; drawOptions(); });
+		if (!model) {
+			catalog = MODES.map(([mode, label, detail]) => ({ value: mode, label, detail, body: { mode } }));
+			drawOptions();
+		}
+	}
+
+	function contextPanel(p) {
+		const figure = node("strong", "context-value");
+		const meter = node("progress", "meter");
+		meter.setAttribute("aria-label", "Context window used");
+		const note = node("p", "muted");
+		p.body.append(figure, meter, note);
+		p.refresh = (thread) => {
+			const { context, contextMax } = thread?.stats ?? {};
+			const used = Number.isFinite(context) && context >= 0;
+			const max = Number.isFinite(contextMax) && contextMax > 0;
+			figure.hidden = !used;
+			meter.hidden = !used || !max;
+			text(figure, used ? `${numbers.format(context)}${max ? ` / ${numbers.format(contextMax)}` : ""} tokens` : "");
+			if (used && max) {
+				if (meter.max !== contextMax) meter.max = contextMax;
+				const amount = Math.min(contextMax, context);
+				if (meter.value !== amount || !meter.hasAttribute("value")) meter.value = amount;
+			}
+			text(note, used ? (max ? "Last reported context usage" : "Context window size unavailable.")
+				: !p.threadId ? "Open a thread to see its context usage." : "Context usage is unavailable for this thread.");
+		};
+	}
+
+	function activityPanel(p) {
+		const list = node("ol", "activity");
+		const note = node("p", "muted");
+		p.body.append(note, list);
+		let previous;
+		p.refresh = () => {
+			const rows = [...(board?.activity.values() ?? [])]
+				.filter((row) => !p.threadId || row.thread?.id === p.threadId)
+				.sort((a, b) => (b.startedAt || 0) - (a.startedAt || 0)).slice(0, ACTIVITY_LIMIT)
+				.map((row) => [row.label || row.tool || (row.kind === "reply" ? "Reply" : row.kind === "thinking" ? "Thinking" : "Activity"),
+					[row.thread?.title, row.status, Number.isFinite(row.startedAt) ? times.format(row.startedAt) : ""].filter(Boolean).join(" · "),
+					String(row.summary || row.target || (row.kind === "reply" ? row.text || "" : "")).slice(0, 180)]);
+			text(note, rows.length ? (board.status === "fresh" ? "" : "Showing the latest activity available on this tab.") : "No activity to show.");
+			const rendered = JSON.stringify(rows);
+			if (previous === rendered) return;
+			previous = rendered;
+			list.replaceChildren(...rows.map(([title, detail, summary]) => {
+				const li = node("li");
+				li.append(node("strong", "row-title", title), node("span", "muted", detail));
+				if (summary) li.append(node("span", "activity-detail", summary));
+				return li;
+			}));
+		};
+	}
+
+	function filesPanel(p) {
+		const pathLabel = node("p", "current");
+		const note = node("p", "muted");
+		const list = node("div", "list");
+		const up = button("‹ Back to folder", "control", () => {
+			openFolder(folders.pop());
+			if (up.hidden) p.close.focus({ preventScroll: true });
+		});
+		const more = button("More files", "control", () => listFolder(cursor));
+		const retry = button("Retry", "control", () => retryRead());
+		const folders = [];
+		let folder = "";
+		let cursor;
+		let retryRead;
+		p.body.append(up, pathLabel, note, retry, list, more);
+
+		function begin(path, again) {
+			text(pathLabel, path || "Workspace files");
+			text(note, "Loading…");
+			up.hidden = folders.length === 0;
+			more.hidden = retry.hidden = true;
+			retryRead = again;
+		}
+
+		function failure(result, message) {
+			text(note, result.error || message);
+			retry.hidden = false;
+		}
+
+		function openFolder(path) {
+			folder = path;
+			list.replaceChildren();
+			listFolder();
+		}
+
+		function listFolder(after) {
+			begin(folder, () => listFolder(after));
+			void read(p, "/files", { path: folder, limit: FILE_PAGE, ...(after ? { after } : {}) }, (result) => {
+				if (result.outcome !== "ok" || !Array.isArray(result.data?.entries)) return failure(result, "Could not list this folder.");
+				const { entries, next, settingsWarnings } = result.data;
+				text(note, entries.length || after ? (settingsWarnings ?? []).join(" ") : "This folder is empty.");
+				list.append(...entries.map((entry) => row(entry.name, entry.dir ? "Folder" : "Text preview", () => {
+					folders.push(folder);
+					if (entry.dir) openFolder(entry.path);
+					else preview(entry.path);
+					up.focus({ preventScroll: true });
+				})));
+				cursor = next;
+				more.hidden = !cursor;
+			});
+		}
+
+		function preview(path) {
+			list.replaceChildren();
+			begin(path, () => preview(path));
+			void read(p, "/files/read", { path }, (result) => {
+				if (result.outcome !== "ok" || typeof result.data?.content !== "string") return failure(result, "Could not preview this file.");
+				text(note, result.data.content ? "" : "This file is empty.");
+				const content = node("pre", "preview", result.data.content);
+				content.tabIndex = 0;
+				list.replaceChildren(content);
+			});
+		}
+
+		openFolder("");
+	}
+
+	function openTool(index) {
+		const [id, label] = TOOLS[index];
+		hideWheel();
+		if (id === "git") {
+			if (route?.kind === "git") launcher.focus({ preventScroll: true });
+			else navigate({ kind: "git" });
+			return;
+		}
+		const scope = node("p", "scope");
+		const title = node("h2", "title", label);
+		title.id = `${sheet.id}-title`;
+		sheet.setAttribute("aria-labelledby", title.id);
+		const close = button("×", "close", dismiss);
+		close.setAttribute("aria-label", `Close ${label}`);
+		const header = node("header", "header");
+		const heading = node("div");
+		heading.append(scope, title);
+		header.append(heading, close);
+		const body = node("div", "body");
+		sheet.replaceChildren(header, body);
+		panel = { id, label, scope, body, close, threadId: route?.kind === "thread" ? route.id : undefined };
+		if (id === "model" || id === "mode") settingsPanel(panel);
+		else if (id === "context") contextPanel(panel);
+		else if (id === "activity") activityPanel(panel);
+		else filesPanel(panel);
+		refresh();
+		sheet.showModal();
+		sheet.scrollTop = 0;
+		close.focus({ preventScroll: true });
+	}
+
+	launcher.addEventListener("pointerdown", (event) => {
+		if (!event.isPrimary || event.button !== 0 || gesture) return;
+		event.preventDefault();
+		const wasOpen = !wheel.hidden;
+		launcher.setPointerCapture(event.pointerId);
+		gesture = { pointer: event.pointerId, x: event.clientX, y: event.clientY, wasOpen, moved: false };
+		if (!wasOpen) showWheel();
+	}, { signal });
+	launcher.addEventListener("pointermove", (event) => { if (gesture?.pointer === event.pointerId) point(event); }, { signal });
+	launcher.addEventListener("pointerup", (event) => {
+		if (gesture?.pointer !== event.pointerId) return;
+		point(event);
+		const tap = !gesture.wasOpen && !gesture.moved;
+		gesture = undefined;
+		if (armed !== -1) openTool(armed);
+		else if (tap) tools[0].focus({ preventScroll: true });
+		else dismiss();
+	}, { signal });
+	for (const event of ["pointercancel", "lostpointercapture"]) {
+		launcher.addEventListener(event, (event) => { if (gesture?.pointer === event.pointerId) dismiss(); }, { signal });
+	}
+	launcher.addEventListener("click", (event) => {
+		if (event.detail !== 0) return;
+		if (!wheel.hidden) dismiss();
+		else {
+			showWheel();
+			tools[0].focus({ preventScroll: true });
+		}
+	}, { signal });
+	launcher.addEventListener("contextmenu", (event) => event.preventDefault(), { signal });
+	wheel.addEventListener("click", (event) => { if (event.target === wheel && !gesture) dismiss(); }, { signal });
+	function outsideSheet(event) {
+		if (event.target !== sheet) return false;
+		const { left, right, top, bottom } = sheet.getBoundingClientRect();
+		return event.clientX < left || event.clientX > right || event.clientY < top || event.clientY > bottom;
+	}
+	sheet.addEventListener("pointerdown", (event) => { backdropPress = outsideSheet(event); }, { signal });
+	sheet.addEventListener("click", (event) => { if (backdropPress && outsideSheet(event)) dismiss(); backdropPress = false; }, { signal });
+	sheet.addEventListener("cancel", (event) => { event.preventDefault(); dismiss(); }, { signal });
+	document.addEventListener("keydown", (event) => {
+		if (event.key === "Escape" && !wheel.hidden) { event.preventDefault(); dismiss(); }
+	}, { signal });
+	document.addEventListener("visibilitychange", () => { if (document.hidden && !wheel.hidden) dismiss(); }, { signal });
+	window.addEventListener("blur", () => { if (gesture) dismiss(); }, { signal });
+	window.addEventListener("resize", () => {
+		if (gesture) dismiss();
+		else if (!wheel.hidden) placeWheel();
+	}, { signal });
+
+	return {
+		update(nextRoute, nextBoard) {
+			if (nextRoute.kind !== route?.kind || nextRoute.id !== route?.id || nextBoard.status === "signed-out" || nextBoard.status === "unavailable") dismiss();
+			route = nextRoute;
+			board = nextBoard;
+			refresh();
+		},
+		dismiss,
+		destroy() {
+			dismiss();
+			listeners.abort();
+			writes.clear();
+			wheel.replaceChildren();
+			sheet.replaceChildren();
+		},
+	};
+}

@@ -4,7 +4,7 @@
  * cards sit.
  */
 import { answer, fail, readJson } from "../../http.ts";
-import { field } from "./thread.ts";
+import { field, liveThreadById } from "./thread.ts";
 import { BUILTIN_TOOLS, CHILD_EXTENSIONS, THINKING_LEVELS, modelCatalog } from "../../models.ts";
 import { CARD_AUDIENCE, CARD_LEVELS, CARD_SHOWS, CARD_VERBOSITY } from "../../card-settings.ts";
 import { CHILD_INTEGRATION } from "../../integration.ts";
@@ -38,8 +38,11 @@ export async function onModel(req, res, board) {
 	if (models.length && !models.some((one) => one.provider === provider && one.model === model)) {
 		return void fail(res, 409, `${provider}/${model} is not a model this machine has`);
 	}
-	const thread = threadForRuntime(board, body.cardId);
+	// Resolve after the catalogue read: the thread may have ended while validation was in flight.
+	const threadOnly = body.threadOnly === true;
+	const thread = threadOnly ? liveThreadById(board, body.cardId) : threadForRuntime(board, body.cardId);
 	if (!thread || thread.status === "dead") {
+		if (threadOnly) return void fail(res, 409, "no live thread with that id");
 		// Nothing answers this card any more, so the choice belongs where the next child comes from.
 		board.config = { ...(board.config ?? {}), provider, model };
 		scheduleSave(board);
@@ -56,6 +59,7 @@ export async function onModel(req, res, board) {
 	}
 	update(board, thread);
 	refreshOwned(board, thread);
+	scheduleSave(board);
 	const home = thread.hidden ? homeCard(board, thread) : undefined;
 	answer(res, 200, { card: home ? plainCardFor(home, board) : cardFor(thread, board) });
 }

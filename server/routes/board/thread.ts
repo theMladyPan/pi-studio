@@ -10,7 +10,7 @@ import { WORK_TYPES } from "../../worktrees/make.ts";
 import { runtimeDefaults } from "../../workspaces.ts";
 import { card, update } from "../../bus.ts";
 import { cardFor } from "../../cards.ts";
-import { cleanRect, MAX_THREADS } from "../../store.ts";
+import { cleanRect, MAX_THREADS, scheduleSave } from "../../store.ts";
 import { join } from "node:path";
 import { homeCard } from "./message.ts";
 import { ROLE_NAMES, ROLE_THINKING, roleSystemPrompt } from "../../child/roles.ts";
@@ -475,6 +475,12 @@ export function anchorOf(board, threadId) {
 	return homeCard(board, thread)?.id ?? threadId;
 }
 
+/** Mobile's threadOnly setting accepts an exact live thread ID, never a card-owner alias. */
+export function liveThreadById(board, id) {
+	const thread = board.threads.get(id);
+	return thread && thread.status !== "dead" ? thread : undefined;
+}
+
 /**
  * What a thread is for. A mode is chosen by the human and only on a thread they started: a spawned
  * thread's role is what it is for, and two answers to that question is one too many.
@@ -485,8 +491,9 @@ export async function onMode(req, res, board) {
 	const mode = field(body.mode, 20);
 	if (!MODE_NAMES.includes(mode)) return void fail(res, 400, `a mode is one of ${MODE_NAMES.join(", ")}`);
 	if (mode !== "agent" && !promptText("modes", mode)) return void fail(res, 409, `mode prompt missing: prompts/modes/${mode}.md`);
-	const thread = threadForRuntime(board, body.cardId);
-	if (!thread) return void fail(res, 409, "no such thread");
+	const threadOnly = body.threadOnly === true;
+	const thread = threadOnly ? liveThreadById(board, body.cardId) : threadForRuntime(board, body.cardId);
+	if (!thread) return void fail(res, 409, threadOnly ? "no live thread with that id" : "no such thread");
 	if (thread.parentThread) return void fail(res, 409, "a spawned thread takes a role, not a mode");
 	thread.mode = mode;
 	// A path belongs to a boss: leaving one behind on an agent would be a flow nothing is following.
@@ -501,6 +508,7 @@ export async function onMode(req, res, board) {
 		thread.pathChosenBy = boardPath ? "board" : "auto";
 	}
 	update(board, thread);
+	scheduleSave(board);
 	answer(res, 200, { card: cardFor(thread, board) });
 }
 
