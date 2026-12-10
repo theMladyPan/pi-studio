@@ -125,3 +125,20 @@ test("a cardId body still stops only the named running thread", async () => {
 	assert.equal(board.threads.get("thread-2").abortWanted, false);
 	assert.deepEqual(writtenById.get("thread-2"), []);
 });
+
+
+test("thread-only Stop refuses a missing or stale target without falling back to other runs", async () => {
+	const { writtenById, board } = boardWithRunning(["thread-1", "thread-2"]);
+	for (const cardId of [undefined, "", "old-thread"]) {
+		const res = fakeRes();
+		await onStop(rawRequest(JSON.stringify({ cardId, threadOnly: true })), res, board);
+		assert.equal(res.status, 409, res.body);
+	}
+	assert.deepEqual([...writtenById.values()], [[], []]);
+	const res = fakeRes();
+	await onStop(rawRequest(JSON.stringify({ cardId: "thread-2", threadOnly: true })), res, board);
+	assert.equal(res.status, 200, res.body);
+	assert.deepEqual(JSON.parse(res.body), { stopped: ["thread-2"] });
+	assert.equal(writtenById.get("thread-1")?.length, 0);
+	assert.equal(writtenById.get("thread-2")?.length, 1);
+});

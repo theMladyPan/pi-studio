@@ -100,7 +100,7 @@ export async function onThinking(req, res, board) {
 export async function onCompact(req, res, board) {
 	const body = await readJson(req, res);
 	if (!body) return;
-	const thread = threadForRuntime(board, body.cardId);
+	const thread = body.threadOnly === true ? liveThreadById(board, body.cardId) : threadForRuntime(board, body.cardId);
 	if (!thread) return void fail(res, 409, "no thread answers this card");
 	if (thread.status === "dead") return void fail(res, 409, "this thread has ended");
 	// Compaction while the agent is writing would cut the answer in half, so the button waits for idle.

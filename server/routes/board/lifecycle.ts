@@ -643,7 +643,10 @@ export async function onStop(req, res, board) {
  * board asks for. A refusal throws with the status the route would have answered.
  */
 export function stopOnBoard(board, body) {
-	const asked = body?.cardId ? threadForRuntime(board, field(body.cardId, 100)) : undefined;
+	const strict = body?.threadOnly === true;
+	const id = field(body?.cardId, 100);
+	const asked = strict ? board.threads.get(id) : id ? threadForRuntime(board, id) : undefined;
+	if (strict && !asked) throw refusal(409, "this thread is no longer available");
 	const running = asked
 		? asked.status === "running"
 			? [asked]

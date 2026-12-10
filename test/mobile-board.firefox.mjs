@@ -101,7 +101,7 @@ function installFixture() {
 	};
 }
 
-export async function exerciseMobile({ base, token, dir, env, workspace, threadId, reply, post }) {
+export async function exerciseMobile({ base, token, dir, env, workspace, threadId, reply, post, stopOnly = false }) {
 	const profile = join(dir, "profile");
 	await mkdir(profile);
 	const seed = await post(`/message?workspace=${workspace}&token=${token}`, {
@@ -158,6 +158,30 @@ export async function exerciseMobile({ base, token, dir, env, workspace, threadI
 		const until = (expression) => waitFor(() => ev(expression), () => `${expression}\nFirefox errors: ${JSON.stringify(errors)}`);
 		const path = `/w/${workspace}`;
 		const reload = () => call("browsingContext.reload", { context, wait: "complete" });
+		if (stopOnly) {
+			await viewport(320, 680);
+			const running = await post(`/thread?workspace=${workspace}&token=${token}`, { title: "Stop fixture", provider: "fixture-provider", model: "fixture-model" });
+			assert.equal(running.status, 200);
+			const { threadId: runningId } = await running.json();
+			await navigate(`${base}${path}?view=mobile&token=${token}#thread/${runningId}`);
+			await until('fx.status() === "fresh" && !!fx.send()');
+			await check('fx.el("#mobile-connection").hidden');
+			await ev('fx.edit("Hold for Stop fixture"); fx.send().click()');
+			await until('fx.el(".mc-composer .mc-primary").textContent === "Stop"');
+			await check('fx.el(".mc-composer").dataset.working === "true" && !fx.el(".mc-composer .mc-primary").disabled');
+			await ev('fx.el("#quick-launch").click(); fx.el(`[data-tool="context"]`).click()');
+			await check('fx.el("#quick-sheet .mobile-quick-control").disabled');
+			await ev('fx.el(".mobile-quick-close").click()');
+			await ev('fx.edit("Keep this draft"); fx.disconnect()');
+			await check('!fx.el("#mobile-connection").hidden && fx.el(".mc-composer .mc-primary").disabled && fx.el(".mc-composer").dataset.working === "false"');
+			await until('fx.status() === "fresh" && !fx.el(".mc-composer .mc-primary").disabled');
+			await ev('fx.el(".mc-composer .mc-primary").click()');
+			await until('fx.send()?.textContent === "Send"');
+			await check('fx.field().value === "Keep this draft" && fx.el("#mobile-connection").hidden && fx.el(".mc-composer").dataset.working === "false"');
+			assert.deepEqual(errors, []);
+			return;
+		}
+
 		await viewport(390, 750);
 		await navigate(`${base}${path}?view=mobile&token=${token}&keep=1`);
 		await until('fx.status() === "fresh" && !!fx.el(".mc-row")');
@@ -183,11 +207,22 @@ export async function exerciseMobile({ base, token, dir, env, workspace, threadI
 		await ev("fx.listen().click()");
 		await check('fx.cancelled === 1 && fx.listen().textContent === "Listen"');
 
+		await until('fx.el(".mc-context-meter").value === 42 && !fx.el(".mc-context-meter").hidden');
+		await check('fx.el(".mc-context-meter").getBoundingClientRect().height === 2');
+		await ev('fx.el("#quick-launch").click(); fx.el(`[data-tool="context"]`).click()');
+		await check('!fx.el("#quick-sheet .mobile-quick-control").disabled && fx.el("#quick-sheet progress").value === 42');
+		await ev('fx.el("#quick-sheet .mobile-quick-control").click()');
+		await until('fx.el("#quick-sheet [role=status]").textContent.includes("42 → about 12")');
+		await until('fx.el("#quick-sheet progress").value === 12 && fx.el(".mc-context-meter").value === 12');
+		await ev('fx.el(".mobile-quick-close").click()');
+		await check('fx.el(".mc-messages").textContent.includes("Reply from the isolated Pi stub.")');
+
+
 		await ev('fx.sendMode = "refuse"; fx.edit("Refused draft"); fx.send().click()');
 		await until('fx.el(".mc-notice").textContent === "Fixture refused the send"');
 		await check('fx.field().value === "Refused draft" && !fx.send().disabled && fx.writes.length === 1');
 		await ev('fx.scroll().scrollTop = 90; fx.sendMode = "lose"; fx.edit("Original submission"); fx.send().click(); fx.send().click(); fx.edit("Later edit")');
-		await until("typeof fx.releaseSend === 'function'");
+		await until("typeof fx.releaseSend === 'function' && !!fx.send()");
 		await check('fx.accepted.status === 200 && fx.writes.length === 2 && fx.send().disabled && fx.field().value === "Later edit"');
 		await until('fx.el(".mc-messages").textContent.includes("Original submission")');
 		await ev('fx.releaseSend()');
@@ -246,7 +281,7 @@ export async function exerciseMobile({ base, token, dir, env, workspace, threadI
 		await ev('fx.sendMode = "real"; fx.el(".mc-review input").click()');
 		await check('fx.hittable(fx.send()) && !fx.send().disabled && fx.writes.length === 0');
 		await ev('fx.send().click()');
-		await until('fx.field().value === "" && fx.el(".mc-messages").textContent.includes("Later edit")');
+		await until('fx.field().value === "" && fx.el(".mc-messages").textContent.includes("Later edit") && !!fx.send()');
 		await check('fx.atLatest()');
 		assert.deepEqual(JSON.parse(await ev("JSON.stringify(fx.writes)")), [{ cardId: threadId, text: "Later edit" }]);
 
@@ -273,7 +308,7 @@ export async function exerciseMobile({ base, token, dir, env, workspace, threadI
 		await until('fx.el(".mc-notice").textContent === "Fixture refused the send"');
 		await check('fx.el(".mc-attachment").textContent.includes("phone document #1.txt") && !fx.send().disabled');
 		await ev('fx.sendMode = "real"; fx.send().click()');
-		await until('!fx.el(".mc-attachment") && fx.el(".mc-messages").textContent.includes("phone document #1.txt")');
+		await until('!fx.el(".mc-attachment") && fx.el(".mc-messages").textContent.includes("phone document #1.txt") && !!fx.send()');
 		const [refused, sent] = JSON.parse(await ev("JSON.stringify(fx.writes)"));
 		assert.deepEqual(sent, refused);
 		assert.equal(sent.cardId, threadId);

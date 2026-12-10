@@ -179,13 +179,14 @@ const quick = mountQuick({
 function renderStatus(board) {
   let message;
   switch (board.status) {
-    case "fresh": message = "Live"; break;
+    case "fresh": message = ""; break;
     case "stale": message = "Reconnecting… Showing the last received board."; break;
     case "signed-out": message = board.unlockOffered ? "Session expired." : "Session expired. Reopen the link Studio printed to sign in."; break;
     case "unavailable": message = board.error || "Could not connect to the workspace yet."; break;
     default: message = "Connecting to the board…";
   }
   connection.dataset.status = board.status;
+  connection.hidden = board.status === "fresh";
   if (statusText.textContent !== message) statusText.textContent = message;
   unlock.hidden = board.status !== "signed-out";
   if (!unlock.hidden) {

@@ -61,6 +61,7 @@ function modeName(card) {
 }
 
 export function mountQuick({ launcher, wheel, sheet, inertRoots, request, navigate, pickAttachments }) {
+	const compacting = new Set();
 	const listeners = new AbortController();
 	const { signal } = listeners;
 	const inert = new Map();
@@ -341,8 +342,40 @@ export function mountQuick({ launcher, wheel, sheet, inertRoots, request, naviga
 		const meter = node("progress", "meter");
 		meter.setAttribute("aria-label", "Context window used");
 		const note = node("p", "muted");
-		p.body.append(figure, meter, note);
+		const feedback = node("p", "muted");
+		feedback.setAttribute("role", "status");
+		const blocked = (thread) => writeBlock(p, thread) || (thread.status === "sent" ? "Compact is available when the thread is idle."
+			: !thread.stats?.context && !thread.turns?.some((turn) => turn.status === "answered" || turn.status === "stopped")
+				? "Run the thread before compacting its context." : "");
+		const compact = button("Compact", "control", async () => {
+			if (panel !== p || blocked(threadFor(p.threadId)) || compacting.has(p.threadId)) return;
+			compacting.add(p.threadId);
+			p.compactNotice = "Compacting…";
+			refresh();
+			let result;
+			try {
+				result = await request("/compact", { method: "POST", body: { cardId: p.threadId, threadOnly: true } });
+			} catch { /* A missing response does not prove compaction failed. */ }
+			compacting.delete(p.threadId);
+			const { threadId, tokensBefore, estimatedTokensAfter } = result?.data ?? {};
+			p.compactNotice = result?.outcome === "ok" && threadId === p.threadId
+				? Number.isFinite(tokensBefore) && Number.isFinite(estimatedTokensAfter)
+					? `Compacted: ${numbers.format(tokensBefore)} → about ${numbers.format(estimatedTokensAfter)} tokens.` : "Context compacted."
+				: result?.outcome === "rejected" ? result.error || "Compact was refused."
+					: "Compaction not confirmed. Check context usage before trying again.";
+			if (panel?.id === "context" && panel.threadId === p.threadId) {
+				panel.compactNotice = p.compactNotice;
+				refresh();
+			}
+		});
+		p.body.append(figure, meter, note, compact, feedback);
 		p.refresh = (thread) => {
+			const reason = blocked(thread);
+			const pending = compacting.has(p.threadId);
+			compact.disabled = Boolean(reason || pending);
+			text(compact, pending ? "Compacting…" : "Compact");
+			text(feedback, pending ? "Summarizing older context for the model." : [p.compactNotice, reason].filter(Boolean).join(" "));
+			feedback.hidden = !feedback.textContent;
 			const { context, contextMax } = thread?.stats ?? {};
 			const used = Number.isFinite(context) && context >= 0;
 			const max = Number.isFinite(contextMax) && contextMax > 0;

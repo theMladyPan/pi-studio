@@ -438,6 +438,9 @@ export function mountConversation({ root, workspace, request, navigate, classicH
     dictation.bindButton(v, v.mic, () => true);
     v.submit = button(isNew ? "Create" : "Send", null, "mc-control mc-primary");
     v.submit.type = "submit";
+    v.submit.addEventListener("click", () => {
+      if (v.submit.type === "button") void stop(v);
+    });
     v.submit.addEventListener("pointerdown", (event) => {
       if (document.activeElement === v.field) event.preventDefault();
     });
@@ -448,10 +451,13 @@ export function mountConversation({ root, workspace, request, navigate, classicH
       ? "I checked Threads. Creating again could make a duplicate thread."
       : "I checked the conversation. Sending again could duplicate the message.", true);
     row.append(v.field, v.mic, v.submit);
-    form.append(row, v.voice);
+    v.contextMeter = el("progress", "mc-context-meter");
+    v.contextMeter.setAttribute("aria-label", "Context window used");
+    v.contextMeter.hidden = true;
+    form.append(row, v.voice, v.contextMeter);
     form.addEventListener("submit", (event) => {
       event.preventDefault();
-      if (view !== v || v.submit.disabled || !fresh() || v.composing || v.composingTitle || dictation.owns(v)) return;
+      if (view !== v || v.submit.type !== "submit" || v.submit.disabled || !fresh() || v.composing || v.composingTitle || dictation.owns(v)) return;
       if (isNew) createThread(v);
       else send(v);
     });
@@ -466,15 +472,48 @@ export function mountConversation({ root, workspace, request, navigate, classicH
     const model = target?.provider && target.model;
     const recording = dictation.owns(v);
     const blocked = slot.pending || uploads.has(slot) || (slot.uncertain && !slot.reviewed) || !fresh() || !writable || v.composing || v.composingTitle || recording;
+    const { context, contextMax } = target?.stats ?? {};
+    const measured = fresh() && Number.isFinite(context) && context >= 0 && Number.isFinite(contextMax) && contextMax > 0;
+    v.contextMeter.hidden = !measured;
+    if (measured) {
+      if (v.contextMeter.max !== contextMax) v.contextMeter.max = contextMax;
+      const amount = Math.min(context, contextMax);
+      if (!v.contextMeter.hasAttribute("value") || v.contextMeter.value !== amount) v.contextMeter.value = amount;
+    }
     v.composer.hidden = !isNew && !target;
     v.field.readOnly = !writable && !v.composing;
     v.mic.hidden = !writable || !dictation.available || !(recording || board?.meta?.dictationAvailable === true);
     v.mic.disabled = !recording && !canDictate(v);
-    v.submit.disabled = Boolean(blocked || (!isNew && (!model || !(slot.text?.trim() || slot.attachments?.length))));
-    text(v.submit, slot.pending ? (isNew ? "Creating…" : "Sending…") : isNew ? "Create" : "Send");
+    const running = target?.status === "sent";
+    if (!running && slot.stopRequested === "sent") slot.stopRequested = null;
+    const working = fresh() && running;
+    v.composer.dataset.working = String(working);
+    v.submit.type = running ? "button" : "submit";
+    v.submit.disabled = running ? !working || Boolean(slot.stopRequested) : Boolean(blocked || (!isNew && (!model || !(slot.text?.trim() || slot.attachments?.length))));
+    text(v.submit, running ? (slot.stopRequested ? "Stopping…" : "Stop") : slot.pending ? (isNew ? "Creating…" : "Sending…") : isNew ? "Create" : "Send");
     if (v.attachmentPanel) paintAttachments(v);
-    v.actionStatus(target && !canMessage(target) ? "This thread has ended." : !fresh() ? "Waiting for a fresh board connection." :
-      !isNew && !model ? "Choose a model in Quick before sending." : "");
+    v.actionStatus(target && !canMessage(target) ? "This thread has ended." : fresh() && !isNew && !model && !running ? "Choose a model in Quick before sending." : "");
+  }
+
+  async function stop(v) {
+    const { slot } = v;
+    const target = thread(v.route.id);
+    if (view !== v || !fresh() || target?.status !== "sent" || slot.stopRequested) return;
+    slot.stopRequested = "pending";
+    slot.notice = "";
+    paintComposer(v);
+    let result;
+    try {
+      result = await request("/stop", { method: "POST", body: { cardId: target.id, threadOnly: true } });
+    } catch { /* Treat an interrupted response as unconfirmed. */ }
+    if (slot.stopRequested !== "pending") return;
+    const stillRunning = thread(target.id)?.status === "sent";
+    const accepted = result?.outcome === "ok" && result.data?.stopped?.includes(target.id);
+    slot.stopRequested = stillRunning && accepted ? "sent" : null;
+    if (stillRunning && !accepted && board?.status !== "signed-out") {
+      slot.notice = result?.outcome === "rejected" ? result.error : "Stop not confirmed. Check whether the thread is still running.";
+    }
+    if (view?.slot === slot) paintComposer(view);
   }
 
   function send(v) {
@@ -493,7 +532,6 @@ export function mountConversation({ root, workspace, request, navigate, classicH
         slot.text = "";
         if (view?.slot === slot) view.field.value = "";
       }
-      slot.notice = "Message accepted.";
     });
   }
 
