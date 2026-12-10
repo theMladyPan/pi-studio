@@ -385,8 +385,9 @@ export function mountQuick({ launcher, wheel, sheet, inertRoots, request, naviga
 	function filesPanel(p) {
 		const pathLabel = node("p", "current");
 		const note = node("p", "muted");
-		const feedback = node("p", "muted");
+		const feedback = node("p", "feedback");
 		feedback.setAttribute("role", "status");
+		sheet.append(feedback);
 		const list = node("div", "list");
 		const entriesFor = new WeakMap();
 		const notify = (message) => text(feedback, message instanceof Error ? message.message : String(message));
@@ -414,7 +415,7 @@ export function mountQuick({ launcher, wheel, sheet, inertRoots, request, naviga
 		let folder = "";
 		let cursor;
 		let retryRead;
-		p.body.append(up, pathLabel, note, feedback, retry, list, more);
+		p.body.append(up, pathLabel, note, retry, list, more);
 
 		function fileRow(entry) {
 			const key = `${sheet.id}-file-${++fileRowId}`;
@@ -503,7 +504,11 @@ export function mountQuick({ launcher, wheel, sheet, inertRoots, request, naviga
 		heading.append(scope, title);
 		header.append(heading, close);
 		const body = node("div", "body");
-		sheet.replaceChildren(header, body);
+		if (id === "files") {
+			const scroll = node("div", "files-scroll");
+			scroll.append(header, body);
+			sheet.replaceChildren(scroll);
+		} else sheet.replaceChildren(header, body);
 		panel = { id, label, scope, body, close, threadId: THREAD_TOOLS.has(id) ? route.id : undefined };
 		if (id === "model" || id === "mode") settingsPanel(panel);
 		else if (id === "context") contextPanel(panel);
