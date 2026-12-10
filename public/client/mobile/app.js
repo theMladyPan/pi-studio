@@ -50,6 +50,7 @@ const get = id => document.getElementById(id);
 const bar = get("mobile-bar");
 const screen = get("mobile-screen");
 const backButton = get("mobile-back");
+const newThreadButton = get("mobile-new-thread");
 const workspaceLabel = get("mobile-workspace");
 const pagePosition = get("mobile-page-position");
 const classic = get("mobile-classic");
@@ -211,6 +212,7 @@ function render(board) {
   const section = sectionOf(route);
   const listRoute = route.kind === "threads" || route.kind === "cards" || route.kind === "settings";
   backButton.hidden = listRoute;
+  newThreadButton.hidden = route.kind !== "threads" && route.kind !== "cards";
   bar.classList.toggle("has-back", !listRoute);
   const name = board.meta.workspace?.name || board.meta.folder || "Pi Studio";
   for (const [tab, sectionName] of [[threadsTab, "board"], [settingsTab, "settings"]]) {
@@ -238,7 +240,8 @@ function render(board) {
   workspaceLabel.textContent = title;
   workspaceLabel.title = title;
   pagePosition.hidden = !pager;
-  if (pager) pagePosition.textContent = pager.position ? `Card ${pager.position} of ${pager.count}` : "Chat";
+  if (pager) pagePosition.textContent = pager.position ? `Card ${pager.position} of ${pager.count}` :
+    `Chat · ${pager.count} ${pager.count === 1 ? "card" : "cards"}`;
   pagerRoot.hidden = !pager;
   bar.classList.toggle("has-pager", Boolean(pager));
   pagerTarget = pager ?? { prev: null, next: null };
@@ -264,6 +267,7 @@ bindTab(settingsTab, "settings");
 prevButton.addEventListener("click", () => { if (pagerTarget.prev) navigate(pagerTarget.prev); });
 nextButton.addEventListener("click", () => { if (pagerTarget.next) navigate(pagerTarget.next); });
 backButton.addEventListener("click", goBack);
+newThreadButton.addEventListener("click", () => navigate({ kind: "new-thread" }));
 get("mobile-missing-back").addEventListener("click", goBack);
 retry.addEventListener("click", () => { store.stop(); store.start(); });
 addEventListener("popstate", onHistory);
