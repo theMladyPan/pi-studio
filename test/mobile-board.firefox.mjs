@@ -408,8 +408,16 @@ export async function exerciseMobile({ base, token, dir, env, workspace, threadI
 		assert.equal(pagerThread.status, 200, pagerBody);
 		const { threadId: pagerId } = JSON.parse(pagerBody);
 		const noteIds = [];
-		for (const title of ["First owned note", "Second owned note"]) {
-			const made = await post(`/card/note?workspace=${workspace}&token=${token}`, { title, markdown: `${title} body.`, threadRoot: pagerId });
+		const noteMarkdown = [
+			"[[first-owned|Read the first note]]", "", "1. Open the frame.[^frame]", "2. Keep the pager.[^wire]",
+			"[^wire]: `server/cards.ts:154`", "[^frame]: `public/client/board.js:2623`", "",
+			"```md", "- [ ] Example task", "```", "- [ ] Real task",
+		].join("\r\n");
+		for (const [title, key, markdown] of [
+			["First owned note", "first-owned", "First owned note body."],
+			["Second owned note", "second-owned", noteMarkdown],
+		]) {
+			const made = await post(`/card/note?workspace=${workspace}&token=${token}`, { title, key, markdown, threadRoot: pagerId });
 			const madeBody = await made.text();
 			assert.equal(made.status, 200, madeBody);
 			noteIds.push(JSON.parse(madeBody).cardId);
@@ -433,7 +441,13 @@ export async function exerciseMobile({ base, token, dir, env, workspace, threadI
 		await ev('fx.el("#mobile-next").click()');
 		await until(`location.hash === ${JSON.stringify(`#card/${secondNote}`)} && !!fx.el(".mc-detail")`);
 		await check('!fx.el("#mobile-prev").disabled && !fx.el("#mobile-next").disabled && fx.el("#mobile-page-position").textContent === "Card 1 of 2"');
-		await ev('fx.el("#mobile-next").click()');
+		const noteShape = selector => `(() => {
+			const body = document.querySelector(${JSON.stringify(selector)});
+			return JSON.stringify([".xref", "sup.fn", ".fn-list > li"].map(part => [...body.querySelectorAll(part)].map(n => n.textContent)));
+		})()`;
+		const mobileNote = await ev(noteShape(".mc-body .mc-markdown"));
+		assert.deepEqual(JSON.parse(mobileNote), [["Read the first note"], ["1", "2"], ["public/client/board.js:2623", "server/cards.ts:154"]]);
+		await ev('fx.el(".mc-markdown .xref").click()');
 		await until(`location.hash === ${JSON.stringify(`#card/${firstNote}`)}`);
 		await check('!fx.el("#mobile-prev").disabled && fx.el("#mobile-next").disabled');
 		await ev('fx.el("#mobile-prev").click()');
@@ -547,6 +561,13 @@ export async function exerciseMobile({ base, token, dir, env, workspace, threadI
 		assert.equal(note.status, 200);
 		const { cardId: noteId } = await note.json();
 		await navigate(`${base}${path}?view=classic&token=${token}&jump=sticker-browser`);
+		const classicNote = `.card[data-id="${secondNote}"] .note-body`;
+		await until(`!!fx.el(${JSON.stringify(`${classicNote} .fn-list`)})`);
+		assert.equal(await ev(noteShape(classicNote)), mobileNote);
+		const classicTask = JSON.stringify(`${classicNote} .tick`);
+		await ev(`fx.el(${classicTask}).click()`);
+		await until(`fx.el(${classicTask})?.textContent === "☑"`);
+		await check(`fx.el(${JSON.stringify(`${classicNote} pre`)}).textContent === "- [ ] Example task"`);
 		const selector = `.card[data-id="${noteId}"] .head`;
 		await until(`!!fx.el(${JSON.stringify(selector)})`);
 		const point = await headPoint(selector);

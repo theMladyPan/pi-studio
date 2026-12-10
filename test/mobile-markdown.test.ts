@@ -9,6 +9,7 @@ class Element extends EventTarget {
 	parent?: Element;
 	dataset: Record<string, string> = {};
 	attributes = new Map<string, string>();
+	style = { textAlign: "" };
 	className = "";
 	classList = { add: (name: string) => { this.className = `${this.className} ${name}`.trim(); } };
 	hidden = false;
@@ -139,6 +140,28 @@ test("Mobile cards keep HTML fallback and question choices literal", t => {
 	assert.equal(tags("strong").length, 0);
 	assert.ok(tags("p").some(node => node.textContent === "<article>**Fallback**</article>"));
 	assert.ok(tags("a").some(node => node.textContent === "Open in Classic" && !node.hidden));
+});
+
+test("Mobile card notes render references and numbered footnotes in reading order", t => {
+	const { show, tags } = fixture(t);
+	show("card", { type: "note", markdown: [
+		"[[mobile-board-settings-mocks|Mobile mockups]]", "",
+		"1. Open the frame.[^frame]",
+		"2. Keep the pager.[^wire] Reuse the frame.[^frame] Keep `[^wire]` literal and leave [^missing] as written.",
+		"[^wire]: `server/cards.ts:154`",
+		"[^frame]: `public/client/board.js:2623`", "  Extra detail.",
+		"[^unused]: Hidden.",
+		"```md", "[^missing]: This is inside a code block.", "```",
+	].join("\r\n") });
+	const [xref] = tags("a").filter(node => node.attributes.get("class") === "xref");
+	assert.equal(xref.textContent, "Mobile mockups");
+	assert.equal(xref.attributes.get("data-key"), "mobile-board-settings-mocks");
+	assert.deepEqual(tags("sup").map(node => node.textContent), ["1", "2", "1"]);
+	const [steps, references] = tags("ol");
+	assert.match(steps.textContent, /Keep \[\^wire\] literal and leave \[\^missing\] as written\./);
+	assert.equal(references.className, "fn-list");
+	assert.deepEqual(references.children.map(node => node.textContent), ["public/client/board.js:2623 Extra detail.", "server/cards.ts:154"]);
+	assert.equal(tags("pre")[0].textContent, "[^missing]: This is inside a code block.");
 });
 
 test("Mobile Markdown creates only validated links and never loads images or rich fences", t => {

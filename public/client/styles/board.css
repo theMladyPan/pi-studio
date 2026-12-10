@@ -344,11 +344,14 @@
   .note-body a.file-link { color: #58a6ff; text-decoration: underline; cursor: pointer; }
   .note-body { padding: 10px 12px; color: #c9d1d9; word-wrap: break-word; }
   /* A heading owns the text under it, so it keeps more air above than below. */
-  .note-body h1, .note-body h2, .note-body h3 { margin: 14px 0 5px; color: #fff; }
+  .note-body :is(h1, h2, h3, h4, h5, h6) { margin: 14px 0 5px; color: #fff; }
   .note-body h1 { font-size: 17px; }
   .note-body h2 { font-size: 15.5px; }
-  .note-body h3 { font-size: 14.5px; }
-  .note-body > :first-child { margin-top: 0; }
+  .note-body :is(h3, h4, h5, h6) { font-size: 14.5px; }
+  .note-body > :first-child, .note-body > .board-markdown > :first-child { margin-top: 0; }
+  .board-markdown p { white-space: pre-wrap; }
+  .q-text .board-markdown p { margin-block: 0; }
+  .q-text .board-markdown p + p { margin-block-start: var(--studio-space-s); }
   .note-body p { margin: 0 0 8px; }
   .note-body p:last-child { margin-bottom: 0; }
   .markdown-image { display: block; max-width: 100%; height: auto; }
@@ -365,7 +368,7 @@
      keyboard reaches the block, and takes no press of its own while hidden, so selecting code never
      lands on it. */
   .code-wrap { position: relative; }
-  .note-body > .code-wrap:first-child > pre { margin-top: 0; }
+  .note-body .board-markdown > .code-wrap:first-child > pre { margin-top: 0; }
   .code-copy { position: absolute; top: 4px; right: 4px; border: 1px solid var(--border);
     background: #161b22; color: var(--muted); font: 12px/1 var(--mono); padding: 3px 5px;
     border-radius: 4px; cursor: pointer; opacity: 0; pointer-events: none; }
@@ -405,7 +408,7 @@
   .note-body ol.fn-list, .sticky-reply ol.fn-list { margin: 8px 0 0; padding: 6px 0 0 20px;
     border-top: 1px solid var(--border); font-size: 12px; color: var(--muted); list-style: decimal; }
   /* A task item carries its own box in the text, so the list must not add a marker on top. */
-  .note-body li[data-tick] { list-style: none; }
+  .board-markdown .task-item { list-style: none; }
   .note-body blockquote, .sticky-reply blockquote { margin: 0 0 8px; padding: 2px 0 2px 10px;
     border-left: 2px solid var(--border-bright); color: var(--muted); }
   .note-body blockquote p, .sticky-reply blockquote p { margin: 0 0 4px; }
