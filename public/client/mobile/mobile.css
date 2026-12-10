@@ -97,14 +97,9 @@ h1, h2, p { margin: 0; }
   font: 700 1.4rem Georgia, serif;
 }
 .mobile-bar.has-back .mobile-brand { display: none; }
-.mobile-scope {
-  min-width: 0;
-  margin-right: auto;
-  overflow: hidden;
-  white-space: nowrap;
-  text-overflow: ellipsis;
-  font-weight: 700;
-}
+.mobile-scope { min-width: 0; margin-right: auto; font-weight: 700; }
+.mobile-scope > span { display: block; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.mobile-scope > small { display: block; font-size: var(--studio-type-label); font-weight: 400; color: var(--studio-color-text-muted); }
 .mobile-icon-button, .mobile-classic {
   position: relative;
   min-width: 44px;
@@ -128,7 +123,6 @@ h1, h2, p { margin: 0; }
 .mobile-pager-button { width: 40px; min-width: 40px; }
 .mobile-pager-button:disabled { opacity: var(--studio-disabled-opacity); cursor: default; }
 .mobile-bar.has-pager .mobile-classic { display: none; }
-.mobile-bar.has-pager .mobile-scope { min-width: 0; }
 .mobile-theme-sun, :root[data-theme="light"] .mobile-theme-moon { display: none; }
 :root[data-theme="light"] .mobile-theme-sun { display: block; }
 #mobile-theme[data-preference="system"]::after {
@@ -159,6 +153,13 @@ h1, h2, p { margin: 0; }
   padding: var(--studio-space-l) calc(var(--mobile-gutter) + var(--mobile-safe-right))
     var(--studio-space-l) calc(var(--mobile-gutter) + var(--mobile-safe-left));
 }
+#mobile-settings { gap: var(--studio-space-m); }
+.mobile-settings-audio { display: grid; gap: var(--studio-space-s); padding: var(--studio-space-m); }
+.mobile-settings-audio h2 { font-size: var(--studio-type-ui); }
+.mobile-settings-audio label::first-letter { text-transform: uppercase; }
+.mobile-settings-audio select { min-width: 0; min-height: 44px; padding-inline: var(--studio-space-s); }
+.mobile-settings-audio p { color: var(--studio-color-text-muted); font-size: var(--studio-type-label); }
+.mobile-settings-audio .mobile-settings-error { color: var(--studio-color-danger-text); }
 .mobile-connection {
   display: flex;
   flex-wrap: wrap;

@@ -51,6 +51,7 @@ const bar = get("mobile-bar");
 const screen = get("mobile-screen");
 const backButton = get("mobile-back");
 const workspaceLabel = get("mobile-workspace");
+const pagePosition = get("mobile-page-position");
 const classic = get("mobile-classic");
 const connection = get("mobile-connection");
 const statusText = get("mobile-status");
@@ -212,8 +213,6 @@ function render(board) {
   backButton.hidden = listRoute;
   bar.classList.toggle("has-back", !listRoute);
   const name = board.meta.workspace?.name || board.meta.folder || "Pi Studio";
-  workspaceLabel.textContent = name;
-  workspaceLabel.title = name;
   for (const [tab, sectionName] of [[threadsTab, "board"], [settingsTab, "settings"]]) {
     if (section === sectionName) tab.setAttribute("aria-current", "page");
     else tab.removeAttribute("aria-current");
@@ -235,6 +234,11 @@ function render(board) {
 
   conversation.update(route, board, offsets.get(fragment));
   const pager = conversation.pager(route, board);
+  const title = pager?.title ?? name;
+  workspaceLabel.textContent = title;
+  workspaceLabel.title = title;
+  pagePosition.hidden = !pager;
+  if (pager) pagePosition.textContent = pager.position ? `Card ${pager.position} of ${pager.count}` : "Chat";
   pagerRoot.hidden = !pager;
   bar.classList.toggle("has-pager", Boolean(pager));
   pagerTarget = pager ?? { prev: null, next: null };

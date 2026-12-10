@@ -419,7 +419,7 @@ export async function exerciseMobile({ base, token, dir, env, workspace, threadI
 		await check('fx.hittable(fx.el("#mobile-prev")) && fx.hittable(fx.el("#mobile-next")) && fx.hittable(fx.el("#mobile-theme"))');
 		await ev('fx.el("#mobile-next").click()');
 		await until(`location.hash === ${JSON.stringify(`#card/${secondNote}`)} && !!fx.el(".mc-detail")`);
-		await check('!fx.el("#mobile-prev").disabled && !fx.el("#mobile-next").disabled');
+		await check('!fx.el("#mobile-prev").disabled && !fx.el("#mobile-next").disabled && fx.el("#mobile-page-position").textContent === "Card 1 of 2"');
 		await ev('fx.el("#mobile-next").click()');
 		await until(`location.hash === ${JSON.stringify(`#card/${firstNote}`)}`);
 		await check('!fx.el("#mobile-prev").disabled && fx.el("#mobile-next").disabled');
@@ -447,6 +447,10 @@ export async function exerciseMobile({ base, token, dir, env, workspace, threadI
 		await ev('fx.el("#mobile-settings-tab").click()');
 		await until('location.hash === "#settings" && !fx.el("#mobile-settings").hidden');
 		await check('fx.el("#mobile-settings-tab").getAttribute("aria-current") === "page" && fx.el("#mobile-conversation").hidden && fx.el("#mobile-back").hidden && fx.el("#mobile-pager").hidden && fx.el("#mobile-settings").textContent.includes("Audio")');
+		await check('fx.el("#mobile-settings select").value === "auto" && fx.el("#mobile-settings select").options.length === 4');
+		await ev('const language = fx.el("#mobile-settings select"); language.value = "sk-en"; language.dispatchEvent(new Event("change"))');
+		await navigate(`${base}${path}?view=mobile&token=${token}#settings`);
+		await until('fx.el("#mobile-settings select")?.value === "sk-en"');
 		await ev('fx.el("#mobile-board").click()');
 		await until('location.hash === "#threads" && fx.el("#mobile-settings").hidden');
 

@@ -15,7 +15,7 @@
 - feat: Open **Quick → Attach files** in a Mobile thread to pick files from your phone. Studio keeps temporary copies and adds them to the draft for you to review before sending [t-0e0fb45f].
 - feat: On Mobile, three dots in the chat show when Pi is thinking or using a tool. Send becomes Stop while that thread is running. The connection banner stays hidden when the board is connected [t-815ed9ad].
 - feat: Compact an idle thread from Mobile Quick → Context and see a thin context usage meter below the message field [t-815ed9ad].
-- fix: Show the Mobile Threads and Cards lists without duplicate headings or intro text. Cards opens directly to the list, without a search box [t-0e0fb45f].
+- feat: Open threads and their cards from one Mobile Board tree. Use the header arrows to move between a chat and its cards, and choose a dictation language in Settings → Audio without taking space from the composer [t-0e0fb45f] [t-be70a006].
 
 ## [0.13.0] - 2026-12-08
 

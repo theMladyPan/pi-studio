@@ -237,7 +237,8 @@ export function mountConversation({ root, workspace, request, navigate, classicH
       ...cards.filter((card) => !isThread(card) && ownerOf(card, source)?.id === owner.id).map((card) => ({ kind: "card", id: card.id }))];
     const at = sequence.findIndex((item) => item.kind === route.kind && item.id === route.id);
     if (at < 0) return null;
-    return { prev: sequence[at - 1] ?? null, next: sequence[at + 1] ?? null };
+    return { prev: sequence[at - 1] ?? null, next: sequence[at + 1] ?? null, title: titleOf(owner),
+      position: at, count: sequence.length - 1 };
   }
 
   const playback = createPlayback((row, active, hint) => {
@@ -632,10 +633,10 @@ export function mountConversation({ root, workspace, request, navigate, classicH
       chevron.classList.add("mc-chevron");
       node.toggle.append(chevron);
       node.toggle.addEventListener("click", () => {
-        const open = expanded.get(item.key) ?? routeKind === "cards";
-        expanded.set(item.key, !open);
-        node.cardsHost.hidden = open;
-        node.toggle.setAttribute("aria-expanded", String(!open));
+        const wasOpen = !node.cardsHost.hidden;
+        expanded.set(item.key, !wasOpen);
+        node.cardsHost.hidden = wasOpen;
+        node.toggle.setAttribute("aria-expanded", String(!wasOpen));
       });
       head.append(node.toggle);
       node.cardsHost = el("div", "mc-tree-cards");
@@ -657,13 +658,13 @@ export function mountConversation({ root, workspace, request, navigate, classicH
         text(node.threadRow.sub, item.sub);
         node.threadRow.classList.toggle("mc-warm", item.warm);
       }
-      const open = expanded.get(item.key) ?? routeKind === "cards";
+      const open = expanded.get(item.key) ?? (routeKind === "cards" || item.kind === "board");
       node.cardsHost.hidden = !open;
       node.toggle.setAttribute("aria-expanded", String(open));
       node.toggle.setAttribute("aria-controls", node.cardsHost.id);
       node.toggle.disabled = !item.rows.length;
       node.toggle.setAttribute("aria-label",
-        `${open ? "Hide" : "Show"} ${item.rows.length} ${item.rows.length === 1 ? "card" : "cards"} for ${item.title || item.label}`);
+        item.kind === "thread" ? `Cards for ${item.title}` : item.label);
       keyed(node.cardsHost, item.rows, makeRow, (row, info) => {
         text(row.caption, info.title);
         text(row.sub, info.sub);
@@ -674,18 +675,31 @@ export function mountConversation({ root, workspace, request, navigate, classicH
 
   function paintBoard(v, cards) {
     const waiting = new Map();
+    const children = new Map();
     const needs = [];
-    for (const card of cards.filter(needsAnswer)) {
+    const boardRows = [];
+    for (const card of cards) {
+      if (isThread(card)) continue;
       const owner = ownerOf(card);
-      if (owner) waiting.set(owner.id, (waiting.get(owner.id) ?? 0) + 1);
-      needs.push(cardRow(card));
+      const row = cardRow(card);
+      if (needsAnswer(card)) {
+        needs.push(row);
+        if (owner) waiting.set(owner.id, (waiting.get(owner.id) ?? 0) + 1);
+      }
+      if (owner) {
+        const rows = children.get(owner.id) ?? [];
+        rows.push(row);
+        children.set(owner.id, rows);
+      } else {
+        boardRows.push(row);
+      }
     }
     const rank = (card) => waiting.has(card.id) ? 0 : card.status === "sent" ? 1 : 2;
     const threads = cards.filter(isThread).sort((a, b) => rank(a) - rank(b) || recentFirst(a, b));
     const groups = [];
     if (needs.length) groups.push({ key: "needs", label: "Needs you", rows: needs });
     for (const card of threads) {
-      const rows = cards.filter((item) => !isThread(item) && !needsAnswer(item) && ownerOf(item)?.id === card.id).map(cardRow);
+      const rows = children.get(card.id) ?? [];
       const count = waiting.get(card.id) ?? 0;
       const last = turnsOf(card).at(-1);
       const preview = (last?.text ?? "").replace(/\s+/g, " ").trim().slice(0, 110);
@@ -693,8 +707,7 @@ export function mountConversation({ root, workspace, request, navigate, classicH
         sub: count ? `${count} ${count === 1 ? "question needs" : "questions need"} a reply` :
           [threadState(card), preview].filter(Boolean).join(" · "), warm: Boolean(count) });
     }
-    const boardRows = cards.filter((card) => !isThread(card) && !needsAnswer(card) && !ownerOf(card)).map(cardRow);
-    if (boardRows.length) groups.push({ key: "board", kind: "board", label: "Board", rows: boardRows });
+    if (boardRows.length) groups.push({ key: "board", kind: "board", label: "Board cards", rows: boardRows });
     let recoveryRows = [];
     if (sawSnapshot && board.status !== "signed-out") {
       for (const [key, slot] of slots) {
