@@ -213,6 +213,7 @@
 .mc-markdown .mc-md-center { text-align: center; }
 .mc-markdown .mc-md-right { text-align: end; }
 .mc-body .mc-control { margin-top: var(--studio-space-s); }
+.mc-html-frame + .mc-body { padding: 0; border: 0; background: transparent; }
 .mc-choices { display: grid; }
 .mc-choice { justify-content: flex-start; text-align: left; overflow-wrap: anywhere; }
 .mc-pill {

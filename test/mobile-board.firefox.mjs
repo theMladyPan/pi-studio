@@ -531,7 +531,7 @@ export async function exerciseMobile({ base, token, dir, env, workspace, threadI
 		const { cardId: previewId } = await added.json();
 		await navigate(`${base}${path}?view=mobile&token=${token}#card/${previewId}`);
 		await until('!!fx.el(".mc-html-frame")');
-		await check('fx.el(".mc-html-frame").getAttribute("sandbox") === "allow-scripts" && fx.el(".mc-body").hidden');
+		await check('fx.el(".mc-html-frame").getAttribute("sandbox") === "allow-scripts" && fx.el(".mc-html-frame + .mc-body a").textContent === "Open in Classic" && !fx.el(".mc-html-frame + .mc-body a").hidden');
 		await check('fx.el(".mc-html-frame").getBoundingClientRect().right <= innerWidth && !fx.el("#mobile-pager").hidden');
 		const childContext = async () => (await call("browsingContext.getTree", { root: context })).contexts[0].children?.[0]?.context;
 		let previewContext;
@@ -552,6 +552,8 @@ export async function exerciseMobile({ base, token, dir, env, workspace, threadI
 		await until(`location.hash === ${JSON.stringify(`#thread/${pagerId}`)} && !fx.el(".mc-html-frame")`);
 		await ev('fx.el("#mobile-next").click()');
 		await until(`location.hash === ${JSON.stringify(`#card/${previewId}`)} && !!fx.el(".mc-html-frame")`);
+		assert.equal(await ev('fetch("/logout", { method: "POST" }).then(r => r.status)'), 200);
+		await until('fx.status() === "signed-out" && !fx.el(".mc-html-frame")');
 
 		assert.deepEqual(errors, []);
 		await navigate(`${base}/w/000000?view=mobile&token=${token}`);

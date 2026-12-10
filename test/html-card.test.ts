@@ -1,15 +1,15 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
+// @ts-expect-error The served JavaScript module has no Node type declarations.
+import { htmlFrame as createHtmlFrame } from "../public/client/html-card-frame.js";
 
 /**
  * The frame an HTML page is drawn in, exercised.
  *
- * The frame lives in the board's page, so there is no module to import. Instead the block from
- * `htmlFrame` to the questions body is read out of `public/client/board.js` and run here, with the
- * page's node maker stood in: what is checked is the real frame the card and the editor draw, not a
- * copy of it — its sandbox, its document, the cache a repaint reads back, and the secret a card's
- * frame load makes for its bridge. The changed gate that decides whether a card is repainted at all
+ * The shared frame builder is imported directly. The Classic bridge block is read from
+ * `public/client/board.js` and exercised with that builder and a stand-in for the DOM.
+ * The changed gate that decides whether a card is repainted at all
  * is read out the same way, so a page revised into its card is checked against the real gate too.
  * So is the choice of body, so an html card is drawn as a page and a note as a note in the same run.
  *
@@ -37,7 +37,7 @@ type Card = Record<string, unknown>;
 /** The frame block, as the page loads it, over a node maker that makes nothing. */
 function load(): { htmlFrame: (content: string, title: string) => Frame; htmlBody: (data: Data, entry: Entry) => Frame; bridges: Map<string, unknown> } {
 	const source = readFileSync(BOARD, "utf8");
-	const start = source.indexOf("function htmlFrame(");
+	const start = source.indexOf("const htmlBridges = new Map();");
 	const end = source.indexOf("/**\n * The questions a card asks");
 	assert.ok(start >= 0 && end > start, "the frame block is marked off in public/client/board.js");
 	const el = (tag: string): Frame => ({
@@ -53,8 +53,18 @@ function load(): { htmlFrame: (content: string, title: string) => Frame; htmlBod
 			this.listeners[name] = handler;
 		},
 	});
+	const htmlFrame = (content: string, title: string) => {
+		const previous = Object.getOwnPropertyDescriptor(globalThis, "document");
+		Object.defineProperty(globalThis, "document", { configurable: true, value: { createElement: el } });
+		try {
+			return createHtmlFrame(content, title);
+		} finally {
+			if (previous) Object.defineProperty(globalThis, "document", previous);
+			else Reflect.deleteProperty(globalThis, "document");
+		}
+	};
 	const win = { addEventListener() {} };
-	const loaded = new Function("el", "window", "auth", `${source.slice(start, end)}\nreturn { htmlFrame, htmlBody, bridges: htmlBridges };`)(el, win, "");
+	const loaded = new Function("htmlFrame", "window", "auth", `${source.slice(start, end)}\nreturn { htmlFrame, htmlBody, bridges: htmlBridges };`)(htmlFrame, win, "");
 	return { htmlFrame: loaded.htmlFrame, htmlBody: loaded.htmlBody, bridges: loaded.bridges };
 }
 
