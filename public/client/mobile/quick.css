@@ -38,7 +38,7 @@
 
 .mobile-quick-guide {
 	position: absolute;
-	inset: max(env(safe-area-inset-top), var(--studio-space-s), calc(var(--quick-y) - var(--quick-radius) - 96px)) var(--studio-space-m) auto;
+	inset: max(var(--mobile-safe-top), var(--studio-space-s), calc(var(--quick-y) - var(--quick-radius) - 96px)) var(--studio-space-m) auto;
 	display: grid;
 	justify-items: center;
 	gap: var(--studio-space-xs);
@@ -81,6 +81,22 @@
 	-webkit-tap-highlight-color: transparent;
 }
 
+/* Keep tools separately tappable when the scaled viewport cannot fit the arc. */
+.mobile-quick-wheel.is-compact {
+	display: grid;
+	grid-template-columns: repeat(auto-fit, minmax(56px, 1fr));
+	align-content: start;
+	justify-items: center;
+	gap: var(--studio-space-xs);
+	padding: max(var(--mobile-safe-top), var(--studio-space-s)) var(--studio-space-xs)
+		calc(68px + var(--mobile-safe-bottom));
+	overflow: auto;
+	touch-action: pan-y;
+}
+.mobile-quick-wheel.is-compact::before { display: none; }
+.mobile-quick-wheel.is-compact .mobile-quick-guide { position: static; grid-column: 1 / -1; }
+.mobile-quick-wheel.is-compact .mobile-quick-tool { position: static; transform: none; }
+
 .mobile-quick-tool[data-tool="attach"] { text-align: center; }
 
 .mobile-quick-tool svg {
@@ -104,14 +120,14 @@
 
 .mobile-quick-sheet {
 	position: fixed;
-	inset: auto 0 var(--mobile-viewport-bottom, 0px);
+	inset: auto 0 var(--mobile-bottom);
 	box-sizing: border-box;
-	width: min(100%, 460px);
+	width: min(100%, var(--mobile-frame-width));
 	max-width: 100%;
-	max-height: min(calc(.8 * var(--mobile-viewport-height, 100dvh)), 640px);
+	max-height: min(calc(.8 * var(--mobile-height)), 640px);
 	margin: 0 auto;
-	padding: var(--studio-space-l) max(var(--studio-space-l), env(safe-area-inset-right))
-		calc(var(--studio-space-l) + env(safe-area-inset-bottom)) max(var(--studio-space-l), env(safe-area-inset-left));
+	padding: var(--studio-space-l) max(var(--studio-space-l), var(--mobile-safe-right))
+		calc(var(--studio-space-l) + var(--mobile-safe-bottom)) max(var(--studio-space-l), var(--mobile-safe-left));
 	border: var(--studio-border-width) solid var(--studio-color-divider);
 	border-radius: var(--studio-space-xl) var(--studio-space-xl) 0 0;
 	background: var(--studio-color-panel);
@@ -122,7 +138,7 @@
 }
 
 .keyboard-open .mobile-quick-sheet {
-	max-height: min(var(--mobile-viewport-height, 100dvh), 640px);
+	max-height: min(var(--mobile-height), 640px);
 	padding-block: var(--studio-space-s);
 }
 .keyboard-open .mobile-quick-header { margin-bottom: var(--studio-space-s); }
@@ -303,7 +319,7 @@
 	background: var(--studio-color-inset);
 	font: var(--studio-type-dense)/var(--studio-leading-code) var(--studio-font-mono);
 	overflow: auto;
-	max-height: 52dvh;
+	max-height: calc(.52 * var(--mobile-height));
 }
 
 .mobile-quick-wheel[hidden],
@@ -331,7 +347,7 @@
 
 @media (min-width: 550px) and (min-height: 540px) {
 	:root:not(.keyboard-open) .mobile-quick-sheet {
-		bottom: calc(var(--mobile-viewport-bottom, 0px) + var(--studio-space-l));
+		bottom: calc(var(--mobile-bottom) + var(--studio-space-l));
 		border-radius: var(--studio-space-xl);
 	}
 }

@@ -299,9 +299,9 @@
 .mc-review input { accent-color: var(--studio-color-accent); }
 
 /* The app follows the visual viewport, even when the keyboard leaves only a short strip. */
-.mobile-app:has(#mobile-conversation:not([hidden]) .mc-composer:not([hidden])) { container: mc-layout / size; }
+.mobile-app:has(#mobile-conversation:not([hidden]) .mc-composer:not([hidden])) { container: mobile-layout mc-layout / size; }
 @container mc-layout (max-height: 220px) and (orientation: landscape) {
-  .mobile-bar { padding-block: env(safe-area-inset-top, 0px) 0; }
+  .mobile-bar { padding-block: var(--mobile-safe-top) 0; }
   .mobile-tabs { padding-block: 0 var(--mobile-safe-bottom); }
   .mobile-tab { grid-auto-flow: column; align-items: center; min-height: 44px; }
   .mc-composer { padding-block: var(--studio-space-xs); }

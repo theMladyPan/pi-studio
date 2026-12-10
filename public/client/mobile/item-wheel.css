@@ -30,7 +30,7 @@
 	position: absolute;
 	transform: translate(-50%, -50%);
 	box-sizing: border-box;
-	width: min(84px, 40vw);
+	width: min(84px, calc(40vw / var(--mobile-ui-scale, 1)));
 	min-height: 44px;
 	padding: var(--studio-space-xs) var(--studio-space-s);
 	border: var(--studio-border-width) solid var(--studio-color-control-border);

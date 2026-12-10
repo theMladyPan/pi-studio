@@ -149,8 +149,8 @@ export async function exerciseMobile({ base, token, dir, env, workspace, threadI
 		await call("script.addPreloadScript", { functionDeclaration: installFixture.toString() });
 		const viewport = (width, height) => call("browsingContext.setViewport", { context, viewport: { width, height } });
 		const navigate = (url) => call("browsingContext.navigate", { context, url, wait: "complete" });
-		const ev = async (expression) => {
-			const result = await call("script.evaluate", { target: { context }, expression, awaitPromise: true });
+		const ev = async (expression, targetContext = context) => {
+			const result = await call("script.evaluate", { target: { context: targetContext }, expression, awaitPromise: true });
 			assert.equal(result.type, "success", `${expression}: ${result.exceptionDetails?.text}`);
 			return result.result.value;
 		};
@@ -476,14 +476,46 @@ export async function exerciseMobile({ base, token, dir, env, workspace, threadI
 		await ev('fx.el("#mobile-settings-tab").click()');
 		await until('location.hash === "#settings" && !fx.el("#mobile-settings").hidden');
 		await check('fx.el("#mobile-settings-tab").getAttribute("aria-current") === "page" && fx.el("#mobile-conversation").hidden && fx.el("#mobile-back").hidden && fx.el("#mobile-pager").hidden && fx.el("#mobile-settings").textContent.includes("Audio")');
-		await check('fx.el("#mobile-settings select").value === "auto" && fx.el("#mobile-settings select").options.length === 4');
-		await ev('const language = fx.el("#mobile-settings select"); language.value = "sk-en"; language.dispatchEvent(new Event("change"))');
+		await check('fx.el("#dictationLanguage").value === "auto" && fx.el("#dictationLanguage").options.length === 4');
+		await ev('const language = fx.el("#dictationLanguage"); language.value = "sk-en"; language.dispatchEvent(new Event("change"))');
 		await navigate(`${base}${path}?view=mobile&token=${token}#settings`);
-		await until('fx.el("#mobile-settings select")?.value === "sk-en"');
+		await until('fx.el("#dictationLanguage")?.value === "sk-en"');
 		await ev('localStorage.setItem("pi-studio.dictation.language.v1", "en"); window.dispatchEvent(new StorageEvent("storage", { key: "pi-studio.dictation.language.v1", newValue: "en" }))');
-		await until('fx.el("#mobile-settings select")?.value === "en"');
+		await until('fx.el("#dictationLanguage")?.value === "en"');
 		await ev('fx.el("#mobile-board").click()');
 		await until('location.hash === "#threads" && fx.el("#mobile-settings").hidden');
+
+		const settingsUrl = `${base}${path}?view=mobile&token=${token}#settings`;
+		await navigate(settingsUrl);
+		await until('!fx.el("#mobile-settings").hidden');
+		await viewport(320, 680);
+		await check('Array.from(fx.el("#mobile-ui-scale").options, option => option.value).join() === "50,66,75,100,125,150,200"');
+		await check('fx.el("#mobile-ui-scale").value === "100"');
+		const { context: otherTab } = await call("browsingContext.create", { type: "tab", background: true });
+		await call("browsingContext.navigate", { context: otherTab, url: settingsUrl, wait: "complete" });
+		await ev(`fx.setScale = (value) => { const select = fx.el("#mobile-ui-scale"); select.value = value; select.dispatchEvent(new Event("change")); };
+			fx.iconWidth = () => fx.el("#mobile-settings-tab .icon").getBoundingClientRect().width;
+			fx.normalIcon = fx.iconWidth(); fx.normalHeading = fx.el("#mobile-settings h1").getBoundingClientRect().height;
+			fx.setScale("125");`);
+		await check('Math.abs(fx.iconWidth() / fx.normalIcon - 1.25) < .02 && Math.abs(fx.el("#mobile-settings h1").getBoundingClientRect().height / fx.normalHeading - 1.25) < .05');
+		await waitFor(() => ev('document.querySelector("#mobile-ui-scale")?.value === "125" && getComputedStyle(document.body).zoom === "1.25"', otherTab), () => "scale in the other tab");
+		await call("browsingContext.close", { context: otherTab });
+		for (const value of ["50", "200"]) {
+			await ev(`fx.setScale(${JSON.stringify(value)})`);
+			await check(`Math.abs(fx.iconWidth() / fx.normalIcon - ${Number(value) / 100}) < .02 && fx.hittable(fx.el("#mobile-settings-tab")) && fx.hittable(fx.el("#mobile-ui-scale"))`);
+		}
+		await reload();
+		await until('fx.el("#mobile-ui-scale")?.value === "200" && Number(getComputedStyle(document.body).zoom) === 2');
+		await ev(`location.hash = ${JSON.stringify(`#thread/${pagerId}`)}`);
+		await until('!!fx.field() && !fx.el("#mobile-pager").hidden');
+		await check('fx.hittable(fx.el("#mobile-back")) && fx.hittable(fx.el("#mobile-next")) && fx.hittable(fx.el("#mobile-theme")) && fx.hittable(fx.send())');
+		await ev('fx.el("#quick-launch").click()');
+		await check('fx.el("#quick-wheel").classList.contains("is-compact") && [...document.querySelectorAll(".mobile-quick-tool:not([hidden])")].every(fx.hittable)');
+		await ev('fx.el(".mobile-quick-tool[data-tool=context]").click()');
+		await check('fx.el("#quick-sheet").open && fx.hittable(fx.el(".mobile-quick-close"))');
+		await ev('fx.el(".mobile-quick-close").click(); fx.el("#mobile-settings-tab").click()');
+		await until('!fx.el("#mobile-settings").hidden');
+		await ev('const scale = fx.el("#mobile-ui-scale"); scale.value = "100"; scale.dispatchEvent(new Event("change"))');
 
 		assert.deepEqual(errors, []);
 		await navigate(`${base}/w/000000?view=mobile&token=${token}`);

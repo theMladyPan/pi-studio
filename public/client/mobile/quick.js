@@ -112,12 +112,15 @@ export function mountQuick({ launcher, wheel, sheet, inertRoots, request, naviga
 	function placeWheel() {
 		const trigger = launcher.getBoundingClientRect();
 		const bounds = wheel.getBoundingClientRect();
-		const x = trigger.left + trigger.width / 2 - bounds.left;
-		const y = trigger.top + trigger.height / 2 - bounds.top;
-		const radius = Math.max(0, Math.min(126, x - 30, bounds.width - x - 30, y - 34));
+		const zoom = Number(getComputedStyle(wheel).getPropertyValue("--mobile-ui-scale")) || 1;
+		const x = (trigger.left + trigger.width / 2 - bounds.left) / zoom;
+		const y = (trigger.top + trigger.height / 2 - bounds.top) / zoom;
+		const radius = Math.max(0, Math.min(126, x - 30, bounds.width / zoom - x - 30, y - 34));
 		const targets = tools.filter(({ el }) => !el.hidden);
 		const sector = Math.PI / targets.length;
-		layout = { x, y, radius, bounds, targets, sector };
+		const compact = zoom > 1 && (y < 160 || 2 * radius * Math.sin(sector / 2) < 56);
+		wheel.classList.toggle("is-compact", compact);
+		layout = { x, y, radius, bounds, targets, sector, zoom, compact };
 		wheel.style.setProperty("--quick-x", `${x}px`);
 		wheel.style.setProperty("--quick-y", `${y}px`);
 		wheel.style.setProperty("--quick-radius", `${radius}px`);
@@ -167,11 +170,16 @@ export function mountQuick({ launcher, wheel, sheet, inertRoots, request, naviga
 	}
 
 	function point(event) {
-		const { x, y, radius, bounds, sector } = layout;
-		const dx = event.clientX - bounds.left - x;
-		const dy = event.clientY - bounds.top - y;
+		const { x, y, radius, bounds, sector, zoom, compact, targets } = layout;
+		if (Math.hypot(event.clientX - gesture.x, event.clientY - gesture.y) >= 24 * zoom) gesture.moved = true;
+		if (compact) {
+			const hit = document.elementFromPoint(event.clientX, event.clientY);
+			setArmed(gesture.moved ? targets.findIndex(({ el }) => el.contains(hit)) : -1);
+			return;
+		}
+		const dx = (event.clientX - bounds.left) / zoom - x;
+		const dy = (event.clientY - bounds.top) / zoom - y;
 		const distance = Math.hypot(dx, dy);
-		if (Math.hypot(event.clientX - gesture.x, event.clientY - gesture.y) >= 24) gesture.moved = true;
 		const inside = event.clientX >= bounds.left && event.clientX <= bounds.right && event.clientY >= bounds.top;
 		setArmed(gesture.moved && inside && dy < 0 && distance >= 32 && distance <= radius + 44
 			? Math.floor((Math.atan2(dy, dx) + Math.PI) / sector) : -1);
@@ -605,6 +613,7 @@ export function mountQuick({ launcher, wheel, sheet, inertRoots, request, naviga
 	}, { signal });
 	document.addEventListener("visibilitychange", () => { if (document.hidden && !wheel.hidden) dismiss(); }, { signal });
 	window.addEventListener("blur", () => { if (gesture) dismiss(); }, { signal });
+	window.addEventListener("mobile-ui-scale-change", dismiss, { signal });
 	window.addEventListener("resize", () => {
 		if (gesture) dismiss();
 		else if (!wheel.hidden) placeWheel();

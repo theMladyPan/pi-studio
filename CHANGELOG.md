@@ -17,6 +17,8 @@
 - feat: Compact an idle thread from Mobile Quick → Context and see a thin context usage meter below the message field [t-815ed9ad].
 - feat: Open threads and their cards from one Mobile Board tree. Use the header arrows to move between a chat and its cards, and choose a dictation language in Settings → Audio without taking space from the composer [t-0e0fb45f] [t-be70a006].
 
+- feat: Set **UI Scale** in Mobile Board Settings to resize the entire interface from 50% to 200%. The choice applies to every Mobile Board open in the same browser and is remembered for later visits [t-89595461].
+
 ## [0.13.0] - 2026-12-08
 
 Link cards with labeled arrows, show images directly on the board, and manage Git changes in bulk from the Source Control drawer. On mobile, tap the mic once to start dictating and again to stop.
