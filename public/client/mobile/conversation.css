@@ -124,7 +124,39 @@
 .mc-body { padding: var(--studio-space-l); }
 .mc-body p + p { margin-top: var(--studio-space-s); }
 .mc-prose { white-space: pre-wrap; overflow-wrap: anywhere; line-height: var(--studio-leading-ui); }
-.mc-prose:empty, .mc-voice:empty, .mc-turn-state:empty { display: none; }
+.mc-prose:empty, .mc-markdown:empty, .mc-voice:empty, .mc-turn-state:empty { display: none; }
+.mc-markdown { min-inline-size: 0; overflow-wrap: anywhere; line-height: var(--studio-leading-ui); }
+.mc-markdown > * { margin-block: 0; }
+.mc-markdown > * + *, .mc-markdown li > :is(ul, ol), .mc-body .mc-markdown:not(:empty) ~ .mc-prose:not(:empty) {
+  margin-block-start: var(--studio-space-s);
+}
+.mc-markdown :is(h1, h2, h3, h4, h5, h6) { font-size: 1.06em; line-height: 1.3; }
+.mc-markdown :is(h1, h2) { font-size: 1.2em; }
+.mc-markdown p { white-space: pre-wrap; }
+.mc-markdown :is(ul, ol) { margin-block-end: 0; padding-inline-start: var(--studio-space-xl); }
+.mc-markdown blockquote { margin-inline: 0; padding-inline-start: var(--studio-space-s); border-inline-start: var(--studio-focus-width) solid var(--studio-color-divider-emphasis); }
+.mc-markdown hr { border: 0; border-top: var(--studio-border-width) solid var(--studio-color-divider-emphasis); }
+.mc-markdown a { color: var(--studio-color-accent); }
+.mc-markdown code { font-family: var(--studio-font-mono); }
+.mc-markdown :not(pre) > code { background: var(--studio-color-inset); border-radius: var(--studio-radius-small); }
+.mc-markdown :is(pre, .mc-md-table) { max-inline-size: 100%; overflow-x: auto; overscroll-behavior-x: contain; }
+.mc-markdown pre {
+  box-sizing: border-box;
+  padding: var(--studio-space-s);
+  border-radius: var(--studio-radius-small);
+  background: var(--studio-color-inset);
+  white-space: pre;
+  overflow-wrap: normal;
+  font: .9em/var(--studio-leading-code) var(--studio-font-mono);
+}
+.mc-markdown table { inline-size: max-content; min-inline-size: 100%; border-collapse: collapse; }
+.mc-markdown :is(th, td) {
+  padding: var(--studio-space-xs) var(--studio-space-s);
+  border: var(--studio-border-width) solid var(--studio-color-divider);
+  text-align: start;
+}
+.mc-markdown .mc-md-center { text-align: center; }
+.mc-markdown .mc-md-right { text-align: end; }
 .mc-body .mc-control { margin-top: var(--studio-space-s); }
 .mc-choices { display: grid; }
 .mc-choice { justify-content: flex-start; text-align: left; overflow-wrap: anywhere; }
@@ -138,7 +170,7 @@
   font-weight: 700;
 }
 .mc-related:not(:empty), .mc-messages:not(:empty) { margin-top: var(--studio-space-l); }
-.mc-messages { display: grid; gap: var(--studio-space-m); }
+.mc-messages { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--studio-space-m); }
 .mc-bubble {
   box-sizing: border-box;
   max-width: 94%;
