@@ -117,6 +117,7 @@ export function mountGit({ root, request, navigate }) {
 	let branch = "";
 	let branches = null;
 	let page = null;
+	let needsRefresh = true;
 	let lastCommit = null;
 	let lastDiff = null;
 
@@ -185,29 +186,41 @@ export function mountGit({ root, request, navigate }) {
 		if (!pending && page?.more && page.limit < MAX_COMMITS) loadGraph(Math.min(page.limit + PAGE_SIZE, MAX_COMMITS));
 	}, { className: "mg-control" });
 
-	function loadGraph(limit = PAGE_SIZE) {
+	function loadGraph(limit = page?.limit ?? PAGE_SIZE) {
 		if (routeType !== "git") return;
 		moreButton.disabled = true;
-		void run(progress, page ? "Loading more commits…" : "Loading Git history…", async (signal) => {
-			const repos = await repositories(signal);
-			signal.throwIfAborted();
-			if (!repo) {
+		repoInput.disabled = !init;
+		branchInput.disabled = !branches?.branches.length;
+		void run(progress, page && limit > page.limit ? "Loading more commits…" : "Loading Git history…", async (signal) => {
+			if (!branches) {
+				const repos = await repositories(signal);
+				signal.throwIfAborted();
 				const paths = Object.keys(repos);
-				if (!paths.length) {
+				if (!Object.hasOwn(repos, repo)) {
+					repo = paths.includes(init.lastActiveRepo) ? init.lastActiveRepo : paths[0] ?? "";
+					branch = "";
+					clearHistory();
+					limit = PAGE_SIZE;
+				}
+				filters.hidden = !repo;
+				if (!repo) {
 					history.replaceChildren(notice(init.reason || "No Git repositories are available in this workspace."));
+					page = { more: false, limit };
+					needsRefresh = false;
 					return;
 				}
-				repo = paths.includes(init.lastActiveRepo) ? init.lastActiveRepo : paths[0];
 				repoInput.replaceChildren(...paths.map((path) => elt("option", { value: path, title: path }, repoLabel(path, repos[path]))));
 				repoInput.value = repo;
-				setBranches();
-				filters.hidden = false;
-			}
-			if (!branches) {
+				repoInput.disabled = false;
 				const listed = await command("loadBranches", repo, { showRemoteBranches: true }, signal);
 				signal.throwIfAborted();
 				if (!listed.isRepo || !Array.isArray(listed.branches)) throw new Error("Git could not read branches for this repository.");
 				branches = listed;
+				if (branch && !branches.branches.includes(branch)) {
+					branch = "";
+					clearHistory();
+					limit = PAGE_SIZE;
+				}
 				setBranches();
 			}
 			const local = Object.hasOwn(branches.upstreams ?? {}, branch) || branch === branches.head;
@@ -222,35 +235,39 @@ export function mountGit({ root, request, navigate }) {
 			const commits = branchHistory(loadedCommits, branch, local ? "head" : "remote");
 			const more = reply.moreCommitsAvailable === true;
 			const selectedRepo = repo;
+			const offset = root.scrollTop;
 			history.replaceChildren(elt("h2", { className: "mg-kicker" }, "Commit history"), commits.length
 				? renderHistory(commits, reply.head, more, (hash) => navigate({ kind: "commit", repo: selectedRepo, hash }))
 				: notice(branch ? "No commits for this branch in the loaded history." : "No commits in this repository."),
 				...(more ? [limit < MAX_COMMITS ? moreButton : notice(`Mobile can load up to ${MAX_COMMITS} commits. Open Classic for more history.`)] : []));
+			root.scrollTop = offset;
 			page = { more, limit };
+			needsRefresh = false;
 			moreButton.disabled = false;
 		}, () => loadGraph(limit));
 	}
 
-	function resetHistory() {
+	function clearHistory() {
 		page = null;
 		history.replaceChildren();
-		loadGraph();
 	}
 
 	repoInput.onchange = () => {
 		const next = repoInput.value;
-		if (routeType !== "git" || next === repo || !Object.hasOwn(init.repos, next)) return;
+		if (routeType !== "git" || next === repo || !init || !Object.hasOwn(init.repos, next)) return;
 		repo = next;
 		branch = "";
 		branches = null;
 		setBranches();
-		resetHistory();
+		clearHistory();
+		loadGraph();
 	};
 	branchInput.onchange = () => {
 		const next = branchInput.value;
-		if (routeType !== "git" || next === branch || (next && !branches?.branches.includes(next))) return;
+		if (routeType !== "git" || !branches || next === branch || (next && !branches.branches.includes(next))) return;
 		branch = next;
-		resetHistory();
+		clearHistory();
+		loadGraph();
 	};
 
 	async function commitFor(repo, hash, signal) {
@@ -326,10 +343,14 @@ export function mountGit({ root, request, navigate }) {
 			stopRead();
 			routeKey = key;
 			routeType = key ? type : "";
-			if (!key) root.replaceChildren();
-			else if (type === "git") {
+			if (!key) {
+				// Keep the rendered graph for scroll restoration, but revalidate on the next visit.
+				init = branches = lastCommit = lastDiff = null;
+				needsRefresh = true;
+				root.replaceChildren();
+			} else if (type === "git") {
 				root.replaceChildren(graph);
-				if (!page) loadGraph();
+				if (needsRefresh || !page) loadGraph();
 				else {
 					moreButton.disabled = false;
 					progress.replaceChildren();
