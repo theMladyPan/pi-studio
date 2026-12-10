@@ -397,7 +397,7 @@ export function mountQuick({ launcher, wheel, sheet, inertRoots, request, naviga
 				return entry ? [
 					{ label: entry.dir ? "Open folder" : "Preview", run: () => openEntry(entry) },
 					{ label: "Copy relative path", async run() {
-						await copyText(entry.path, "Could not copy the relative path.");
+						await copyText(entry.path, { deniedMessage: "Could not copy the relative path.", fallbackContainer: sheet });
 						notify("Relative path copied.");
 					} },
 				] : [];
