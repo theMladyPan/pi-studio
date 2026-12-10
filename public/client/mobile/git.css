@@ -35,6 +35,8 @@
 }
 
 .mobile-git .mg-filters[hidden],
+.mobile-git .mg-branch-actions[hidden],
+.mobile-git .mg-action-status:empty,
 .mobile-git .mg-progress:empty {
   display: none;
 }
@@ -62,6 +64,52 @@
 
 .mobile-git .mg-filters select {
   font-size: 1rem;
+}
+
+.mobile-git .mg-branch-actions {
+  display: flex;
+  grid-column: 1 / -1;
+  justify-content: flex-end;
+  align-items: center;
+  min-inline-size: 0;
+}
+
+.mobile-git .mg-branch-name {
+  align-content: center;
+  min-inline-size: 44px;
+  min-block-size: 44px;
+  overflow: hidden;
+  padding-inline: var(--studio-space-s);
+  font-size: var(--studio-type-ui);
+  text-align: end;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.mobile-git .mg-actions {
+  flex: none;
+  min-inline-size: 44px;
+  min-block-size: 44px;
+  border: 0;
+  border-radius: var(--studio-radius-control);
+  background: transparent;
+  color: var(--studio-color-text-muted);
+  font: inherit;
+}
+
+.mobile-git .mg-actions:hover {
+  background: var(--studio-color-surface-hover);
+}
+
+.mobile-git .mg-action-status {
+  position: sticky;
+  inset-block-start: 0;
+  z-index: 1;
+  padding: var(--studio-space-s);
+  border: var(--studio-border-width) solid var(--studio-color-divider);
+  border-radius: var(--studio-radius-control);
+  background: var(--studio-color-panel);
+  font-size: var(--studio-type-ui);
 }
 
 .mobile-git :is(button, select):disabled {
@@ -104,7 +152,12 @@
   text-align: start;
 }
 
-.mobile-git .mg-row + .mg-row {
+.mobile-git .mg-commit-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+}
+
+.mobile-git :is(.mg-row + .mg-row, .mg-commit-row + .mg-commit-row) {
   box-shadow: inset 0 var(--studio-border-width) var(--studio-color-divider);
 }
 
