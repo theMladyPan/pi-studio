@@ -2,7 +2,7 @@ import { copyText } from "../clipboard.js";
 import { createDictation } from "../dictation.js";
 import { htmlFrame } from "../html-card-frame.js";
 import { mountCardStickers } from "../card-stickers.js";
-import { paintMarkdown } from "./markdown.js";
+import { renderMarkdown } from "../markdown.js";
 import { createPlayback } from "./playback.js";
 
 const ROUTES = new Set(["threads", "cards", "new-thread", "thread", "card"]);
@@ -124,7 +124,15 @@ function replyParts(card) {
 /** Mount the conversation surfaces. Board projection and route history belong to the shell. */
 export function mountConversation({ root, workspace, request, navigate, classicHref }) {
   const storageKey = STORAGE_PREFIX + workspace;
-  const hostname = location.hostname;
+  const paintedMarkdown = new WeakMap();
+  const markdownOptions = {
+    hostname: location.hostname,
+    cardLink: key => ({ class: "xref", href: "#", "data-key": key, title: `Open ${key}` }),
+    fileLink: path => ({
+      href: `/files/raw?${new URLSearchParams({ workspace, path, download: "1" })}`,
+      target: "_blank", rel: "noopener noreferrer", referrerpolicy: "no-referrer", title: "Download workspace file",
+    }),
+  };
   const slots = new Map();
   const writes = new Map();
   const uploads = new Map();
@@ -234,6 +242,31 @@ export function mountConversation({ root, workspace, request, navigate, classicH
     clearTimeout(exitTimer);
     exitTimer = setTimeout(() => { acceptedExit = false; }, 2000);
   }
+
+  function paintMarkdown(host, source) {
+    if (paintedMarkdown.get(host) === source) return;
+    const fragment = document.createDocumentFragment();
+    renderMarkdown(fragment, source, markdownOptions);
+    host.replaceChildren(fragment);
+    paintedMarkdown.set(host, source);
+  }
+
+  function openCardReference(event) {
+    const link = event.target.closest?.(".mc-markdown a.xref");
+    if (!link || event.defaultPrevented) return;
+    event.preventDefault();
+    const wanted = link.dataset.key.toLowerCase();
+    const cards = Array.from(board?.cards.values() ?? []);
+    const card = cards.find(card => card.key?.toLowerCase() === wanted)
+      ?? cards.find(card => titleOf(card).trim().toLowerCase() === wanted);
+    if (card) navigate({ kind: isThread(card) ? "thread" : "card", id: card.id });
+    else if (!link.classList.contains("stale")) {
+      link.classList.add("stale");
+      link.append(" (card not on this board)");
+    }
+  }
+
+  root.addEventListener("click", openCardReference);
 
   function fresh() { return board?.status === "fresh"; }
   function record(id) { return board?.cards.get(id); }
@@ -777,7 +810,7 @@ export function mountConversation({ root, workspace, request, navigate, classicH
       return row;
     }, (row, part) => {
       row.source = part.body;
-      paintMarkdown(row.body, part.body, workspace, hostname);
+      paintMarkdown(row.body, part.body);
       text(row.hint, part.hint);
       row.listen.hidden = !part.listen;
       row.listen.disabled = dictation.owns(v);
@@ -922,7 +955,7 @@ export function mountConversation({ root, workspace, request, navigate, classicH
     text(v.head.sub, isQuestion ? ({ open: "Needs a reply", answered: "Answered", expired: "Expired" })[card.status] ?? "" : "");
     const content = isQuestion ? card.question || card.questions?.map(({ question }) => question).join("\n\n") || "" : card.markdown ?? "";
     const html = card.type === "html";
-    paintMarkdown(v.markdown, html ? "" : content, workspace, hostname);
+    paintMarkdown(v.markdown, html ? "" : content);
     text(v.fallback, html && !v.frame && board.status !== "signed-out" ? content : "");
     text(v.answer, isQuestion && card.answer ? `Answer: ${card.answer}` : "");
     const show = waiting && Boolean(options.length);
@@ -1127,6 +1160,7 @@ export function mountConversation({ root, workspace, request, navigate, classicH
       clearTimeout(exitTimer);
       document.removeEventListener("visibilitychange", visibility);
       document.removeEventListener("click", classicExit, true);
+      root.removeEventListener("click", openCardReference);
       window.removeEventListener("pagehide", stopVoice);
       window.removeEventListener("beforeunload", beforeUnload);
       view = null;

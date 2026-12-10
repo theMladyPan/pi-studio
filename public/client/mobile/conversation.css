@@ -192,9 +192,17 @@
 .mc-markdown blockquote { margin-inline: 0; padding-inline-start: var(--studio-space-s); border-inline-start: var(--studio-focus-width) solid var(--studio-color-divider-emphasis); }
 .mc-markdown hr { border: 0; border-top: var(--studio-border-width) solid var(--studio-color-divider-emphasis); }
 .mc-markdown a { color: var(--studio-color-accent); }
+.mc-markdown a.stale, .mc-markdown .fn-list { color: var(--studio-color-text-muted); }
+.mc-markdown .fn { color: var(--studio-color-accent); }
+.mc-markdown .fn-list {
+  border-block-start: var(--studio-border-width) solid var(--studio-color-divider);
+  padding-block-start: var(--studio-space-s);
+  font-size: .9em;
+}
+.mc-markdown .task-item { list-style: none; }
 .mc-markdown code { font-family: var(--studio-font-mono); }
 .mc-markdown :not(pre) > code { background: var(--studio-color-inset); border-radius: var(--studio-radius-small); }
-.mc-markdown :is(pre, .mc-md-table) { max-inline-size: 100%; overflow-x: auto; overscroll-behavior-x: contain; }
+.mc-markdown :is(pre, .table-wrap) { max-inline-size: 100%; overflow-x: auto; overscroll-behavior-x: contain; }
 .mc-markdown pre {
   box-sizing: border-box;
   padding: var(--studio-space-s);
@@ -210,8 +218,6 @@
   border: var(--studio-border-width) solid var(--studio-color-divider);
   text-align: start;
 }
-.mc-markdown .mc-md-center { text-align: center; }
-.mc-markdown .mc-md-right { text-align: end; }
 .mc-body .mc-control { margin-top: var(--studio-space-s); }
 .mc-html-frame + .mc-body { padding: 0; border: 0; background: transparent; }
 .mc-choices { display: grid; }

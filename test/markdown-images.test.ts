@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
 // @ts-expect-error The served JavaScript module has no Node type declarations.
-import { escapeHtml } from "../public/client/text-preview.js";
+import { renderMarkdown as renderBoardMarkdown } from "../public/client/markdown.js";
 
 const board = readFileSync(new URL("../public/client/board.js", import.meta.url), "utf8");
 
@@ -17,23 +17,37 @@ function functionSource(name: string) {
 class Element {
 	children: Element[] = [];
 	listeners: Record<string, () => void> = {};
-	innerHTML = "";
+	attributes = new Map<string, string>();
 	alt = "";
 	src = "";
 	draggable = true;
 	#text = "";
 	tag: string;
 	constructor(tag: string) { this.tag = tag; }
+	get ownerDocument() { return { createElement: (tag: string) => new Element(tag) }; }
 	appendChild(child: Element) { this.children.push(child); }
+	append(...children: (Element | string)[]) {
+		for (const child of children) {
+			if (typeof child !== "string") this.appendChild(child);
+			else {
+				const leaf = new Element("#text");
+				leaf.textContent = child;
+				this.appendChild(leaf);
+			}
+		}
+	}
+	setAttribute(name: string, value: string) { this.attributes.set(name, value); }
 	addEventListener(event: string, handler: () => void) { this.listeners[event] = handler; }
 	set textContent(text: string) { this.children = []; this.#text = text; }
-	get textContent() { return this.#text; }
+	get textContent(): string { return this.#text + this.children.map(child => child.textContent).join(""); }
 }
 
-const renderMarkdown: (text: string) => Element = new Function("el", "auth", "escapeHtml", `
-	${["exPreviewKind", "exRawUrl", "footnoteState", "inlineMd", "markdownImageSource", "markdownImage", "renderMarkdown"].map(functionSource).join("\n")}
+const renderMarkdown: (text: string, rich?: boolean) => Element = new Function("el", "auth", "location", "renderBoardMarkdown", "drawChart", "drawDiagram", `
+	${["exPreviewKind", "exRawUrl", "markdownImageSource", "markdownImage", "markdownFence", "renderMarkdown"].map(functionSource).join("\n")}
 	return renderMarkdown;
-`)((tag: string) => new Element(tag), "workspace=board-id", escapeHtml);
+`)((tag: string) => new Element(tag), "workspace=board-id", { hostname: "studio.test" }, renderBoardMarkdown,
+	(node: Element, body: string) => { node.textContent = `Chart: ${body}`; },
+	(node: Element, body: string) => { node.textContent = `Diagram: ${body}`; });
 
 test("Markdown draws base64 SVG and workspace PNG/JPEG as images alongside text", () => {
 	const svg = Buffer.from('<svg xmlns="http://www.w3.org/2000/svg"/>').toString("base64");
@@ -43,7 +57,7 @@ test("Markdown draws base64 SVG and workspace PNG/JPEG as images alongside text"
 		'![An "image"](file:assets/first%20%26%20second.PNG)',
 		"![Photo](file:assets/crop (1).jpeg)",
 	].join("\n"));
-	assert.equal(result.children[0].innerHTML, "Pictures:");
+	assert.equal(result.children[0].textContent, "Pictures:");
 	const images = result.children.slice(1).map((child) => child.children[0]);
 	assert.deepEqual(images.map(({ tag, alt, src, draggable }) => [tag, alt, src, draggable]), [
 		["img", "Vector", `data:image/svg+xml;base64,${svg}`, false],
@@ -64,6 +78,15 @@ test("Markdown image lines do not load remote URLs, non-images, or invalid works
 });
 
 test("ordinary Markdown file links still use the drawer", () => {
-	const [line] = renderMarkdown("[Photo](file:photo.jpg)").children;
-	assert.match(line.innerHTML, /class="file-link" href="#" data-path="photo\.jpg"/);
+	const [line] = renderMarkdown("[Photo](file:photo%202.jpg)").children;
+	const [link] = line.children;
+	assert.deepEqual(Object.fromEntries(link.attributes), { class: "file-link", href: "#", "data-path": "photo 2.jpg" });
+});
+
+test("Classic retains its chart and diagram hooks, and questions use passive blocks", () => {
+	const source = ["```chart", '{"type":"pie"}', "```", "```mermaid", "graph LR; A-->B", "```"].join("\n");
+	assert.deepEqual(renderMarkdown(source).children.map(node => node.textContent), ['Chart: {"type":"pie"}', "Diagram: graph LR; A-->B"]);
+	assert.deepEqual(renderMarkdown(source, false).children.map(node => [node.tag, node.textContent]), [
+		["pre", '{"type":"pie"}'], ["pre", "graph LR; A-->B"],
+	]);
 });
