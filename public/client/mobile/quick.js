@@ -1,3 +1,6 @@
+import { copyText } from "../clipboard.js";
+import { mountItemWheel } from "./item-wheel.js";
+
 const TOOLS = [
 	["model", "Model", '<rect x="6" y="6" width="12" height="12" rx="2"/><path d="M9 3v3m6-3v3M9 18v3m6-3v3M3 9h3m-3 6h3m12-6h3m-3 6h3m-8-4h4v4h-4z"/>'],
 	["context", "Context", '<path d="M4 20V4m0 16h16M8 16v-4m4 4V8m4 8V5"/>'],
@@ -12,7 +15,7 @@ const MODES = [
 	["boss", "Boss", "Delegate work to child threads"],
 	["discuss", "Discuss", "Read, check and discuss the work"],
 ];
-const SECTOR = Math.PI / TOOLS.length;
+const THREAD_TOOLS = new Set(["model", "context", "mode"]);
 const MODEL_PAGE = 40;
 const FILE_PAGE = 60;
 const ACTIVITY_LIMIT = 40;
@@ -68,6 +71,7 @@ export function mountQuick({ launcher, wheel, sheet, inertRoots, request, naviga
 	let layout;
 	let armed = -1;
 	let backdropPress = false;
+	let fileRowId = 0;
 
 	launcher.classList.add("mobile-quick-launcher");
 	launcher.setAttribute("aria-controls", wheel.id);
@@ -78,20 +82,29 @@ export function mountQuick({ launcher, wheel, sheet, inertRoots, request, naviga
 	const guide = node("div", "guide");
 	const guideTitle = node("strong", "guide-title", "Quick tools");
 	guide.append(guideTitle, node("span", "guide-hint", "Slide and release, or tap a tool."));
-	const tools = TOOLS.map(([id, label, shape], index) => {
-		const el = button("", "tool", () => { if (!wheel.hidden && !gesture) openTool(index); });
+	const tools = TOOLS.map(([id, label, shape]) => {
+		const el = button("", "tool", () => { if (!wheel.hidden && !gesture && !el.hidden) openTool(tool); });
 		el.dataset.tool = id;
-		el.innerHTML = `<svg viewBox="0 0 24 24" aria-hidden="true">${shape}</svg>${label}`;
-		return el;
+		const icon = `<svg viewBox="0 0 24 24" aria-hidden="true">${shape}</svg>`;
+		el.innerHTML = icon + label;
+		const tool = { id, label, el, icon };
+		return tool;
 	});
-	wheel.replaceChildren(guide, ...tools);
+	wheel.replaceChildren(guide, ...tools.map(({ el }) => el));
+	const git = tools.find(({ id }) => id === "git");
+
+	function liveThread() {
+		if (route?.kind !== "thread" || board.status === "signed-out" || board.status === "unavailable") return;
+		const card = threadFor(route.id);
+		if (card && card.status !== "stopped" && card.status !== "dead") return card;
+	}
 
 	function setArmed(index) {
 		if (armed === index) return;
-		tools[armed]?.classList.remove("is-target");
-		tools[index]?.classList.add("is-target");
+		layout.targets[armed]?.el.classList.remove("is-target");
+		layout.targets[index]?.el.classList.add("is-target");
 		armed = index;
-		text(guideTitle, TOOLS[index]?.[1] ?? "Quick tools");
+		text(guideTitle, layout.targets[index]?.label ?? "Quick tools");
 	}
 
 	function placeWheel() {
@@ -100,12 +113,14 @@ export function mountQuick({ launcher, wheel, sheet, inertRoots, request, naviga
 		const x = trigger.left + trigger.width / 2 - bounds.left;
 		const y = trigger.top + trigger.height / 2 - bounds.top;
 		const radius = Math.max(0, Math.min(126, x - 30, bounds.width - x - 30, y - 34));
-		layout = { x, y, radius, bounds };
+		const targets = tools.filter(({ el }) => !el.hidden);
+		const sector = Math.PI / targets.length;
+		layout = { x, y, radius, bounds, targets, sector };
 		wheel.style.setProperty("--quick-x", `${x}px`);
 		wheel.style.setProperty("--quick-y", `${y}px`);
 		wheel.style.setProperty("--quick-radius", `${radius}px`);
-		tools.forEach((el, index) => {
-			const angle = -Math.PI + (index + 0.5) * SECTOR;
+		targets.forEach(({ el }, index) => {
+			const angle = -Math.PI + (index + 0.5) * sector;
 			el.style.left = `${x + Math.cos(angle) * radius}px`;
 			el.style.top = `${y + Math.sin(angle) * radius}px`;
 		});
@@ -123,6 +138,13 @@ export function mountQuick({ launcher, wheel, sheet, inertRoots, request, naviga
 	}
 
 	function showWheel() {
+		const thread = liveThread();
+		for (const { id, el } of tools) el.hidden = id === "git" ? route?.kind === "git" : THREAD_TOOLS.has(id) && !thread;
+		const gitLabel = route?.kind === "commit" || route?.kind === "diff" ? "Git graph" : "Git";
+		if (git.label !== gitLabel) {
+			git.label = gitLabel;
+			git.el.innerHTML = git.icon + gitLabel;
+		}
 		for (const root of inertRoots) blockBackground(root);
 		wheel.hidden = false;
 		launcher.setAttribute("aria-expanded", "true");
@@ -132,9 +154,9 @@ export function mountQuick({ launcher, wheel, sheet, inertRoots, request, naviga
 	function hideWheel() {
 		if (wheel.hidden) return false;
 		const pointer = gesture?.pointer;
+		setArmed(-1);
 		gesture = layout = undefined;
 		if (pointer !== undefined && launcher.hasPointerCapture(pointer)) launcher.releasePointerCapture(pointer);
-		setArmed(-1);
 		wheel.hidden = true;
 		launcher.setAttribute("aria-expanded", "false");
 		for (const [root, previous] of inert) root.inert = previous;
@@ -143,27 +165,28 @@ export function mountQuick({ launcher, wheel, sheet, inertRoots, request, naviga
 	}
 
 	function point(event) {
-		const { x, y, radius, bounds } = layout;
+		const { x, y, radius, bounds, sector } = layout;
 		const dx = event.clientX - bounds.left - x;
 		const dy = event.clientY - bounds.top - y;
 		const distance = Math.hypot(dx, dy);
 		if (Math.hypot(event.clientX - gesture.x, event.clientY - gesture.y) >= 24) gesture.moved = true;
 		const inside = event.clientX >= bounds.left && event.clientX <= bounds.right && event.clientY >= bounds.top;
 		setArmed(gesture.moved && inside && dy < 0 && distance >= 32 && distance <= radius + 44
-			? Math.floor((Math.atan2(dy, dx) + Math.PI) / SECTOR) : -1);
+			? Math.floor((Math.atan2(dy, dx) + Math.PI) / sector) : -1);
 	}
 
 	function dismiss() {
 		const wasOpen = hideWheel() || Boolean(panel);
 		panel?.read?.abort();
+		panel?.itemWheel?.destroy();
 		panel = undefined;
 		backdropPress = false;
 		if (sheet.open) sheet.close();
 		if (wasOpen) launcher.focus({ preventScroll: true });
 	}
 
-	function threadFor(p) {
-		const card = board?.cards.get(p.threadId);
+	function threadFor(threadId) {
+		const card = board?.cards.get(threadId);
 		return card?.type === "sticky" ? card : undefined;
 	}
 
@@ -179,7 +202,7 @@ export function mountQuick({ launcher, wheel, sheet, inertRoots, request, naviga
 	function refresh() {
 		if (!panel) return;
 		const p = panel;
-		const thread = threadFor(p);
+		const thread = threadFor(p.threadId);
 		text(p.scope, p.id === "files" ? "Workspace · Read-only" : p.threadId ? `Thread · ${threadName(thread)}` : "Workspace");
 		p.refresh?.(thread);
 	}
@@ -261,7 +284,7 @@ export function mountQuick({ launcher, wheel, sheet, inertRoots, request, naviga
 		}
 
 		async function save(fields) {
-			const thread = threadFor(p);
+			const thread = threadFor(p.threadId);
 			const held = writes.get(key);
 			if (panel !== p || writeBlock(p, thread) || held?.pending || held?.unknown) return;
 			const before = valueOf(thread);
@@ -342,7 +365,6 @@ export function mountQuick({ launcher, wheel, sheet, inertRoots, request, naviga
 		let previous;
 		p.refresh = () => {
 			const rows = [...(board?.activity.values() ?? [])]
-				.filter((row) => !p.threadId || row.thread?.id === p.threadId)
 				.sort((a, b) => (b.startedAt || 0) - (a.startedAt || 0)).slice(0, ACTIVITY_LIMIT)
 				.map((row) => [row.label || row.tool || (row.kind === "reply" ? "Reply" : row.kind === "thinking" ? "Thinking" : "Activity"),
 					[row.thread?.title, row.status, Number.isFinite(row.startedAt) ? times.format(row.startedAt) : ""].filter(Boolean).join(" · "),
@@ -363,7 +385,25 @@ export function mountQuick({ launcher, wheel, sheet, inertRoots, request, naviga
 	function filesPanel(p) {
 		const pathLabel = node("p", "current");
 		const note = node("p", "muted");
+		const feedback = node("p", "muted");
+		feedback.setAttribute("role", "status");
 		const list = node("div", "list");
+		const entriesFor = new WeakMap();
+		const notify = (message) => text(feedback, message instanceof Error ? message.message : String(message));
+		const itemWheel = p.itemWheel = mountItemWheel({
+			root: sheet,
+			actionsFor(el) {
+				const entry = entriesFor.get(el);
+				return entry ? [
+					{ label: entry.dir ? "Open folder" : "Preview", run: () => openEntry(entry) },
+					{ label: "Copy relative path", async run() {
+						await copyText(entry.path, "Could not copy the relative path.");
+						notify("Relative path copied.");
+					} },
+				] : [];
+			},
+			notify,
+		});
 		const up = button("‹ Back to folder", "control", () => {
 			openFolder(folders.pop());
 			if (up.hidden) p.close.focus({ preventScroll: true });
@@ -374,9 +414,31 @@ export function mountQuick({ launcher, wheel, sheet, inertRoots, request, naviga
 		let folder = "";
 		let cursor;
 		let retryRead;
-		p.body.append(up, pathLabel, note, retry, list, more);
+		p.body.append(up, pathLabel, note, feedback, retry, list, more);
+
+		function fileRow(entry) {
+			const key = `${sheet.id}-file-${++fileRowId}`;
+			const pair = node("div", "file-row");
+			const primary = row(entry.name, entry.dir ? "Folder" : "Text preview", () => openEntry(entry));
+			primary.dataset.itemWheel = key;
+			entriesFor.set(primary, entry);
+			const menu = node("button", "row-menu", "⋯");
+			menu.type = "button";
+			menu.dataset.wheelFor = key;
+			menu.setAttribute("aria-label", `Actions for ${entry.name}`);
+			pair.append(primary, menu);
+			return pair;
+		}
+
+		function openEntry(entry) {
+			folders.push(folder);
+			if (entry.dir) openFolder(entry.path);
+			else preview(entry.path);
+			up.focus({ preventScroll: true });
+		}
 
 		function begin(path, again) {
+			text(feedback, "");
 			text(pathLabel, path || "Workspace files");
 			text(note, "Loading…");
 			up.hidden = folders.length === 0;
@@ -390,6 +452,7 @@ export function mountQuick({ launcher, wheel, sheet, inertRoots, request, naviga
 		}
 
 		function openFolder(path) {
+			itemWheel.dismiss();
 			folder = path;
 			list.replaceChildren();
 			listFolder();
@@ -401,18 +464,14 @@ export function mountQuick({ launcher, wheel, sheet, inertRoots, request, naviga
 				if (result.outcome !== "ok" || !Array.isArray(result.data?.entries)) return failure(result, "Could not list this folder.");
 				const { entries, next, settingsWarnings } = result.data;
 				text(note, entries.length || after ? (settingsWarnings ?? []).join(" ") : "This folder is empty.");
-				list.append(...entries.map((entry) => row(entry.name, entry.dir ? "Folder" : "Text preview", () => {
-					folders.push(folder);
-					if (entry.dir) openFolder(entry.path);
-					else preview(entry.path);
-					up.focus({ preventScroll: true });
-				})));
+				list.append(...entries.map(fileRow));
 				cursor = next;
 				more.hidden = !cursor;
 			});
 		}
 
 		function preview(path) {
+			itemWheel.dismiss();
 			list.replaceChildren();
 			begin(path, () => preview(path));
 			void read(p, "/files/read", { path }, (result) => {
@@ -427,12 +486,10 @@ export function mountQuick({ launcher, wheel, sheet, inertRoots, request, naviga
 		openFolder("");
 	}
 
-	function openTool(index) {
-		const [id, label] = TOOLS[index];
+	function openTool({ id, label }) {
 		hideWheel();
 		if (id === "git") {
-			if (route?.kind === "git") launcher.focus({ preventScroll: true });
-			else navigate({ kind: "git" });
+			navigate({ kind: "git" });
 			return;
 		}
 		const scope = node("p", "scope");
@@ -447,7 +504,7 @@ export function mountQuick({ launcher, wheel, sheet, inertRoots, request, naviga
 		header.append(heading, close);
 		const body = node("div", "body");
 		sheet.replaceChildren(header, body);
-		panel = { id, label, scope, body, close, threadId: route?.kind === "thread" ? route.id : undefined };
+		panel = { id, label, scope, body, close, threadId: THREAD_TOOLS.has(id) ? route.id : undefined };
 		if (id === "model" || id === "mode") settingsPanel(panel);
 		else if (id === "context") contextPanel(panel);
 		else if (id === "activity") activityPanel(panel);
@@ -472,8 +529,8 @@ export function mountQuick({ launcher, wheel, sheet, inertRoots, request, naviga
 		point(event);
 		const tap = !gesture.wasOpen && !gesture.moved;
 		gesture = undefined;
-		if (armed !== -1) openTool(armed);
-		else if (tap) tools[0].focus({ preventScroll: true });
+		if (armed !== -1) openTool(layout.targets[armed]);
+		else if (tap) layout.targets[0].el.focus({ preventScroll: true });
 		else dismiss();
 	}, { signal });
 	for (const event of ["pointercancel", "lostpointercapture"]) {
@@ -484,7 +541,7 @@ export function mountQuick({ launcher, wheel, sheet, inertRoots, request, naviga
 		if (!wheel.hidden) dismiss();
 		else {
 			showWheel();
-			tools[0].focus({ preventScroll: true });
+			layout.targets[0].el.focus({ preventScroll: true });
 		}
 	}, { signal });
 	launcher.addEventListener("contextmenu", (event) => event.preventDefault(), { signal });
@@ -497,6 +554,7 @@ export function mountQuick({ launcher, wheel, sheet, inertRoots, request, naviga
 	sheet.addEventListener("pointerdown", (event) => { backdropPress = outsideSheet(event); }, { signal });
 	sheet.addEventListener("click", (event) => { if (backdropPress && outsideSheet(event)) dismiss(); backdropPress = false; }, { signal });
 	sheet.addEventListener("cancel", (event) => { event.preventDefault(); dismiss(); }, { signal });
+	sheet.addEventListener("close", () => { if (!sheet.open) dismiss(); }, { signal });
 	document.addEventListener("keydown", (event) => {
 		if (event.key === "Escape" && !wheel.hidden) { event.preventDefault(); dismiss(); }
 	}, { signal });
@@ -509,9 +567,13 @@ export function mountQuick({ launcher, wheel, sheet, inertRoots, request, naviga
 
 	return {
 		update(nextRoute, nextBoard) {
-			if (nextRoute.kind !== route?.kind || nextRoute.id !== route?.id || nextBoard.status === "signed-out" || nextBoard.status === "unavailable") dismiss();
+			const moved = nextRoute.kind !== route?.kind || nextRoute.id !== route?.id || nextRoute.repo !== route?.repo ||
+				nextRoute.hash !== route?.hash || nextRoute.change !== route?.change;
+			const hadThread = Boolean(liveThread());
 			route = nextRoute;
 			board = nextBoard;
+			if (moved || board.status === "signed-out" || board.status === "unavailable" ||
+				(hadThread !== Boolean(liveThread()) && (!wheel.hidden || panel?.threadId))) dismiss();
 			refresh();
 		},
 		dismiss,

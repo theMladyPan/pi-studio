@@ -176,6 +176,7 @@
 }
 
 .mobile-quick-row,
+.mobile-quick-row-menu,
 .mobile-quick-control,
 .mobile-quick-close,
 .mobile-quick-filter {
@@ -195,6 +196,17 @@
 	min-height: 52px;
 	text-align: start;
 	line-height: 1.25;
+}
+
+.mobile-quick-file-row {
+	display: grid;
+	grid-template-columns: minmax(0, 1fr) 44px;
+	gap: var(--studio-space-xs);
+}
+
+.mobile-quick-row-menu {
+	padding: 0;
+	font-size: 1.4rem;
 }
 
 .mobile-quick-row-title {
@@ -270,6 +282,7 @@
 }
 
 .mobile-quick-wheel[hidden],
+.mobile-quick-wheel [hidden],
 .mobile-quick-sheet [hidden] {
 	display: none;
 }
