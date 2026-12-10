@@ -11,7 +11,7 @@ import { createServer as createHttpsServer } from "node:https";
 import type { Duplex } from "node:stream";
 import { spawn } from "node:child_process";
 import { INSTANCE, STATE_DIR, STATE_FILE, buildHash, readJsonFile, writeJsonFile } from "./paths.ts";
-import { createSession, endSession, hasSession, passwordIsSet, reloadLoginState, sessionCookie, token, unlockLockSecondsLeft, verifyMasterPassword } from "./login.ts";
+import { activeSessionKey, createSession, endSession, hasSession, passwordIsSet, reloadLoginState, sessionCookie, token, unlockLockSecondsLeft, verifyMasterPassword } from "./login.ts";
 import { MAX_PASSWORD_CHARS, UNLOCK_BODY_BYTES } from "./limits.ts";
 import { createDictationRelay } from "./dictation.ts";
 import type { DictationConnector } from "./dictation.ts";
@@ -122,7 +122,8 @@ export function threadRefusal(caller, method, pathname, workspace) {
  */
 export function callerFor(askedToken, cookieHeader) {
 	if (askedToken) return callerOf(askedToken);
-	return hasSession(cookieHeader) ? { human: true, via: "cookie" } : null;
+	const sessionKey = activeSessionKey(cookieHeader);
+	return sessionKey ? { human: true, via: "cookie", sessionKey } : null;
 }
 
 
@@ -185,6 +186,20 @@ export function sameOriginRequest(headers) {
 
 
 
+// An open board stream has already passed authentication. Keep its close callback under the
+// credential that opened it so logout can cut off delivery without touching other subscribers.
+const boardStreamsBySession = new Map<string, Set<() => void>>();
+
+function trackBoardStream(sessionKey: string | undefined, close: () => void) {
+	if (!sessionKey) return;
+	let streams = boardStreamsBySession.get(sessionKey);
+	if (!streams) boardStreamsBySession.set(sessionKey, streams = new Set());
+	streams.add(close);
+	return () => {
+		if (streams.delete(close) && !streams.size) boardStreamsBySession.delete(sessionKey);
+	};
+}
+
 /** Upgrade one live request to a WebSocket before it can join a board or the welcome stream. */
 function startLiveStream(req, socket, head) {
 	let url;
@@ -245,9 +260,11 @@ function startLiveStream(req, socket, head) {
 	}
 	const keepAlive = setInterval(() => client.ping(), 20_000);
 	if (typeof keepAlive.unref === "function") keepAlive.unref();
+	const untrack = trackBoardStream(caller.sessionKey, () => client.close());
 	const forget = () => {
 		clearInterval(keepAlive);
 		board.clients.delete(client);
+		untrack?.();
 	};
 	client.onClose = forget;
 	send(new Set([client]), {
@@ -551,7 +568,10 @@ function requestHandler(req, res) {
 		}
 		if (req.method === "POST" && url.pathname === "/logout") {
 			req.resume();
-			endSession(req.headers.cookie);
+			const sessionKey = endSession(req.headers.cookie);
+			if (sessionKey) {
+				for (const close of boardStreamsBySession.get(sessionKey) ?? []) close();
+			}
 			res.writeHead(200, { "Content-Type": "application/json", "Cache-Control": "no-store", "Set-Cookie": sessionCookie("", req.headers["x-forwarded-proto"], servedTlsOf(req)) });
 			res.end("{}");
 			return;
@@ -590,9 +610,14 @@ function requestHandler(req, res) {
 			});
 			board.clients.add(res);
 			const keepAlive = setInterval(() => res.write(": ping\n\n"), 20_000);
+			const untrack = trackBoardStream(caller.sessionKey, () => {
+				forget();
+				res.end();
+			});
 			const forget = () => {
 				clearInterval(keepAlive);
 				board.clients.delete(res);
+				untrack?.();
 			};
 			req.on("close", forget);
 			res.on("error", forget);
