@@ -8,6 +8,10 @@
   overflow-wrap: anywhere;
 }
 
+.mobile-git.mg-overview {
+  padding-block-start: var(--studio-space-s);
+}
+
 .mobile-git h1,
 .mobile-git h2,
 .mobile-git p {
@@ -50,6 +54,7 @@
 }
 
 .mobile-git .mg-filters select,
+.mobile-git .mg-confirm-form select,
 .mobile-git .mg-control {
   min-block-size: 44px;
   min-inline-size: 0;
@@ -62,7 +67,7 @@
   font-size: var(--studio-type-ui);
 }
 
-.mobile-git .mg-filters select {
+.mobile-git :is(.mg-filters, .mg-confirm-form) select {
   font-size: 1rem;
 }
 
@@ -99,6 +104,11 @@
 
 .mobile-git .mg-actions:hover {
   background: var(--studio-color-surface-hover);
+}
+
+.mobile-git .mg-control.mg-merge-branch {
+  flex: none;
+  margin-block-start: 0;
 }
 
 .mobile-git .mg-action-status {
