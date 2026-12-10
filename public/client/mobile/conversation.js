@@ -129,7 +129,6 @@ export function mountConversation({ root, workspace, request, navigate, classicH
   let view = null;
   let board = null;
   let sawSnapshot = false;
-  let query = "";
   let destroyed = false;
   let acceptedExit = false;
   let exitTimer;
@@ -633,12 +632,10 @@ export function mountConversation({ root, workspace, request, navigate, classicH
   }
 
   function paintCards(v, cards) {
-    const needle = query.trim().toLowerCase();
     const needs = { key: "needs", label: "Needs you", rows: [] };
     const groups = new Map();
     for (const card of cards.filter((card) => !isThread(card))) {
       const owner = ownerOf(card);
-      if (![titleOf(card), kindOf(card), owner?.title, card.question, card.markdown].join(" ").toLowerCase().includes(needle)) continue;
       if (needsAnswer(card)) needs.rows.push(cardRow(card));
       else {
         const key = owner ? `thread:${owner.id}` : "board";
@@ -647,7 +644,7 @@ export function mountConversation({ root, workspace, request, navigate, classicH
       }
     }
     paintGroups(v.groups, [needs, ...groups.values()]);
-    text(v.empty, listEmpty(needle ? "No matching cards." : "No cards yet."));
+    text(v.empty, listEmpty("No cards yet."));
     v.empty.hidden = Boolean(needs.rows.length || groups.size);
   }
 
@@ -856,19 +853,7 @@ export function mountConversation({ root, workspace, request, navigate, classicH
     node.append(scroll);
     const v = { route, scroll };
     if (route.kind === "threads" || route.kind === "cards") {
-      const threads = route.kind === "threads";
-      mast(scroll, "Workspace", threads ? "Threads" : "Cards", threads ? "Check what needs you and pick up where you left off." :
-        "Notes and decisions from across the board.");
-      if (threads) scroll.append(button("＋ New thread", () => navigate({ kind: "new-thread" }), "mc-control mc-primary mc-new"));
-      else {
-        const search = el("input", "studio-control mc-search");
-        search.type = "search";
-        search.placeholder = "Search cards";
-        search.setAttribute("aria-label", "Search cards");
-        search.value = query;
-        search.addEventListener("input", () => { query = search.value; paint(); });
-        scroll.append(search);
-      }
+      if (route.kind === "threads") scroll.append(button("＋ New thread", () => navigate({ kind: "new-thread" }), "mc-control mc-primary mc-new"));
       v.groups = el("div", "");
       v.empty = el("p", "mc-muted");
       scroll.append(v.groups, v.empty);
@@ -876,7 +861,7 @@ export function mountConversation({ root, workspace, request, navigate, classicH
       v.slot = slotFor("new-thread");
       mast(scroll, "Workspace", "New thread", "Create a thread first, then choose its settings in Quick and send your draft.");
       const label = el("label", "mc-label", "Thread title (optional)");
-      v.name = el("input", "studio-control mc-search");
+      v.name = el("input", "studio-control mc-thread-name");
       v.name.maxLength = 200;
       v.name.value = v.slot.title ?? "";
       const touchTitle = () => { v.slot.titleRevision = (v.slot.titleRevision ?? 0) + 1; };

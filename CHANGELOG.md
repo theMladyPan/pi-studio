@@ -15,6 +15,7 @@
 - feat: Open **Quick → Attach files** in a Mobile thread to pick files from your phone. Studio keeps temporary copies and adds them to the draft for you to review before sending [t-0e0fb45f].
 - feat: On Mobile, the message field pulses while a thread works and Send becomes Stop for that thread. The connection banner stays hidden when the board is connected [t-815ed9ad].
 - feat: Compact an idle thread from Mobile Quick → Context and see a thin context usage meter below the message field [t-815ed9ad].
+- fix: Show the Mobile Threads and Cards lists without duplicate headings or intro text. Cards opens directly to the list, without a search box [t-0e0fb45f].
 
 ## [0.13.0] - 2026-12-08
 
