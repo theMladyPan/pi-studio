@@ -155,6 +155,14 @@ test("Classic stays the default; exact Mobile opt-in and token bootstrap keep th
 	assert.equal((await get(state, { headers: { cookie } })).status, 403);
 });
 
+test("authenticated SSE rejects an unknown workspace before opening the stream", async (t) => {
+	const { token, get } = await fixture(t);
+	const response = await get(`/events?workspace=000000&token=${token}`);
+	assert.equal(response.status, 409);
+	assert.match(response.headers.get("content-type") ?? "", /^text\/plain\b/);
+	assert.equal(await response.text(), "no such workspace");
+});
+
 test("Firefox exercises the served mobile shell and conversation on an isolated daemon", {
 	skip: process.env.PI_STUDIO_MOBILE_FIREFOX_TEST !== "1" && "opt in with PI_STUDIO_MOBILE_FIREFOX_TEST=1",
 	timeout: 50_000,
