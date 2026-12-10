@@ -1,0 +1,726 @@
+import { createDictation } from "../dictation.js";
+import { createPlayback } from "./playback.js";
+
+const ROUTES = new Set(["threads", "cards", "new-thread", "thread", "card"]);
+const SEND_UNKNOWN = "Send not confirmed. Check the conversation before sending again.";
+const CREATE_UNKNOWN = "Creation not confirmed. Check Threads before creating another thread.";
+const ANSWER_UNKNOWN = "Answer not confirmed. Check the question before answering again.";
+const isThread = (card) => card?.type === "sticky";
+const needsAnswer = (card) => card.type === "question" && card.status === "open";
+const titleOf = (card) => card.title || (isThread(card) ? "Untitled thread" : "Untitled card");
+const kindOf = (card) => ({ question: "Question", note: "Note", html: "HTML card" })[card.type] ?? "Card";
+const turnsOf = (card) => Array.isArray(card.turns) ? card.turns : [];
+const choicesOf = (card) => !card.multiple && !card.questions?.length && Array.isArray(card.options) &&
+  card.options.length >= 2 && card.options.every((choice) => typeof choice === "string" && choice.trim()) ? card.options : [];
+const threadState = (card) => ({ sent: "Running", stopped: "Ended", answered: "Done" })[card.status] ?? "Ready";
+const stamp = (card) => Math.max(card.updatedAt || card.at || 0, turnsOf(card).at(-1)?.at || 0);
+const recentFirst = (a, b) => stamp(b) - stamp(a) || a.id.localeCompare(b.id);
+
+function el(tag, cls, value) {
+  const node = document.createElement(tag);
+  if (cls) node.className = cls;
+  if (value) node.textContent = value;
+  return node;
+}
+
+function text(node, value) {
+  if (node.textContent !== value) node.textContent = value;
+}
+
+function button(label, action, cls = "mc-control") {
+  const node = el("button", `${cls} studio-focus`, label);
+  node.type = "button";
+  if (action) node.addEventListener("click", action);
+  return node;
+}
+
+function icon(path) {
+  const ns = "http://www.w3.org/2000/svg";
+  const svg = document.createElementNS(ns, "svg");
+  const shape = document.createElementNS(ns, "path");
+  svg.setAttribute("viewBox", "0 0 24 24");
+  svg.setAttribute("aria-hidden", "true");
+  shape.setAttribute("d", path);
+  svg.append(shape);
+  return svg;
+}
+
+function mast(host, kicker, heading, description = "") {
+  const node = el("header", "mc-mast");
+  const label = el("p", "mc-kicker", kicker);
+  const title = el("h1", "", heading);
+  const sub = el("p", "mc-muted", description);
+  node.append(label, title, sub);
+  host.append(node);
+  return { label, title, sub };
+}
+
+// Move or change only affected nodes. Snapshot replay must not remount editors or settled replies.
+function keyed(host, records, create, paint) {
+  const old = new Map(Array.from(host.children, (node) => [node.dataset.key, node]));
+  let next = host.firstElementChild;
+  for (const record of records) {
+    const node = old.get(record.key) ?? create(record);
+    node.dataset.key = record.key;
+    if (node !== next) host.insertBefore(node, next);
+    next = node.nextElementSibling;
+    old.delete(record.key);
+    paint(node, record);
+  }
+  for (const node of old.values()) node.remove();
+}
+
+function group() {
+  const node = el("section", "mc-group");
+  node.append(el("h2", "mc-kicker"), el("div", "mc-stack"));
+  return node;
+}
+
+function rowFor(card, sub, warm = false) {
+  return { key: card.id, kind: isThread(card) ? "thread" : "card", mark: isThread(card) ? "thread" : card.type,
+    title: titleOf(card), sub, warm };
+}
+
+function replyParts(card) {
+  const parts = [];
+  turnsOf(card).forEach((turn, index) => {
+    const key = `${index}:${turn.at ?? ""}`;
+    const add = (suffix, speaker, body, listen = false, hint = "") => {
+      if (body || hint) parts.push({ key: `${key}:${suffix}`, speaker, body: body || "", listen, hint });
+    };
+    const hint = turn.status === "queued" ? "Queued" : turn.status === "stopped" ? turn.error || "Stopped" : "";
+    add("prompt", "You", turn.text || (turn.images?.length ? "Image sent. View it in Classic." : ""), false, hint);
+    const settled = turn.status === "answered" && !turn.streaming && Boolean(turn.reply?.trim());
+    const timeline = turn.timeline?.filter((entry) => entry?.text && (entry.kind === "assistant" || entry.kind === "steer"));
+    if (timeline?.length) {
+      const final = timeline.findLastIndex((entry) => entry.kind === "assistant" && !entry.interim);
+      timeline.forEach((entry, at) => add(`timeline:${at}`, entry.kind === "steer" ? "You · steer" : entry.interim ? "Pi · progress" : "Pi",
+        entry.text, settled && at === final && entry.text === turn.reply));
+      if (timeline[final]?.text !== turn.reply) add("reply", "Pi", turn.reply, settled);
+    } else {
+      turn.steers?.forEach((entry, at) => add(`steer:${at}`, "You · steer", entry.text));
+      turn.interim?.forEach((note, at) => add(`progress:${at}`, "Pi · progress", note));
+      add("reply", "Pi", turn.reply, settled);
+    }
+  });
+  return parts;
+}
+
+/** Mount the conversation surfaces. Board projection and route history belong to the shell. */
+export function mountConversation({ root, workspace, request, navigate, classicHref }) {
+  const storageKey = `pi-studio.mobile.conversation.v1:${workspace}`;
+  const slots = new Map();
+  const writes = new Set();
+  let view = null;
+  let board = null;
+  let query = "";
+  let destroyed = false;
+  let acceptedExit = false;
+  let exitTimer;
+  try {
+    for (const [key, value] of Object.entries(JSON.parse(sessionStorage.getItem(storageKey) || "{}"))) {
+      if (!value || typeof value !== "object") continue;
+      slots.set(key, {
+        text: typeof value.text === "string" ? value.text : "",
+        title: typeof value.title === "string" ? value.title : "",
+        uncertain: typeof value.uncertain?.text === "string" ? { text: value.uncertain.text } : null,
+        created: typeof value.created === "string" ? value.created : "",
+        answered: value.answered === true,
+      });
+    }
+  } catch { /* The tab still keeps drafts when storage is disabled. */ }
+
+  function slotFor(key) {
+    if (!slots.has(key)) slots.set(key, {});
+    return slots.get(key);
+  }
+
+  function hasDrafts() {
+    return Array.from(slots.values()).some((slot) => slot.text?.trim() || slot.title?.trim());
+  }
+
+  function beforeUnload(event) {
+    if (!acceptedExit && hasDrafts()) {
+      event.preventDefault();
+      event.returnValue = true;
+    }
+  }
+
+  function persist() {
+    window[hasDrafts() ? "addEventListener" : "removeEventListener"]("beforeunload", beforeUnload);
+    try {
+      const saved = Array.from(slots, ([key, { text, title, uncertain, created, answered, pending }]) =>
+        [key, { text, title, uncertain: pending ?? uncertain, created, answered }]);
+      const kept = saved.filter(([, slot]) => Object.values(slot).some(Boolean));
+      if (kept.length) sessionStorage.setItem(storageKey, JSON.stringify(Object.fromEntries(kept)));
+      else sessionStorage.removeItem(storageKey);
+    } catch { /* Keep the in-memory draft if storage is blocked or full. */ }
+  }
+
+  function classicExit(event) {
+    if (event.defaultPrevented || event.button || event.ctrlKey || event.metaKey || event.shiftKey || event.altKey || !hasDrafts()) return;
+    const link = event.target.closest?.("a[href]");
+    if (!link || link.target === "_blank" || link.href !== new URL(classicHref, location.href).href) return;
+    if (!window.confirm("Leave for Classic with unsent drafts in Mobile?")) {
+      event.preventDefault();
+      return;
+    }
+    acceptedExit = true;
+    clearTimeout(exitTimer);
+    exitTimer = setTimeout(() => { acceptedExit = false; }, 2000);
+  }
+
+  function fresh() { return board?.status === "fresh"; }
+  function record(id) { return board?.cards.get(id); }
+  function thread(id) { const card = record(id); return isThread(card) ? card : null; }
+  function ownerOf(card) {
+    for (const id of [card.ownerThread, card.threadRoot, card.answersWith?.thread]) {
+      if (id && thread(id)) return thread(id);
+    }
+    return null;
+  }
+
+  const playback = createPlayback((row, active, hint) => {
+    text(row.listen, active ? "Stop" : "Listen");
+    text(row.voice, hint);
+  });
+
+  function canDictate(owner) {
+    return view === owner && fresh() && !document.hidden && !owner.composing && !owner.composingTitle && !owner.slot.pending &&
+      board.meta?.dictationAvailable === true && (owner.route.kind === "new-thread" ? !owner.slot.created :
+        Boolean(thread(owner.route.id) && thread(owner.route.id).status !== "stopped"));
+  }
+
+  const dictation = createDictation({
+    workspace,
+    canStart: canDictate,
+    onStatus(owner, phase, hint) {
+      if (owner !== view) return;
+      if (phase === "starting") playback.stop();
+      owner.mic.setAttribute("aria-pressed", String(phase !== "idle"));
+      owner.mic.dataset.state = phase;
+      text(owner.voice, hint);
+      paintComposer(owner);
+      for (const row of owner.messages?.children ?? []) row.listen.disabled = phase !== "idle";
+    },
+    onFinal(owner, transcript) {
+      if (!canDictate(owner)) return false;
+      const field = owner.field;
+      const at = field.value.length;
+      const atEnd = document.activeElement === field && field.selectionStart === at && field.selectionEnd === at;
+      const separator = field.value && !/\s$/.test(field.value) ? " " : "";
+      field.setRangeText(separator + transcript, at, at, "preserve");
+      if (atEnd) field.setSelectionRange(field.value.length, field.value.length);
+      editDraft(owner);
+      return true;
+    },
+  });
+
+  function stopVoice() {
+    playback.stop();
+    dictation.cancel();
+  }
+  function visibility() { if (document.hidden) stopVoice(); }
+  document.addEventListener("visibilitychange", visibility);
+  window.addEventListener("pagehide", stopVoice);
+  document.addEventListener("click", classicExit, true);
+  persist();
+
+  async function write(owner, path, body, submitted, settle) {
+    const { slot } = owner;
+    const prior = slot.uncertain;
+    const controller = new AbortController();
+    writes.add(controller);
+    slot.pending = submitted;
+    slot.notice = "";
+    slot.reviewed = false;
+    // If the tab reloads before a response, the in-flight write is an uncertain write.
+    persist();
+    paint();
+    let result;
+    try {
+      result = await request(path, { method: "POST", body, signal: controller.signal, mutation: true });
+    } catch {
+      result = { outcome: "unknown" };
+    } finally {
+      writes.delete(controller);
+    }
+    if (destroyed) return;
+    slot.pending = null;
+    if (result?.outcome === "ok" && settle(result.data) !== false) slot.uncertain = null;
+    else if (result?.outcome === "rejected" || result?.outcome === "cancelled") {
+      slot.uncertain = prior;
+      slot.notice = result.error || "Action was not sent. Try again when the board is connected.";
+    } else slot.uncertain = submitted;
+    persist();
+    if (view?.slot === slot) paint();
+  }
+
+  function addActionStatus(host, v, warning, reviewLabel, duplicate) {
+    const panel = el("div", "mc-action-status");
+    const status = el("p", "mc-notice");
+    status.setAttribute("role", "status");
+    const review = el("label", "mc-review");
+    const checkbox = el("input", "");
+    checkbox.type = "checkbox";
+    checkbox.addEventListener("change", () => { v.slot.reviewed = checkbox.checked; paint(); });
+    review.append(checkbox, el("span", "", reviewLabel));
+    const details = el("details", "mc-submitted");
+    const original = el("p", "mc-prose");
+    details.append(el("summary", "", "Previously submitted"), original);
+    panel.append(status, details, review);
+    host.append(panel);
+    return (notice) => {
+      const { slot } = v;
+      text(status, [slot.uncertain && warning, slot.notice || notice].filter(Boolean).join(" "));
+      status.hidden = !status.textContent;
+      review.hidden = !(slot.uncertain && duplicate && !slot.pending);
+      checkbox.checked = Boolean(slot.reviewed);
+      text(original, slot.uncertain?.text ?? "");
+      details.hidden = !original.textContent;
+      panel.hidden = status.hidden && review.hidden && details.hidden;
+    };
+  }
+
+  function editDraft(v) {
+    v.slot.text = v.field.value;
+    v.slot.revision = (v.slot.revision ?? 0) + 1;
+    persist();
+    paintComposer(v);
+  }
+
+  function addComposer(v) {
+    const isNew = v.route.kind === "new-thread";
+    const form = v.composer = el("form", "mc-composer");
+    const row = el("div", "mc-composer-row");
+    v.field = el("textarea", "studio-control");
+    v.field.value = v.slot.text ?? "";
+    v.field.rows = 2;
+    v.field.placeholder = isNew ? "Draft your first message…" : "Message Pi…";
+    v.field.setAttribute("aria-label", "Message draft");
+    v.field.addEventListener("input", () => editDraft(v));
+    v.field.addEventListener("compositionstart", () => {
+      v.composing = true;
+      v.slot.revision = (v.slot.revision ?? 0) + 1;
+      dictation.cancel(v);
+      paintComposer(v);
+    });
+    v.field.addEventListener("compositionend", () => {
+      v.composing = false;
+      editDraft(v);
+      if (isNew && view === v && v.slot.created) paintNew(v);
+    });
+    v.mic = button("", null, "mc-mic");
+    v.mic.append(icon("M9 6a3 3 0 0 1 6 0v6a3 3 0 0 1-6 0zm-3 5v1a6 6 0 0 0 12 0v-1m-6 7v4m-3 0h6"));
+    v.mic.title = "Hold to dictate";
+    v.mic.setAttribute("aria-label", "Hold to dictate");
+    v.mic.setAttribute("aria-pressed", "false");
+    dictation.bindButton(v, v.mic, () => true);
+    v.submit = button(isNew ? "Create" : "Send", null, "mc-control mc-primary");
+    v.submit.type = "submit";
+    v.submit.addEventListener("pointerdown", (event) => {
+      if (document.activeElement === v.field) event.preventDefault();
+    });
+    v.voice = el("p", "mc-muted mc-voice");
+    v.voice.setAttribute("role", "status");
+    v.actionStatus = addActionStatus(form, v, isNew ? CREATE_UNKNOWN : SEND_UNKNOWN, isNew
+      ? "I checked Threads. Creating again could make a duplicate thread."
+      : "I checked the conversation. Sending again could duplicate the message.", true);
+    row.append(v.field, v.mic, v.submit);
+    form.append(row, v.voice);
+    form.addEventListener("submit", (event) => {
+      event.preventDefault();
+      if (view !== v || v.submit.disabled || !fresh() || v.composing || v.composingTitle || dictation.owns(v)) return;
+      if (isNew) createThread(v);
+      else send(v);
+    });
+    v.node.append(form);
+  }
+
+  function paintComposer(v) {
+    const { slot, route } = v;
+    const isNew = route.kind === "new-thread";
+    const target = isNew ? null : thread(route.id);
+    const writable = isNew ? !slot.created : target && target.status !== "stopped";
+    const model = target?.provider && target.model;
+    const recording = dictation.owns(v);
+    const blocked = slot.pending || (slot.uncertain && !slot.reviewed) || !fresh() || !writable || v.composing || v.composingTitle || recording;
+    v.composer.hidden = !isNew && !target;
+    v.field.readOnly = !writable && !v.composing;
+    v.mic.hidden = !writable || !dictation.available || !(recording || board?.meta?.dictationAvailable === true);
+    v.mic.disabled = !recording && !canDictate(v);
+    v.submit.disabled = Boolean(blocked || (!isNew && (!model || !slot.text?.trim())));
+    text(v.submit, slot.pending ? (isNew ? "Creating…" : "Sending…") : isNew ? "Create" : "Send");
+    v.actionStatus(!writable && !isNew ? "This thread has ended." : !fresh() ? "Waiting for a fresh board connection." :
+      !isNew && !model ? "Choose a model in Quick before sending." : "");
+  }
+
+  function send(v) {
+    const target = thread(v.route.id);
+    const { slot } = v;
+    if (!target || target.status === "stopped" || !target.provider || !target.model || !slot.text?.trim()) return;
+    const draft = slot.text;
+    const revision = slot.revision;
+    // /message has no idempotency key and receives plain prose (including leading slash or bang).
+    void write(v, "/message", { cardId: target.id, text: draft.trim() }, { text: draft }, (data) => {
+      if (data?.id !== target.id || !Number.isInteger(data.turn) || data.turn < 0) return false;
+      if (slot.text === draft && slot.revision === revision && !(view?.slot === slot && view.composing)) {
+        slot.text = "";
+        if (view?.slot === slot) view.field.value = "";
+      }
+      slot.notice = "Message accepted.";
+    });
+  }
+
+  function createThread(v) {
+    const { slot } = v;
+    const draft = slot.text ?? "";
+    const title = slot.title ?? "";
+    const revision = slot.revision;
+    const titleRevision = slot.titleRevision;
+    void write(v, "/thread", { title: title.trim() }, { text: draft || title }, (data) => {
+      if (typeof data?.threadId !== "string" || !data.threadId) return false;
+      slot.created = data.threadId;
+      const next = slotFor(`thread:${slot.created}`);
+      if (!next.text && view?.slot !== next) {
+        next.text = draft;
+        if (slot.text === draft && slot.revision === revision && !(view?.slot === slot && view.composing)) {
+          slot.text = "";
+          if (view?.slot === slot) view.field.value = "";
+        }
+      }
+      if (slot.title === title && slot.titleRevision === titleRevision) {
+        slot.title = "";
+        if (view?.slot === slot) view.name.value = "";
+      }
+      if (view === v) v.openCreated = true;
+    });
+  }
+
+  function makeRow(item) {
+    const row = button("", () => navigate({ kind: item.kind, id: item.key }), "mc-row");
+    const mark = el("span", "mc-mark");
+    mark.append(icon(item.mark === "thread" ? "M20 11a8 8 0 0 1-8 8H5l1-3a8 8 0 1 1 14-5ZM9 10h6m-6 4h4" :
+      item.mark === "question" ? "M21 12a9 9 0 1 1-18 0 9 9 0 0 1 18 0Zm-11.5-2a2.5 2.5 0 1 1 4.3 1.6c-1.1 1.2-1.8 1.4-1.8 2.7m0 2.5h.01" :
+        "M6 5h12v15H6zm3 5h6m-6 4h6"));
+    const copy = el("span", "mc-row-copy");
+    row.caption = el("span", "mc-row-title");
+    row.sub = el("span", "mc-muted");
+    copy.append(row.caption, row.sub);
+    const chevron = icon("m9 6 6 6-6 6");
+    chevron.classList.add("mc-chevron");
+    row.append(mark, copy, chevron);
+    return row;
+  }
+
+  function paintGroups(host, groups) {
+    keyed(host, groups.filter(({ rows }) => rows.length), group, (node, item) => {
+      text(node.firstElementChild, item.label);
+      keyed(node.lastElementChild, item.rows, makeRow, (row, info) => {
+        text(row.caption, info.title);
+        text(row.sub, info.sub);
+        row.classList.toggle("mc-warm", info.warm);
+      });
+    });
+  }
+
+  function cardRow(card) {
+    return rowFor(card, [kindOf(card), card.type === "question" && ({ open: "Needs a reply", answered: "Answered", expired: "Expired" })[card.status]].filter(Boolean).join(" · "), needsAnswer(card));
+  }
+
+  function paintThreads(v, cards) {
+    const waiting = new Map();
+    const needs = [];
+    for (const card of cards.filter(needsAnswer)) {
+      const owner = ownerOf(card);
+      if (owner) waiting.set(owner.id, (waiting.get(owner.id) ?? 0) + 1);
+      else needs.push(cardRow(card));
+    }
+    const groups = [{ key: "needs", label: "Needs you", rows: needs }, { key: "running", label: "Running", rows: [] },
+      { key: "recent", label: "Recent", rows: [] }];
+    for (const card of cards.filter(isThread)) {
+      const count = waiting.get(card.id);
+      const last = turnsOf(card).at(-1);
+      const preview = (last?.text ?? "").replace(/\s+/g, " ").trim().slice(0, 110);
+      const group = count ? 0 : card.status === "sent" ? 1 : 2;
+      groups[group].rows.push(rowFor(card, count ? `${count} ${count === 1 ? "question needs" : "questions need"} a reply` :
+        [threadState(card), preview].filter(Boolean).join(" · "), Boolean(count)));
+    }
+    paintGroups(v.groups, groups);
+    text(v.empty, listEmpty("No threads yet."));
+    v.empty.hidden = groups.some(({ rows }) => rows.length);
+  }
+
+  function listEmpty(message) {
+    if (board?.status === "loading") return "Loading the board…";
+    if (board?.status === "signed-out") return "Sign in again to see this board.";
+    if (board?.status === "unavailable") return "The board is unavailable.";
+    return message;
+  }
+
+  function paintCards(v, cards) {
+    const needle = query.trim().toLowerCase();
+    const needs = { key: "needs", label: "Needs you", rows: [] };
+    const groups = new Map();
+    for (const card of cards.filter((card) => !isThread(card))) {
+      const owner = ownerOf(card);
+      if (![titleOf(card), kindOf(card), owner?.title, card.question, card.markdown].join(" ").toLowerCase().includes(needle)) continue;
+      if (needsAnswer(card)) needs.rows.push(cardRow(card));
+      else {
+        const key = owner ? `thread:${owner.id}` : "board";
+        if (!groups.has(key)) groups.set(key, { key, label: owner ? titleOf(owner) : "Board", rows: [] });
+        groups.get(key).rows.push(cardRow(card));
+      }
+    }
+    paintGroups(v.groups, [needs, ...groups.values()]);
+    text(v.empty, listEmpty(needle ? "No matching cards." : "No cards yet."));
+    v.empty.hidden = Boolean(needs.rows.length || groups.size);
+  }
+
+  function paintMessages(v, card) {
+    const parts = replyParts(card);
+    for (const row of v.messages.children) {
+      if (playback.owns(row) && !parts.some((part) => part.key === row.dataset.key && part.listen && part.body === row.body.textContent)) playback.stop();
+    }
+    keyed(v.messages, parts, (part) => {
+      const row = el("article", `mc-bubble ${part.speaker.startsWith("You") ? "mc-you" : "mc-pi"}`);
+      row.body = el("p", "mc-prose");
+      row.hint = el("p", "mc-muted mc-turn-state");
+      row.voice = el("p", "mc-muted mc-voice");
+      row.voice.setAttribute("role", "status");
+      row.listen = button("Listen", () => {
+        if (view === v && !document.hidden && !dictation.owns(v) && !row.listen.hidden) playback.toggle(row, row.body.textContent);
+      });
+      row.append(el("p", "mc-speaker", part.speaker), row.body, row.hint, row.listen, row.voice);
+      return row;
+    }, (row, part) => {
+      text(row.body, part.body);
+      text(row.hint, part.hint);
+      row.listen.hidden = !part.listen;
+      row.listen.disabled = dictation.owns(v);
+      if (!part.listen) text(row.voice, "");
+    });
+  }
+
+  function paintMissing(v, missing) {
+    v.detail.hidden = missing;
+    v.missing.hidden = !missing;
+    if (!missing) return;
+    text(v.missingTitle, fresh() ? (v.route.kind === "thread" ? "Thread not on this board" : "Card not on this board") : listEmpty("Waiting for the board…"));
+    text(v.recovered, v.slot?.text ?? "");
+    v.recovered.parentElement.hidden = !v.recovered.textContent;
+  }
+
+  function paintThread(v, cards) {
+    const card = thread(v.route.id);
+    paintMissing(v, !card);
+    if (card) {
+      text(v.head.title, titleOf(card));
+      text(v.head.sub, [card.provider && card.model ? `${card.provider}/${card.model}` : "No model assigned", card.role || card.mode].filter(Boolean).join(" · "));
+      text(v.badge, threadState(card));
+      paintMessages(v, card);
+      v.empty.hidden = Boolean(v.messages.childElementCount);
+      paintGroups(v.groups, [{ key: "related", label: "Thread cards", rows: cards.filter((item) => !isThread(item) && ownerOf(item)?.id === card.id).map(cardRow) }]);
+    }
+    paintComposer(v);
+  }
+
+  function paintCard(v) {
+    const card = record(v.route.id);
+    paintMissing(v, !card || isThread(card));
+    if (!card || isThread(card)) return;
+    const owner = ownerOf(card);
+    const isQuestion = card.type === "question";
+    const options = isQuestion ? choicesOf(card) : [];
+    const waiting = needsAnswer(card);
+    const { slot } = v;
+    text(v.head.title, titleOf(card));
+    text(v.head.label, owner ? `${kindOf(card)} / ${titleOf(owner)}` : kindOf(card));
+    text(v.head.sub, isQuestion ? ({ open: "Needs a reply", answered: "Answered", expired: "Expired" })[card.status] ?? "" : "");
+    text(v.content, isQuestion ? card.question || card.questions?.map(({ question }) => question).join("\n\n") || "" : card.markdown ?? "");
+    text(v.answer, isQuestion && card.answer ? `Answer: ${card.answer}` : "");
+    const show = waiting && Boolean(options.length);
+    v.classic.hidden = card.type === "note" || (isQuestion && options.length > 0 && !(show && card.allowFreeText));
+    text(v.classic, show && card.allowFreeText ? "Write an answer in Classic" : "Open in Classic");
+    if (fresh() && isQuestion && !waiting && !slot.pending && (slot.uncertain || slot.answered)) {
+      slot.uncertain = null;
+      slot.answered = false;
+      persist();
+    }
+    keyed(v.choices, show ? options.map((choice, index) => ({ key: `${index}:${choice}`, choice })) : [],
+      ({ choice }) => button(choice, () => answer(v, choice), "mc-control mc-choice"), (choice) => {
+        choice.disabled = !fresh() || Boolean(slot.pending || slot.answered || (slot.uncertain && !slot.reviewed));
+      });
+    v.actionPanel.hidden = !show;
+    v.actionStatus(slot.pending ? "Sending answer…" : slot.answered ? "Answer accepted. Waiting for the board to update." :
+      !fresh() ? "Waiting for a fresh board connection." : "");
+    paintMessages(v, card.type === "html" ? {} : card);
+    paintGroups(v.groups, [{ key: "owner", label: "Related thread", rows: owner ? [rowFor(owner, threadState(owner))] : [] }]);
+  }
+
+  function answer(v, choice) {
+    const card = record(v.route.id);
+    const { slot } = v;
+    if (view !== v || !fresh() || !card || !needsAnswer(card) || !choicesOf(card).includes(choice) || slot.pending || slot.answered ||
+      (slot.uncertain && !slot.reviewed)) return;
+    void write(v, "/answer", { cardId: card.id, answer: choice }, { text: choice }, (data) => {
+      if (data?.cardId !== card.id) return false;
+      slot.answered = true;
+    });
+  }
+
+  function openThread(v) {
+    if (!v.slot.created || !thread(v.slot.created)) return;
+    const id = v.slot.created;
+    v.slot.created = "";
+    v.openCreated = false;
+    persist();
+    navigate({ kind: "thread", id });
+  }
+
+  function paintNew(v) {
+    const created = v.slot.created;
+    if (created && v.openCreated && !v.composing && !v.composingTitle && fresh() && thread(created)) {
+      queueMicrotask(() => {
+        if (view === v && v.openCreated && !v.composing && !v.composingTitle && fresh()) openThread(v);
+      });
+    }
+    text(v.created, created ? (thread(created) ? "Thread created." : "Thread created. Waiting for it to appear on the board.") : "");
+    v.open.hidden = !created || !thread(created);
+    v.another.hidden = !created;
+    v.name.readOnly = Boolean(created) && !v.composingTitle;
+    paintComposer(v);
+  }
+
+  function mount(route) {
+    const node = el("section", "mc-screen");
+    const scroll = el("div", "mc-scroll mobile-scroll");
+    scroll.dataset.mobileScroll = "";
+    node.append(scroll);
+    const v = { node, route };
+    if (route.kind === "threads" || route.kind === "cards") {
+      const threads = route.kind === "threads";
+      mast(scroll, "Workspace", threads ? "Threads" : "Cards", threads ? "Check what needs you and pick up where you left off." :
+        "Notes and decisions from across the board.");
+      if (threads) scroll.append(button("＋ New thread", () => navigate({ kind: "new-thread" }), "mc-control mc-primary mc-new"));
+      else {
+        const search = el("input", "studio-control mc-search");
+        search.type = "search";
+        search.placeholder = "Search cards";
+        search.setAttribute("aria-label", "Search cards");
+        search.value = query;
+        search.addEventListener("input", () => { query = search.value; paint(); });
+        scroll.append(search);
+      }
+      v.groups = el("div", "");
+      v.empty = el("p", "mc-muted");
+      scroll.append(v.groups, v.empty);
+    } else if (route.kind === "new-thread") {
+      v.slot = slotFor("new-thread");
+      mast(scroll, "Workspace", "New thread", "Create a thread first, then choose its settings in Quick and send your draft.");
+      const label = el("label", "mc-label", "Thread title (optional)");
+      v.name = el("input", "studio-control mc-search");
+      v.name.maxLength = 200;
+      v.name.value = v.slot.title ?? "";
+      const touchTitle = () => { v.slot.titleRevision = (v.slot.titleRevision ?? 0) + 1; };
+      v.name.addEventListener("compositionstart", () => {
+        touchTitle();
+        v.composingTitle = true;
+        dictation.cancel(v);
+        paintComposer(v);
+      });
+      const editTitle = () => { touchTitle(); v.slot.title = v.name.value; persist(); };
+      v.name.addEventListener("compositionend", () => {
+        v.composingTitle = false;
+        editTitle();
+        if (view === v) paintNew(v);
+      });
+      v.name.addEventListener("input", editTitle);
+      label.append(v.name);
+      v.created = el("p", "mc-muted");
+      v.open = button("Open thread", () => openThread(v));
+      v.another = button("Start another thread", () => { v.slot.created = ""; v.openCreated = false; persist(); paint(); });
+      scroll.append(label, v.created, v.open, v.another);
+      addComposer(v);
+    } else {
+      const inThread = route.kind === "thread";
+      v.slot = slotFor(`${route.kind}:${route.id}`);
+      v.missing = el("div", "mc-mast");
+      v.missingTitle = el("h1", "");
+      const recovery = el("details", "mc-submitted");
+      v.recovered = el("p", "mc-prose");
+      recovery.append(el("summary", "", "Your retained draft"), v.recovered);
+      v.missing.append(v.missingTitle, recovery, button(inThread ? "Back to Threads" : "Back to Cards",
+        () => navigate({ kind: inThread ? "threads" : "cards" })));
+      v.detail = el("div", "mc-detail");
+      scroll.append(v.missing, v.detail);
+      if (inThread) {
+        v.badge = el("p", "mc-pill");
+        v.detail.append(v.badge);
+      }
+      v.head = mast(v.detail, inThread ? "Thread" : "Card", "");
+      if (inThread) {
+        v.empty = el("p", "mc-muted", "No messages yet.");
+        v.detail.append(v.empty);
+        addComposer(v);
+      } else {
+        const body = el("div", "mc-body");
+        v.content = el("p", "mc-prose");
+        v.answer = el("p", "mc-prose");
+        v.classic = el("a", "mc-control studio-focus", "Open in Classic");
+        v.classic.href = classicHref;
+        v.choices = el("div", "mc-choices");
+        v.actionPanel = el("div", "");
+        v.actionStatus = addActionStatus(v.actionPanel, v, ANSWER_UNKNOWN, "I checked the question and want to try again.", true);
+        body.append(v.content, v.answer, v.classic, v.choices, v.actionPanel);
+        v.detail.append(body);
+      }
+      v.messages = el("div", "mc-messages");
+      v.groups = el("div", "mc-related");
+      v.detail.append(v.messages, v.groups);
+    }
+    root.replaceChildren(node);
+    return v;
+  }
+
+  function paint() {
+    if (!view) return;
+    if (dictation.owns(view) && !canDictate(view)) dictation.cancel(view);
+    const route = view.route;
+    if ((route.kind === "thread" && !thread(route.id)) || (route.kind === "card" && (!record(route.id) || isThread(record(route.id))))) playback.stop();
+    if (route.kind === "new-thread") paintNew(view);
+    else if (route.kind === "card") paintCard(view);
+    else {
+      const cards = Array.from(board?.cards.values() ?? []).sort(recentFirst);
+      if (route.kind === "thread") paintThread(view, cards);
+      else if (route.kind === "threads") paintThreads(view, cards);
+      else paintCards(view, cards);
+    }
+  }
+
+  return {
+    update(route, nextBoard) {
+      if (destroyed) return;
+      board = nextBoard;
+      if (view?.route.kind !== route?.kind || view?.route.id !== route?.id) {
+        stopVoice();
+        view = ROUTES.has(route?.kind) ? mount(route) : null;
+        if (!view) root.replaceChildren();
+      }
+      paint();
+    },
+    destroy() {
+      if (destroyed) return;
+      destroyed = true;
+      stopVoice();
+      for (const controller of writes) controller.abort();
+      clearTimeout(exitTimer);
+      document.removeEventListener("visibilitychange", visibility);
+      document.removeEventListener("click", classicExit, true);
+      window.removeEventListener("pagehide", stopVoice);
+      window.removeEventListener("beforeunload", beforeUnload);
+      view = null;
+      root.replaceChildren();
+    },
+  };
+}
