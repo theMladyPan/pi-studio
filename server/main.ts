@@ -453,8 +453,12 @@ function requestHandler(req, res) {
 				serveStatic(res, url.pathname.slice(1), "text/css; charset=utf-8");
 				return;
 			}
-			// A workspace's board is the same page for every folder; the id in the path tells it which.
+			// A workspace uses Classic unless its link explicitly names the mobile view.
 			if (/^\/w\/[0-9a-f]{6,64}\/?$/.test(url.pathname)) {
+				if (url.searchParams.get("view") === "mobile") {
+					serveStatic(res, "mobile-board.html", "text/html; charset=utf-8", { "Referrer-Policy": "no-referrer" });
+					return;
+				}
 				serveStatic(res, "index.html", "text/html; charset=utf-8");
 				return;
 			}

@@ -1,0 +1,65 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content" />
+<meta name="color-scheme" content="light dark" />
+<title>Pi Studio · Mobile board</title>
+<link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+<link rel="stylesheet" href="/client/styles/tokens.css" />
+<link rel="stylesheet" href="/client/styles/primitives.css" />
+<link rel="stylesheet" href="/client/mobile/mobile.css" />
+<link rel="stylesheet" href="/client/mobile/conversation.css" />
+<link rel="stylesheet" href="/client/mobile/quick.css" />
+<link rel="stylesheet" href="/client/mobile/git.css" />
+<script type="module" src="/client/mobile/app.js"></script>
+</head>
+<body>
+<div class="mobile-app" id="mobile-app">
+  <header class="mobile-bar" id="mobile-bar">
+    <span class="mobile-brand" aria-hidden="true">π</span>
+    <button class="mobile-icon-button studio-focus" id="mobile-back" type="button" aria-label="Back" hidden>
+      <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m14 6-6 6 6 6" /></svg>
+    </button>
+    <span class="mobile-scope" id="mobile-workspace">Pi Studio</span>
+    <button class="mobile-icon-button studio-focus" id="mobile-theme" type="button" aria-label="Theme: System" title="Theme: System">
+      <svg class="icon mobile-theme-moon" viewBox="0 0 24 24" aria-hidden="true"><path d="M20.5 15A8.7 8.7 0 0 1 9 3.5a8.8 8.8 0 1 0 11.5 11.5Z" /></svg>
+      <svg class="icon mobile-theme-sun" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="4" /><path d="M12 2v2m0 16v2M2 12h2m16 0h2M5 5l1.5 1.5m11 11L19 19M5 19l1.5-1.5m11-11L19 5" /></svg>
+    </button>
+    <a class="mobile-classic studio-focus" id="mobile-classic" href="?">Classic</a>
+  </header>
+  <main class="mobile-screen" id="mobile-screen">
+    <div class="mobile-connection" id="mobile-connection" data-status="loading">
+      <p id="mobile-status" role="status">Connecting to the board…</p>
+      <a class="studio-focus" id="mobile-unlock" href="/unlock" hidden>Unlock</a>
+      <button class="studio-control" id="mobile-retry" type="button" hidden>Reconnect</button>
+      <a class="studio-focus" id="mobile-workspaces" href="/" hidden>Workspaces</a>
+    </div>
+    <noscript><p class="mobile-noscript">Enable JavaScript to use the mobile board, or open Classic.</p></noscript>
+    <div class="mobile-surface" id="mobile-conversation"></div>
+    <div class="mobile-surface" id="mobile-git" hidden></div>
+    <section class="mobile-surface mobile-missing" id="mobile-missing" hidden>
+      <h1 id="mobile-missing-title"></h1>
+      <p>It may have been closed or removed from this workspace.</p>
+      <button class="studio-control" id="mobile-missing-back" type="button">Back</button>
+    </section>
+  </main>
+  <nav class="mobile-tabs" aria-label="Board sections">
+    <a class="mobile-tab studio-focus" id="mobile-threads" href="#threads" aria-current="page">
+      <span class="mobile-tab-icon"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M20 11.5a7.5 7.5 0 0 1-7.5 7.5H5l1.5-3A7.5 7.5 0 1 1 20 11.5Z M9 10h6m-6 4h4" /></svg></span>
+      Threads
+    </a>
+    <button class="mobile-tab quick-launch studio-focus" id="quick-launch" type="button" aria-controls="quick-wheel" aria-expanded="false">
+      <span class="mobile-tab-icon"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2v3m0 14v3M2 12h3m14 0h3m-10-12v4m-2-2h4" /><circle cx="12" cy="12" r="6" /></svg></span>
+      Quick
+    </button>
+    <a class="mobile-tab studio-focus" id="mobile-cards" href="#cards">
+      <span class="mobile-tab-icon"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="5" y="7" width="13" height="13" rx="2" /><path d="M8 4h10a3 3 0 0 1 3 3v10M8 11h7m-7 4h5" /></svg></span>
+      Cards
+    </a>
+  </nav>
+  <div id="quick-wheel" role="group" aria-label="Quick tools" hidden></div>
+</div>
+<dialog id="quick-sheet" aria-label="Quick tools"></dialog>
+</body>
+</html>
