@@ -1217,7 +1217,8 @@ function startDictationStream(req: IncomingMessage, socket: Duplex, head: Buffer
 		return rejectUpgrade(socket, 403, "cross-site request");
 	}
 	const workspace = url.searchParams.get("workspace") ?? "";
-	if (url.searchParams.size !== 1 || !url.searchParams.has("workspace")) return rejectUpgrade(socket, 400, "expected one workspace");
+	const keys = [...url.searchParams.keys()];
+	if (keys.length > 2 || url.searchParams.getAll("workspace").length !== 1 || keys.some((key) => key !== "workspace" && key !== "languages") || url.searchParams.getAll("languages").length > 1) return rejectUpgrade(socket, 400, "unexpected dictation query");
 	if (!workspaceById(workspace)) return rejectUpgrade(socket, 409, "no such workspace");
 	dictation.attach(req, socket, head);
 }
