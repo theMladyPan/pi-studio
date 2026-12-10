@@ -122,7 +122,10 @@ h1, h2, p { margin: 0; }
 .mobile-pager[hidden] { display: none; }
 .mobile-pager-button { width: 40px; min-width: 40px; }
 .mobile-pager-button:disabled { opacity: var(--studio-disabled-opacity); cursor: default; }
-.mobile-bar.has-pager .mobile-classic { display: none; }
+.mobile-classic-icon { display: none; }
+.mobile-bar.has-pager .mobile-classic { min-width: 44px; width: 44px; padding-inline: 0; }
+.mobile-bar.has-pager .mobile-classic-text { display: none; }
+.mobile-bar.has-pager .mobile-classic-icon { display: block; }
 .mobile-theme-sun, :root[data-theme="light"] .mobile-theme-moon { display: none; }
 :root[data-theme="light"] .mobile-theme-sun { display: block; }
 #mobile-theme[data-preference="system"]::after {

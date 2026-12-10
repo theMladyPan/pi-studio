@@ -1,6 +1,6 @@
 "use strict";
 import { groupPath, settingsWriteBody } from "./client/settings-tree.js";
-import { dictationLanguageField, readDictationLanguage, writeDictationLanguage } from "./client/dictation-preference.js";
+import { dictationLanguageField, readDictationLanguage, subscribeToDictationLanguage, writeDictationLanguage } from "./client/dictation-preference.js";
 /**
  * The shelf: one column of workspaces, one dual-purpose omnibar, and a settings page rendered from the
  * JSON document the daemon serves at /settings/defaults. It never becomes a board — a workspace is a
@@ -838,6 +838,19 @@ import { dictationLanguageField, readDictationLanguage, writeDictationLanguage }
   let draftWriteTimer = 0;
   /** details element -> { group, preview }, so a closed group's summary follows a change. */
   const previews = new Map();
+
+  subscribeToDictationLanguage((value) => {
+    const entry = entries.get(dictationLanguageField.id);
+    if (!entry) return;
+    const select = entry.row?.querySelector("#field-dictationLanguage");
+    if (!select || select.disabled) return;
+    if (select.value === value && entry.lastGood === value) return;
+    entry.lastGood = value;
+    entry.field.value = value;
+    entry.set(value);
+    clearFieldError(entry);
+    refreshPreviews();
+  });
 
   /** The drafts a previous visit left behind, as field id -> text. */
   function readDraftStore() {

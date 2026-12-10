@@ -132,7 +132,8 @@ export function mountConversation({ root, workspace, request, navigate, classicH
   let destroyed = false;
   let acceptedExit = false;
   let exitTimer;
-  const expanded = new Map();
+  const expanded = { threads: new Map(), cards: new Map() };
+  const expandedMapFor = (routeKind) => expanded[routeKind] ?? expanded.threads;
   let treeCounter = 0;
   try {
     for (const [key, value] of Object.entries(JSON.parse(sessionStorage.getItem(storageKey) || "{}"))) {
@@ -235,6 +236,7 @@ export function mountConversation({ root, workspace, request, navigate, classicH
     if (!owner) return null;
     const sequence = [{ kind: "thread", id: owner.id },
       ...cards.filter((card) => !isThread(card) && ownerOf(card, source)?.id === owner.id).map((card) => ({ kind: "card", id: card.id }))];
+    if (sequence.length <= 1) return null;
     const at = sequence.findIndex((item) => item.kind === route.kind && item.id === route.id);
     if (at < 0) return null;
     return { prev: sequence[at - 1] ?? null, next: sequence[at + 1] ?? null, title: titleOf(owner),
@@ -634,7 +636,7 @@ export function mountConversation({ root, workspace, request, navigate, classicH
       node.toggle.append(chevron);
       node.toggle.addEventListener("click", () => {
         const wasOpen = !node.cardsHost.hidden;
-        expanded.set(item.key, !wasOpen);
+        expandedMapFor(routeKind).set(item.key, !wasOpen);
         node.cardsHost.hidden = wasOpen;
         node.toggle.setAttribute("aria-expanded", String(!wasOpen));
       });
@@ -658,7 +660,7 @@ export function mountConversation({ root, workspace, request, navigate, classicH
         text(node.threadRow.sub, item.sub);
         node.threadRow.classList.toggle("mc-warm", item.warm);
       }
-      const open = expanded.get(item.key) ?? (routeKind === "cards" || item.kind === "board");
+      const open = item.rows.length ? (expandedMapFor(routeKind).get(item.key) ?? (routeKind === "cards" || item.kind === "board")) : false;
       node.cardsHost.hidden = !open;
       node.toggle.setAttribute("aria-expanded", String(open));
       node.toggle.setAttribute("aria-controls", node.cardsHost.id);
@@ -1066,8 +1068,6 @@ export function mountConversation({ root, workspace, request, navigate, classicH
       if (changedRoute || signedOut) {
         stopVoice();
         view?.resize?.disconnect();
-        // An old #cards link is a flat list: land on the tree with every group open.
-        if (route?.kind === "cards" && changedRoute) expanded.clear();
         view = ROUTES.has(route?.kind) ? mount(route, restoreOffset) : null;
         if (!view) root.replaceChildren();
       }

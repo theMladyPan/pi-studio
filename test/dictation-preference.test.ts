@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 // @ts-expect-error The served JavaScript module has no Node type declarations.
-import { dictationLanguageField, dictationLanguagesFor, readDictationLanguage, writeDictationLanguage } from "../public/client/dictation-preference.js";
+import { dictationLanguageField, dictationLanguagesFor, readDictationLanguage, subscribeToDictationLanguage, writeDictationLanguage } from "../public/client/dictation-preference.js";
 
 function memoryStore() {
 	const entries = new Map<string, string>();
@@ -79,4 +79,46 @@ test("each choice names its provider languages, auto naming none", () => {
 	const first = dictationLanguagesFor("sk-en");
 	first.push("de");
 	assert.deepEqual(dictationLanguagesFor("sk-en"), ["sk", "en"], "callers get a fresh list");
+});
+
+test("a subscription follows other tabs on storage and stops when unsubscribed", (t) => {
+	const store = memoryStore();
+	Object.defineProperty(globalThis, "localStorage", { configurable: true, value: store });
+	const listeners = new Map<string, Set<(event: { key: string | null }) => void>>();
+	Object.defineProperty(globalThis, "addEventListener", {
+		configurable: true,
+		value: (type: string, listener: (event: { key: string | null }) => void) => {
+			const set = listeners.get(type) ?? new Set();
+			set.add(listener);
+			listeners.set(type, set);
+		},
+	});
+	Object.defineProperty(globalThis, "removeEventListener", {
+		configurable: true,
+		value: (type: string, listener: (event: { key: string | null }) => void) => {
+			listeners.get(type)?.delete(listener);
+		},
+	});
+	t.after(() => {
+		Reflect.deleteProperty(globalThis, "localStorage");
+		Reflect.deleteProperty(globalThis, "addEventListener");
+		Reflect.deleteProperty(globalThis, "removeEventListener");
+	});
+	const seen: string[] = [];
+	const stop = subscribeToDictationLanguage((value: string) => seen.push(value));
+	const fire = (key: string | null) => {
+		for (const listener of listeners.get("storage") ?? []) listener({ key });
+	};
+	store.setItem("pi-studio.dictation.language.v1", "sk");
+	fire("pi-studio.dictation.language.v1");
+	assert.deepEqual(seen, ["sk"]);
+	fire("pi-studio.other");
+	assert.deepEqual(seen, ["sk"], "other keys do not follow");
+	store.setItem("pi-studio.dictation.language.v1", "de");
+	fire("pi-studio.dictation.language.v1");
+	assert.deepEqual(seen, ["sk", "auto"], "an invalid stored value reads as auto");
+	stop();
+	store.setItem("pi-studio.dictation.language.v1", "en");
+	fire("pi-studio.dictation.language.v1");
+	assert.deepEqual(seen, ["sk", "auto"], "unsubscribed does not follow");
 });

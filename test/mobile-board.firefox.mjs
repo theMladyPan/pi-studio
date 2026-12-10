@@ -395,6 +395,10 @@ export async function exerciseMobile({ base, token, dir, env, workspace, threadI
 		await until('!!fx.el(".mg-commit .mg-head") && fx.el(".mg-commit").textContent.includes("Merge commit")');
 
 		// Board tree, header pager, and Settings on a fresh thread with owned and unowned cards.
+		const alone = await post(`/thread?workspace=${workspace}&token=${token}`, { title: "Alone fixture", provider: "fixture-provider", model: "fixture-model" });
+		const aloneBody = await alone.text();
+		assert.equal(alone.status, 200, aloneBody);
+		const { threadId: aloneId } = JSON.parse(aloneBody);
 		const pagerThread = await post(`/thread?workspace=${workspace}&token=${token}`, { title: "Pager fixture", provider: "fixture-provider", model: "fixture-model" });
 		const pagerBody = await pagerThread.text();
 		assert.equal(pagerThread.status, 200, pagerBody);
@@ -412,11 +416,18 @@ export async function exerciseMobile({ base, token, dir, env, workspace, threadI
 		assert.equal(loose.status, 200, looseBody);
 		const [firstNote, secondNote] = noteIds;
 		await viewport(320, 680);
+		await navigate(`${base}${path}?view=mobile&token=${token}#thread/${aloneId}`);
+		await until('fx.status() === "fresh" && !!fx.field()');
+		await check('fx.el("#mobile-pager").hidden && !fx.el("#mobile-bar").classList.contains("has-pager") && fx.hittable(fx.el("#mobile-classic"))');
+		await check('getComputedStyle(fx.el("#mobile-classic .mobile-classic-text")).display !== "none" && getComputedStyle(fx.el("#mobile-classic .mobile-classic-icon")).display === "none"');
 		await navigate(`${base}${path}?view=mobile&token=${token}#thread/${pagerId}`);
 		await until('fx.status() === "fresh" && !!fx.field()');
 		await check('!fx.el("#mobile-pager").hidden && fx.el("#mobile-bar").classList.contains("has-pager")');
 		await check('fx.el("#mobile-prev").disabled && !fx.el("#mobile-next").disabled');
-		await check('fx.hittable(fx.el("#mobile-prev")) && fx.hittable(fx.el("#mobile-next")) && fx.hittable(fx.el("#mobile-theme"))');
+		await check('fx.hittable(fx.el("#mobile-prev")) && fx.hittable(fx.el("#mobile-next")) && fx.hittable(fx.el("#mobile-theme")) && fx.hittable(fx.el("#mobile-classic"))');
+		await check('fx.el("#mobile-classic").getAttribute("aria-label") === "Open board in Classic"');
+		await check('getComputedStyle(fx.el("#mobile-classic .mobile-classic-text")).display === "none" && getComputedStyle(fx.el("#mobile-classic .mobile-classic-icon")).display !== "none"');
+		await check('fx.el("#mobile-bar").scrollWidth <= fx.el("#mobile-bar").clientWidth && fx.el("#mobile-bar").scrollHeight <= fx.el("#mobile-bar").clientHeight');
 		await ev('fx.el("#mobile-next").click()');
 		await until(`location.hash === ${JSON.stringify(`#card/${secondNote}`)} && !!fx.el(".mc-detail")`);
 		await check('!fx.el("#mobile-prev").disabled && !fx.el("#mobile-next").disabled && fx.el("#mobile-page-position").textContent === "Card 1 of 2"');
@@ -444,6 +455,24 @@ export async function exerciseMobile({ base, token, dir, env, workspace, threadI
 		await ev('location.hash = "#cards"');
 		await until('location.hash === "#cards" && fx.el("#mobile-board").getAttribute("aria-current") === "page"');
 		await check('fx.el(".mc-tree-toggle").getAttribute("aria-expanded") === "true" && !fx.el(".mc-tree-cards").hidden && fx.el(".mc-tree-cards").textContent.includes("Second owned note") && fx.scroll().textContent.includes("Loose note")');
+		await ev('fx.el("#mobile-board").click()');
+		await until('location.hash === "#threads"');
+		await check('fx.el(`[aria-label="Board cards"]`)?.getAttribute("aria-expanded") === "true"');
+		await check('fx.el(`[aria-label="Cards for Alone fixture"]`)?.disabled && fx.el(`[aria-label="Cards for Alone fixture"]`).getAttribute("aria-expanded") === "false"');
+		await ev('fx.el(`[aria-label="Cards for Pager fixture"]`).click()');
+		await check('fx.el(`[aria-label="Cards for Pager fixture"]`).getAttribute("aria-expanded") === "true"');
+		await ev('location.hash = "#cards"');
+		await until('location.hash === "#cards"');
+		await check('fx.el(`[aria-label="Cards for Alone fixture"]`)?.disabled && fx.el(`[aria-label="Cards for Alone fixture"]`).getAttribute("aria-expanded") === "false"');
+		await check('fx.el(`[aria-label="Board cards"]`).getAttribute("aria-expanded") === "true"');
+		await ev('fx.el(`[aria-label="Cards for Pager fixture"]`).click()');
+		await check('fx.el(`[aria-label="Cards for Pager fixture"]`).getAttribute("aria-expanded") === "false"');
+		await ev('fx.el("#mobile-board").click()');
+		await until('location.hash === "#threads"');
+		await check('fx.el(`[aria-label="Cards for Pager fixture"]`).getAttribute("aria-expanded") === "true"');
+		await ev('location.hash = "#cards"');
+		await until('location.hash === "#cards"');
+		await check('fx.el(`[aria-label="Cards for Pager fixture"]`).getAttribute("aria-expanded") === "false"');
 		await ev('fx.el("#mobile-settings-tab").click()');
 		await until('location.hash === "#settings" && !fx.el("#mobile-settings").hidden');
 		await check('fx.el("#mobile-settings-tab").getAttribute("aria-current") === "page" && fx.el("#mobile-conversation").hidden && fx.el("#mobile-back").hidden && fx.el("#mobile-pager").hidden && fx.el("#mobile-settings").textContent.includes("Audio")');
@@ -451,6 +480,8 @@ export async function exerciseMobile({ base, token, dir, env, workspace, threadI
 		await ev('const language = fx.el("#mobile-settings select"); language.value = "sk-en"; language.dispatchEvent(new Event("change"))');
 		await navigate(`${base}${path}?view=mobile&token=${token}#settings`);
 		await until('fx.el("#mobile-settings select")?.value === "sk-en"');
+		await ev('localStorage.setItem("pi-studio.dictation.language.v1", "en"); window.dispatchEvent(new StorageEvent("storage", { key: "pi-studio.dictation.language.v1", newValue: "en" }))');
+		await until('fx.el("#mobile-settings select")?.value === "en"');
 		await ev('fx.el("#mobile-board").click()');
 		await until('location.hash === "#threads" && fx.el("#mobile-settings").hidden');
 

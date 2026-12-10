@@ -1,4 +1,4 @@
-import { dictationLanguageField, readDictationLanguage, writeDictationLanguage } from "../dictation-preference.js";
+import { dictationLanguageField, readDictationLanguage, subscribeToDictationLanguage, writeDictationLanguage } from "../dictation-preference.js";
 
 export function mountMobileSettings({ root }) {
   const heading = document.createElement("h1");
@@ -30,6 +30,10 @@ export function mountMobileSettings({ root }) {
   select.addEventListener("change", () => {
     error.hidden = writeDictationLanguage(select.value);
     if (!error.hidden) select.value = readDictationLanguage();
+  });
+  subscribeToDictationLanguage((value) => {
+    if (select.value !== value) select.value = value;
+    error.hidden = true;
   });
   audio.append(title, label, select, help, error);
   root.append(audio);

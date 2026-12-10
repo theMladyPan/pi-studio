@@ -70,3 +70,27 @@ export function writeDictationLanguage(value) {
 export function dictationLanguagesFor(value) {
 	return [...(PREFERENCES.find((entry) => entry.value === value)?.languages ?? [])];
 }
+
+/**
+ * Follow choices written by other tabs at the same origin. `storage` reaches
+ * every open tab but not the writer, so a surface that is already open can
+ * repaint without a reload. The returned function stops the follow.
+ */
+export function subscribeToDictationLanguage(listener) {
+	if (typeof listener !== "function") return () => {};
+	const follow = (event) => {
+		if (event?.key !== null && event?.key !== STORAGE_KEY) return;
+		listener(readDictationLanguage());
+	};
+	try {
+		globalThis.addEventListener?.("storage", follow);
+		if (typeof globalThis.addEventListener !== "function") return () => {};
+	} catch {
+		return () => {};
+	}
+	return () => {
+		try {
+			globalThis.removeEventListener?.("storage", follow);
+		} catch {}
+	};
+}
