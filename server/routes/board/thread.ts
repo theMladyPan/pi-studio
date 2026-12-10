@@ -10,7 +10,7 @@ import { WORK_TYPES } from "../../worktrees/make.ts";
 import { runtimeDefaults } from "../../workspaces.ts";
 import { card, update } from "../../bus.ts";
 import { cardFor } from "../../cards.ts";
-import { cleanRect, MAX_THREADS } from "../../store.ts";
+import { cleanRect, MAX_THREADS, scheduleSave } from "../../store.ts";
 import { join } from "node:path";
 import { homeCard } from "./message.ts";
 import { ROLE_NAMES, ROLE_THINKING, roleSystemPrompt } from "../../child/roles.ts";
@@ -508,6 +508,7 @@ export async function onMode(req, res, board) {
 		thread.pathChosenBy = boardPath ? "board" : "auto";
 	}
 	update(board, thread);
+	scheduleSave(board);
 	answer(res, 200, { card: cardFor(thread, board) });
 }
 
