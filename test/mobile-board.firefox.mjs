@@ -593,16 +593,31 @@ export async function exerciseMobile({ base, token, dir, env, workspace, threadI
 		await check(`fx.el(${JSON.stringify(`${classicNote} pre`)}).textContent === "- [ ] Example task"`);
 		const selector = `.card[data-id="${noteId}"] .head`;
 		await until(`!!fx.el(${JSON.stringify(selector)})`);
+		await ev(`fx.stickerHead = fx.el(${JSON.stringify(selector)}); fx.stickerCard = fx.stickerHead.parentElement;
+			fx.stickerWidth = fx.stickerCard.style.width; fx.stickerCard.style.width = "240px";
+			fx.stickers = () => [...fx.stickerCard.querySelectorAll(".card-sticker")];
+			fx.stickerLabels = () => fx.stickers().flatMap(sticker => [...sticker.querySelectorAll(".card-sticker-label")])
+				.filter(label => getComputedStyle(label).display !== "none").map(label => label.textContent);
+			fx.stickersAbove = () => fx.stickers().every(sticker => sticker.getBoundingClientRect().bottom < fx.stickerHead.getBoundingClientRect().top + 12);
+			fx.stickersInline = () => fx.stickers().every(sticker => {
+				const { left, right, top, bottom } = sticker.getBoundingClientRect();
+				const gap = fx.stickerHead.querySelector(".spacer").getBoundingClientRect();
+				const head = fx.stickerHead.getBoundingClientRect();
+				return left >= gap.left - 2 && right <= gap.right + 3 && top >= head.top && bottom <= head.bottom;
+			});`);
 		const point = await headPoint(selector);
-		const left = await ev(`fx.el(${JSON.stringify(selector)}).parentElement.style.left`);
+		const left = await ev('fx.stickerCard.style.left');
 		await hold(selector);
 		await check(wheelFits);
-		await ev('document.querySelectorAll(".mobile-item-wheel-choice")[4].click(); fx.el(".mobile-item-wheel-done").click()');
-		await check(`(() => {
-			const card = fx.el(${JSON.stringify(selector)}).parentElement;
-			const sticker = card.querySelector('.card-sticker[data-kind="star"]');
-			return sticker.getBoundingClientRect().top < card.getBoundingClientRect().top && card.style.left === ${JSON.stringify(left)};
-		})()`);
+		await ev('document.querySelectorAll(".mobile-item-wheel-choice")[3].click(); fx.el(".mobile-item-wheel-done").click()');
+		await check(`fx.stickerLabels().join() === "Needs review" && fx.stickersAbove() && fx.stickerCard.style.left === ${JSON.stringify(left)}`);
+		await ev('fx.stickerCard.style.width = "900px"');
+		await check('fx.stickersInline() && fx.stickerLabels().join() === "Needs review"');
+		await ev('fx.stickers()[0].click(); document.querySelectorAll(".mobile-item-wheel-choice")[4].click(); fx.el(".mobile-item-wheel-done").click()');
+		await check('fx.stickersInline() && fx.stickerLabels().join() === "Needs review,Important"');
+		await ev('fx.stickerCard.style.width = "240px"');
+		await check('fx.stickers().length === 2 && fx.stickerLabels().length === 0 && fx.stickersAbove()');
+		await ev('fx.stickerCard.style.width = fx.stickerWidth');
 		await pointer([{ type: "pointerMove", ...point }, { type: "pointerDown", button: 0 },
 			{ type: "pointerMove", x: point.x + 45, y: point.y + 20 }, { type: "pointerUp", button: 0 }]);
 		await check(`fx.el(${JSON.stringify(selector)}).parentElement.style.left !== ${JSON.stringify(left)} && !fx.el(".mobile-item-wheel-multiple")`);

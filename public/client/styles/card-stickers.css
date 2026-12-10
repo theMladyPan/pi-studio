@@ -12,12 +12,13 @@
 .card-stickers { display: flex; flex-wrap: wrap; gap: 2px; pointer-events: none; }
 .card-stickers:empty, .card-sticker-error:empty { display: none; }
 .card-stickers .card-sticker {
-  display: grid;
-  place-items: center;
+  display: flex;
+  align-items: center;
+  justify-content: center;
   box-sizing: border-box;
-  width: 24px;
+  min-width: 24px;
   height: 24px;
-  padding: 0;
+  padding: 0 2px;
   border: 2px solid var(--studio-color-sticker-edge);
   border-radius: var(--studio-radius-control);
   background: var(--sticker-color);
@@ -28,6 +29,12 @@
   cursor: pointer;
 }
 .card-stickers .card-sticker:nth-child(odd) { transform: rotate(-5deg); }
+.card-sticker-label {
+  display: none;
+  padding-inline: var(--studio-space-xs);
+  font: 600 11px/1 var(--studio-font-ui);
+  white-space: nowrap;
+}
 .card-sticker[data-kind="test"] { --sticker-color: var(--studio-color-sticker-test); }
 .card-sticker[data-kind="merge"] { --sticker-color: var(--studio-color-sticker-merge); }
 .card-sticker[data-kind="later"] { --sticker-color: var(--studio-color-sticker-later); }
@@ -39,18 +46,36 @@
 
 /* The stickers travel with the card through pan, zoom, drag and collapse. Keep the rounded head
    when the card's clipping is released for the overhang. */
-.card:has(> .card-stickers:not(:empty)) { overflow: visible; }
-.card:has(> .card-stickers:not(:empty)) > .head { border-radius: inherit; border-end-start-radius: 0; border-end-end-radius: 0; }
-.card.mini:has(> .card-stickers:not(:empty)) > .head { border-radius: inherit; }
-.card > .card-stickers {
+.card:has(> .head .card-stickers:not(:empty)) { overflow: visible; }
+.card:has(> .head .card-stickers:not(:empty)) > .head { border-radius: inherit; border-end-start-radius: 0; border-end-end-radius: 0; }
+.card.mini:has(> .head .card-stickers:not(:empty)) > .head { border-radius: inherit; }
+.card-sticker-slot { container: sticker-slot / inline-size; }
+.card-sticker-slot > .card-stickers {
   position: absolute;
   inset-inline: var(--studio-space-xs) var(--studio-space-s);
   bottom: calc(100% - 6px);
   z-index: 3;
   justify-content: flex-end;
 }
-/* Classic's narrow reading mode has a toolbar above the card, so give the strip its own row. */
-.card.mobile-open > .card-stickers { position: static; order: -1; margin: var(--studio-space-xs) var(--studio-space-s) 0; }
+.card-sticker-slot .card-sticker:only-child .card-sticker-label { display: block; }
+/* Query the gap, so showing labels never takes space from the title or the controls. */
+@container sticker-slot (min-width: 112px) {
+  .card:not(.mobile-open) .card-sticker-slot > .card-stickers:has(> :only-child) { position: static; }
+}
+@container sticker-slot (min-width: 224px) {
+  .card:not(.mobile-open) .card-sticker-slot > .card-stickers:has(> :nth-child(2):last-child) { position: static; }
+  .card:not(.mobile-open) .card-sticker-slot > .card-stickers:has(> :nth-child(2):last-child) .card-sticker-label { display: block; }
+}
+/* Classic's narrow reading mode has a toolbar above the card, so reserve a row inside the header. */
+.card.mobile-open > .head:has(.card-stickers:not(:empty)) {
+  position: relative;
+  padding-block-start: calc(24px + var(--studio-space-xs) + var(--studio-space-s));
+}
+.card.mobile-open .card-sticker-slot > .card-stickers {
+  top: var(--studio-space-xs);
+  bottom: auto;
+  justify-content: flex-start;
+}
 .mc-mast .card-stickers { margin-block-start: var(--studio-space-xs); }
 
 .mobile-item-wheel-multiple {

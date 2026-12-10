@@ -3915,8 +3915,10 @@ function makeCard(data, quiet = false) {
   };
   byId.set(data.id, entry);
   if (kind === "sticky" || kind === "note") {
-    const strip = el("div", "card-stickers");
-    card.append(strip);
+    const strip = el("span", "card-stickers");
+    const slot = head.querySelector(".spacer");
+    slot.classList.add("card-sticker-slot");
+    slot.append(strip);
     cardStickers.bind(data.id, head, strip);
   }
   // A thread's card is where its conversation is written and read, so it carries the field. A note, a

@@ -5,7 +5,7 @@ const kinds = [
   ["test", "Manual test", '<path d="M5 4h14v16H5z M8 12l2.5 2.5 5-5"/>'],
   ["merge", "Merge", '<circle cx="6" cy="5" r="2"/><circle cx="6" cy="19" r="2"/><circle cx="18" cy="5" r="2"/><path d="M6 17V7m12 0c0 7-12 3-12 10"/>'],
   ["later", "Revisit later", '<circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/>'],
-  ["review", "Review", '<path d="M2 12s4-6 10-6 10 6 10 6-4 6-10 6-10-6-10-6z"/><circle cx="12" cy="12" r="2"/>'],
+  ["review", "Needs review", '<path d="M2 12s4-6 10-6 10 6 10 6-4 6-10 6-10-6-10-6z"/><circle cx="12" cy="12" r="2"/>'],
   ["star", "Important", '<path d="m12 3 2.8 5.7 6.2.9-4.5 4.4 1 6.2-5.5-2.9-5.5 2.9 1-6.2L3 9.6l6.2-.9z"/>'],
   ["blocked", "Unblock", '<rect x="5" y="10" width="14" height="10" rx="2"/><path d="M8 10V7a4 4 0 0 1 7-2"/>'],
   ["discuss", "Discuss", '<path d="M4 5h16v11H9l-5 4z M8 9h8 M8 12h6"/>'],
@@ -72,6 +72,10 @@ export function mountCardStickers({ root, stickersFor, save, notify, onOpen }) {
         button.title = label;
         button.setAttribute("aria-label", `Edit stickers: ${label}`);
         button.innerHTML = glyph;
+        const caption = root.ownerDocument.createElement("span");
+        caption.className = "card-sticker-label";
+        caption.textContent = label;
+        button.append(caption);
         button.addEventListener("click", () => wheel.openFor(head, button));
         return button;
       }));
