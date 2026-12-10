@@ -2,7 +2,7 @@ import { btn, elt, short } from "../gitgraph/dom.js";
 
 const PATH = "/git/mobile-changes";
 const LABEL = {
-	checkoutBranch: "Switch branch", mergeBranch: "Merge", rebaseCurrentBranch: "Rebase",
+	checkoutBranch: "Switch branch", mergeBranch: "Merge", mergeCommit: "Merge", rebaseCurrentBranch: "Rebase",
 	createBranch: "Create branch", addTag: "Add tag", commit: "Commit staged files",
 };
 
@@ -106,23 +106,6 @@ export function createGitWrites({ root, request, canWrite, onChanged }) {
 		void write(staged ? "unstage" : "stage", { paths: [path], snapshot: staged ? state.stagedSnapshot : state.changesSnapshot }, state);
 	}
 
-	function chooseMergeBranch(sources) {
-		if (!repo || busy || !canWrite() || !sources.length) return;
-		const picker = elt("select", { required: true, "aria-label": "Source branch" },
-			elt("option", { value: "" }, "Choose a source branch"),
-			sources.map((branch) => elt("option", { value: branch }, branch)));
-		const form = elt("form", { className: "mg-confirm-form" }, picker,
-			elt("div", { className: "mg-views" }, btn("Close", () => dialog.close(), { className: "mg-control" }),
-				elt("button", { className: "mg-control", type: "submit" }, "Review merge")));
-		form.onsubmit = (event) => {
-			event.preventDefault();
-			if (sources.includes(picker.value)) void confirm("mergeBranch", { branch: picker.value });
-		};
-		dialog.replaceChildren(elt("h2", { id: "mobile-git-confirm" }, "Merge branch"),
-			elt("p", { className: "mg-meta" }, repo), form);
-		dialog.showModal();
-	}
-
 	async function confirm(command, fields = {}) {
 		if (!repo || busy || !canWrite()) return;
 		const sequence = ++confirmSequence;
@@ -136,10 +119,12 @@ export function createGitWrites({ root, request, canWrite, onChanged }) {
 		if (!dialog.open || sequence !== confirmSequence || selected !== repo) return;
 		const { branch, hash = observed?.head } = fields;
 		const current = observed?.detached ? `detached HEAD (${short(observed.head)})` : observed?.branch;
-		const moving = Boolean(branch);
-		if (!observed || blocked() || (moving && branch === observed.branch) ||
+		const mergeCommit = command === "mergeCommit";
+		const moving = Boolean(branch) || mergeCommit;
+		if (!observed || blocked() || (branch && branch === observed.branch) ||
 			(moving && (observed.staged.length || observed.changes.length)) ||
-			(branch && command !== "checkoutBranch" && (observed.detached || !observed.head)) ||
+			(moving && command !== "checkoutBranch" && (observed.detached || !observed.head)) ||
+			(mergeCommit && (!fields.hash || hash === observed.head)) ||
 			(!moving && command !== "commit" && !hash)) {
 			line.textContent = !observed ? statusLine.textContent
 				: moving && (observed.staged.length || observed.changes.length) ? "Commit or set aside local changes first."
@@ -150,7 +135,7 @@ export function createGitWrites({ root, request, canWrite, onChanged }) {
 		const name = naming ? elt("input", { required: true, maxlength: 255, placeholder: command === "addTag" ? "Tag name" : "Branch name", "aria-label": command === "addTag" ? "Tag name" : "Branch name" }) : null;
 		const message = input.value.trim();
 		line.textContent = command === "checkoutBranch" ? `Switch from ${current} to ${branch}.`
-			: command === "mergeBranch" ? `Merge ${branch} into ${current}.`
+			: command === "mergeBranch" || mergeCommit ? `Merge ${mergeCommit ? `commit ${short(hash)}` : branch} into ${current}.`
 				: command === "rebaseCurrentBranch" ? `Replay commits from ${current} onto ${branch}. This rewrites local commit history.`
 					: command === "commit" ? `Commit ${observed.staged.length} staged file(s) on ${current}. Unstaged files stay out.`
 						: `Use commit ${short(hash)}. Your current branch stays checked out.`;
@@ -179,7 +164,7 @@ export function createGitWrites({ root, request, canWrite, onChanged }) {
 		if (dialog.open) dialog.close();
 	}
 
-	return { update, refresh, confirm, chooseMergeBranch, dismiss, clearDrafts() { drafts.clear(); input.value = ""; update(); }, select(next) {
+	return { update, refresh, confirm, dismiss, clearDrafts() { drafts.clear(); input.value = ""; update(); }, select(next) {
 		if (repo === next) return;
 		dismiss();
 		reading?.abort();

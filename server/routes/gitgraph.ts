@@ -122,15 +122,21 @@ export async function onMobileGitChanges(req: IncomingMessage, res: ServerRespon
 			if (!isRefName(body.name) || !isHash(body.hash) || ![40, 64].includes(body.hash.length)) return void refuse("Enter a valid name and select a commit.");
 			fields = command === "createBranch" ? { branchName: body.name, commitHash: body.hash }
 				: { tagName: body.name, commitHash: body.hash, lightweight: true };
-		} else if (command === "checkoutBranch" || command === "mergeBranch" || command === "rebaseCurrentBranch") {
-			const selected = body.branch;
-			if (!isRefName(selected) || selected === status.branch) return void refuse("Select a different local branch.");
+		} else if (command === "checkoutBranch" || command === "mergeBranch" || command === "mergeCommit" || command === "rebaseCurrentBranch") {
 			if (status.staged.length || status.changes.length) return void refuse("Commit or set aside local changes before switching, merging, or rebasing.");
 			if (command !== "checkoutBranch" && (status.detached || !status.head)) return void refuse("Check out a local branch before merging or rebasing.");
-			const listed = await libreBranches(repo, false, []);
-			if (!listed.branches.includes(selected)) return void refuse("That local branch is no longer available.");
-			fields = command === "checkoutBranch" ? { branchName: selected }
-				: command === "mergeBranch" ? { branchName: `refs/heads/${selected}` } : { target: `refs/heads/${selected}` };
+			if (command === "mergeCommit") {
+				const hash = body.hash;
+				if (!isHash(hash) || hash.length !== status.head?.length || hash.toLowerCase() === status.head) return void refuse("Select a different commit.");
+				fields = { commitHash: hash };
+			} else {
+				const selected = body.branch;
+				if (!isRefName(selected) || selected === status.branch) return void refuse("Select a different local branch.");
+				const listed = await libreBranches(repo, false, []);
+				if (!listed.branches.includes(selected)) return void refuse("That local branch is no longer available.");
+				fields = command === "checkoutBranch" ? { branchName: selected }
+					: command === "mergeBranch" ? { branchName: `refs/heads/${selected}` } : { target: `refs/heads/${selected}` };
+			}
 		} else return void refuse("This Git action is not available on Mobile.");
 		const error = await runLibreAction(repo, { command, ...fields }, current);
 		return void answer(res, 200, error ? { ok: false, error } : { ok: true });

@@ -111,10 +111,6 @@ export function mountGit({ root, request, navigate }) {
 	const graph = elt("section", { className: "mobile-git mg-overview", "aria-label": "Source control" });
 	const repoInput = elt("select", { "aria-label": "Repository" });
 	const branchInput = elt("select", { "aria-label": "Branch" });
-	const mergeBranch = btn("Merge branch…", () => {
-		dismissWheels();
-		writes.chooseMergeBranch(mergeSources());
-	}, { className: "mg-control mg-merge-branch", disabled: true });
 	const branchActions = elt("div", { className: "mg-branch-actions", hidden: true });
 	const filters = elt("div", { className: "mg-filters", hidden: true },
 		elt("label", {}, "Repository", repoInput), elt("label", {}, "Branch", branchInput), branchActions);
@@ -208,6 +204,7 @@ export function mountGit({ root, request, navigate }) {
 				...(connected ? [
 					{ label: "Add tag", run: () => writes.confirm("addTag", { hash }) },
 					{ label: "Create branch here", run: () => writes.confirm("createBranch", { hash }) },
+					{ label: "Merge…", run: () => writes.confirm("mergeCommit", { hash }) },
 				] : []),
 			];
 		},
@@ -272,13 +269,7 @@ export function mountGit({ root, request, navigate }) {
 		return init.repos;
 	}
 
-	function mergeSources() {
-		if (!branches?.head) return [];
-		return Object.keys(branches.upstreams ?? {}).filter((name) => name !== branches.head);
-	}
-
 	function renderBranchActions() {
-		mergeBranch.disabled = !connected || !mergeSources().length;
 		const name = branches && (branch || branches.head);
 		const row = branchActions.firstElementChild;
 		branchActions.hidden = !name;
@@ -292,7 +283,7 @@ export function mountGit({ root, request, navigate }) {
 		if (row?.dataset.itemWheel === id && row.textContent === label) return;
 		branchWheel.dismiss();
 		branchActions.replaceChildren(elt("span", { className: "mg-branch-name", "data-item-wheel": id,
-			"data-branch-name": name, title: label }, label), actionsButton(id, `Actions for branch ${name}`), mergeBranch);
+			"data-branch-name": name, title: label }, label), actionsButton(id, `Actions for branch ${name}`));
 	}
 
 	function setBranches() {
@@ -469,7 +460,6 @@ export function mountGit({ root, request, navigate }) {
 			if (connected !== fresh) {
 				connected = fresh;
 				newBranch.disabled = !fresh;
-				mergeBranch.disabled = !fresh || !mergeSources().length;
 				writes.update();
 			}
 			if (board?.status === "signed-out") writes.clearDrafts();
