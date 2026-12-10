@@ -35,6 +35,8 @@ export type ThreadCard = {
 	after?: string[];
 	parentThread?: string;
 	parentTitle?: string;
+	/** Targets of active wait requests; omitted when the thread has none. */
+	waitingOn?: { id: string; title: string; child: boolean }[];
 	role?: string;
 	path?: string;
 	pathChosenBy?: string;

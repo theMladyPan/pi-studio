@@ -20,6 +20,16 @@ const turnsOf = (card) => Array.isArray(card.turns) ? card.turns : [];
 const choicesOf = (card) => !card.multiple && !card.questions?.length && Array.isArray(card.options) &&
   card.options.length >= 2 && card.options.every((choice) => typeof choice === "string" && choice.trim()) ? card.options : [];
 const threadState = (card) => ({ sent: "Running", stopped: "Ended", answered: "Done" })[card.status] ?? "Ready";
+
+function boardThreadState(card, waits) {
+  if (waits.length) return ["waiting", waits.every((target) => target.child) ? "Waiting on child" : "Waiting on thread", "Ⅱ"];
+  if (card.status === "sent") return ["running", "Running", "●"];
+  const last = turnsOf(card).at(-1);
+  if (last?.status === "stopped") return last.error ? ["failed", "Failed", "!"] : ["stopped", "Stopped", "■"];
+  if (card.status === "stopped") return ["stopped", "Stopped", "■"];
+  if (card.status === "answered") return ["finished", "Finished", "✓"];
+  return ["ready", "Ready", "○"];
+}
 const stamp = (card) => Math.max(card.updatedAt || card.at || 0, turnsOf(card).at(-1)?.at || 0);
 const recentFirst = (a, b) => stamp(b) - stamp(a) || a.id.localeCompare(b.id);
 const canMessage = (target) => target && target.status !== "stopped" && target.status !== "dead";
@@ -655,7 +665,17 @@ export function mountConversation({ root, workspace, request, navigate, classicH
     const copy = el("span", "mc-row-copy");
     row.caption = el("span", "mc-row-title");
     row.sub = el("span", "mc-muted");
-    copy.append(row.caption, row.sub);
+    if (tree && item.kind === "thread") {
+      const meta = el("span", "mc-tree-meta");
+      row.badge = el("span", "mc-thread-badge");
+      row.badgeIcon = el("span");
+      row.badgeIcon.setAttribute("aria-hidden", "true");
+      row.badgeLabel = el("span");
+      row.badge.append(row.badgeIcon, row.badgeLabel);
+      meta.append(row.badge, row.sub);
+      row.waitReason = el("span", "mc-muted mc-wait-reason");
+      copy.append(row.caption, meta, row.waitReason);
+    } else copy.append(row.caption, row.sub);
     const chevron = icon("m9 6 6 6-6 6");
     chevron.classList.add("mc-chevron");
     row.append(copy, chevron);
@@ -680,6 +700,7 @@ export function mountConversation({ root, workspace, request, navigate, classicH
   function paintTreeGroups(host, groups, routeKind) {
     keyed(host, groups, (item) => {
       if (!item.kind) return group();
+      if (item.kind === "card") return makeRow(item, true);
       const node = el("section", "mc-tree-group");
       if (item.kind === "board") {
         node.append(el("h2", "mc-tree-label", item.label));
@@ -706,7 +727,7 @@ export function mountConversation({ root, workspace, request, navigate, classicH
       node.append(head, node.cardsHost);
       return node;
     }, (node, item) => {
-      if (!item.kind) {
+      if (!item.kind || item.kind === "board") {
         text(node.firstElementChild, item.label);
         keyed(node.lastElementChild, item.rows, makeRow, (row, info) => {
           text(row.caption, info.title);
@@ -715,30 +736,30 @@ export function mountConversation({ root, workspace, request, navigate, classicH
         });
         return;
       }
-      if (node.threadRow) {
-        text(node.threadRow.caption, item.title);
-        text(node.threadRow.sub, item.sub);
-        node.threadRow.classList.toggle("mc-warm", item.warm);
-      }
-      if (node.toggle) {
-        const open = Boolean(item.rows.length && (expandedMapFor(routeKind).get(item.key) ?? (routeKind === "cards" || item.initiallyOpen)));
-        node.cardsHost.hidden = !open;
-        node.toggle.setAttribute("aria-expanded", String(open));
-        node.toggle.setAttribute("aria-controls", node.cardsHost.id);
-        node.toggle.disabled = !item.rows.length;
-        node.toggle.setAttribute("aria-label", `Cards for ${item.title}`);
-      }
-      keyed(node.cardsHost, item.rows, (info) => makeRow(info, true), (row, info) => {
-        text(row.caption, info.title);
-        text(row.sub, info.sub);
-        row.classList.toggle("mc-warm", info.warm);
-      });
+      const row = node.threadRow ?? node;
+      text(row.caption, item.title);
+      text(row.sub, item.sub);
+      row.classList.toggle("mc-warm", item.warm);
+      if (!node.threadRow) return;
+      const [state, label, glyph] = item.state;
+      row.badge.dataset.state = state;
+      text(row.badgeIcon, glyph);
+      text(row.badgeLabel, label);
+      text(row.waitReason, item.waitReason);
+      row.waitReason.hidden = !item.waitReason;
+      const open = Boolean(item.rows.length && (expandedMapFor(routeKind).get(item.key) ?? (routeKind === "cards" || item.initiallyOpen)));
+      node.cardsHost.hidden = !open;
+      node.toggle.setAttribute("aria-expanded", String(open));
+      node.toggle.setAttribute("aria-controls", node.cardsHost.id);
+      node.toggle.disabled = !item.rows.length;
+      node.toggle.setAttribute("aria-label", `${item.hasChildren ? "Children and cards" : "Cards"} for ${item.title}`);
+      paintTreeGroups(node.cardsHost, item.rows, routeKind);
     });
   }
 
   function paintBoard(v, cards) {
     const waiting = new Map();
-    const children = new Map();
+    const ownedCards = new Map();
     const needs = [];
     const boardRows = [];
     for (const card of cards) {
@@ -750,24 +771,44 @@ export function mountConversation({ root, workspace, request, navigate, classicH
         if (owner) waiting.set(owner.id, (waiting.get(owner.id) ?? 0) + 1);
       }
       if (owner) {
-        const rows = children.get(owner.id) ?? [];
+        const rows = ownedCards.get(owner.id) ?? [];
         rows.push(row);
-        children.set(owner.id, rows);
+        ownedCards.set(owner.id, rows);
       } else {
         boardRows.push(row);
       }
     }
     const rank = (card) => waiting.has(card.id) ? 0 : card.status === "sent" ? 1 : 2;
     const threads = cards.filter(isThread).sort((a, b) => rank(a) - rank(b) || recentFirst(a, b));
+    const children = new Map();
+    const roots = [];
+    for (const card of threads) {
+      const parent = thread(card.parentThread);
+      // The daemon allows one child level. Keep orphans visible at the top level.
+      if (parent && !thread(parent.parentThread)) {
+        const branch = children.get(parent.id) ?? [];
+        branch.push(card);
+        children.set(parent.id, branch);
+      } else roots.push(card);
+    }
+    const branchRank = (card) => Math.min(rank(card), ...(children.get(card.id) ?? []).map(rank));
+    roots.sort((a, b) => branchRank(a) - branchRank(b) || recentFirst(a, b));
     const groups = [];
     if (needs.length) groups.push({ key: "needs", label: "Needs you", rows: needs });
-    const firstWithCards = threads.find((card) => children.has(card.id));
-    for (const card of threads) {
-      const rows = children.get(card.id) ?? [];
-      groups.push({ key: `thread:${card.id}`, kind: "thread", thread: card, rows, title: titleOf(card),
-        sub: `${rows.length} ${rows.length === 1 ? "card" : "cards"}`, initiallyOpen: card === firstWithCards,
-        warm: waiting.has(card.id) });
-    }
+    const firstWithCards = roots.find((card) => ownedCards.has(card.id));
+    const threadGroup = (card) => {
+      const rows = ownedCards.get(card.id) ?? [];
+      const branch = children.get(card.id) ?? [];
+      const waits = card.status === "sent" && Array.isArray(card.waitingOn) ? card.waitingOn : [];
+      return { key: `thread:${card.id}`, kind: "thread", thread: card, title: titleOf(card),
+        rows: [...branch.map(threadGroup), ...rows], hasChildren: branch.length > 0,
+        sub: `${rows.length} ${rows.length === 1 ? "card" : "cards"}`,
+        state: boardThreadState(card, waits),
+        waitReason: waits.length ? `Waiting for ${waits.map(({ id, title }) => thread(id)?.title || title || "Untitled thread").join(", ")}` : "",
+        initiallyOpen: card === firstWithCards || branch.some((child) => rank(child) === 0 || (!waits.length && rank(child) === 1)),
+        warm: waiting.has(card.id) };
+    };
+    groups.push(...roots.map(threadGroup));
     if (boardRows.length) groups.push({ key: "board", kind: "board", label: "Board cards", rows: boardRows });
     let recoveryRows = [];
     if (sawSnapshot && board.status !== "signed-out") {

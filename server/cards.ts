@@ -16,7 +16,7 @@ import { activeConfig } from "./workspaces.ts";
 import { dictationAvailable } from "./dictation.ts";
 import { scheduleSave } from "./store.ts";
 import { randomUUID } from "node:crypto";
-import { finished } from "./waiters.ts";
+import { finished, threadWaitTargets } from "./waiters.ts";
 import type { ThreadCard } from "./types.ts";
 import { retireAgentScratch } from "./agent-scratch.ts";
 
@@ -106,6 +106,12 @@ export function cardFor(thread, board = null): ThreadCard {
 	// predecessors. The board draws one arrow per id, which is the visible reason it is here.
 	if (thread.after?.length) card.after = thread.after;
 	if (thread.parentThread) card.parentThread = thread.parentThread;
+	if (thread.status === "running") {
+		const targets = threadWaitTargets(thread);
+		if (targets.length) card.waitingOn = targets.map((target) => ({
+			id: target.id, title: target.title, child: target.parentThread === thread.id,
+		}));
+	}
 	if (thread.mode) card.mode = thread.mode;
 	// A mode reaches a thread when its process starts, so a change made while a run is going lands on the
 	// next message. The card names the mode the run in flight is actually following, and the head says the

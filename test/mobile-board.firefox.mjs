@@ -490,6 +490,29 @@ export async function exerciseMobile({ base, token, dir, env, workspace, threadI
 		await ev('location.hash = "#cards"');
 		await until('location.hash === "#cards"');
 		await check('fx.el(`[aria-label="Cards for Pager fixture"]`).getAttribute("aria-expanded") === "false"');
+
+		// Stream the same card updates the daemon sends during a wait and its completion.
+		await ev('fx.el("#mobile-board").click()');
+		await until('location.hash === "#threads"');
+		await ev(`fx.cardEvent = (type, card) => fx.streams.at(-1).dispatchEvent(new MessageEvent("message", { data: JSON.stringify({ type, card, id: card.id }) }));
+			fx.parent = { id: "parent-fixture", type: "sticky", title: "Waiting fixture", status: "sent", turns: [] };
+			fx.child = { id: "child-fixture", type: "sticky", title: "Review fixture", parentThread: fx.parent.id, status: "sent", turns: [] };
+			fx.threadGroup = id => fx.el('[data-key="thread:' + id + '"]');
+			fx.cardEvent("card", fx.parent); fx.cardEvent("card", fx.child);
+			fx.cardEvent("update", { ...fx.parent, waitingOn: [{ id: fx.child.id, title: fx.child.title, child: true }] });`);
+		await check('fx.threadGroup(fx.parent.id).querySelector(".mc-thread-badge").textContent.includes("Waiting on child")');
+		await check('fx.threadGroup(fx.parent.id).querySelector(".mc-wait-reason").textContent === "Waiting for Review fixture"');
+		await check('fx.el(`[aria-label="Children and cards for Waiting fixture"]`).getAttribute("aria-expanded") === "false"');
+		await ev('fx.el(`[aria-label="Children and cards for Waiting fixture"]`).click()');
+		await check('fx.threadGroup(fx.parent.id).contains(fx.threadGroup(fx.child.id)) && fx.hittable(fx.threadGroup(fx.child.id).querySelector(".mc-row"))');
+		await check('fx.threadGroup(fx.child.id).querySelector(".mc-thread-badge").dataset.state === "running"');
+		await ev('fx.cardEvent("update", { ...fx.child, status: "answered", turns: [{ status: "answered" }] }); fx.cardEvent("update", fx.parent)');
+		await check('fx.threadGroup(fx.parent.id).querySelector(".mc-wait-reason").hidden && fx.threadGroup(fx.parent.id).querySelector(".mc-thread-badge").dataset.state === "running"');
+		await check('fx.threadGroup(fx.child.id).querySelector(".mc-thread-badge").textContent.includes("Finished")');
+		await check('fx.threadGroup(fx.parent.id).scrollWidth <= fx.threadGroup(fx.parent.id).clientWidth');
+		await ev('document.documentElement.style.setProperty("--mobile-ui-scale", "2")');
+		await check('fx.threadGroup(fx.parent.id).scrollWidth <= fx.threadGroup(fx.parent.id).clientWidth');
+		await ev('document.documentElement.style.setProperty("--mobile-ui-scale", "1"); fx.cardEvent("remove", fx.parent); fx.cardEvent("remove", fx.child)');
 		await ev('fx.el("#mobile-settings-tab").click()');
 		await until('location.hash === "#settings" && !fx.el("#mobile-settings").hidden');
 		await check('fx.el("#mobile-settings-tab").getAttribute("aria-current") === "page" && fx.el("#mobile-conversation").hidden && fx.el("#mobile-back").hidden && fx.el("#mobile-pager").hidden && fx.el("#mobile-settings").textContent.includes("Audio")');
