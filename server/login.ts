@@ -84,19 +84,25 @@ function idIn(cookieHeader: string | undefined): string {
 	return "";
 }
 
-/** Whether the cookie header carries a session that is still running. */
-export function hasSession(cookieHeader: string | undefined): boolean {
+/** The store key of the cookie's session, if it is still running. */
+export function activeSessionKey(cookieHeader: string | undefined): string | undefined {
 	const key = sha(idIn(cookieHeader));
 	const ends = sessions.get(key);
-	if (ends === undefined) return false;
-	if (ends > Date.now()) return true;
+	if (ends === undefined) return;
+	if (ends > Date.now()) return key;
 	sessions.delete(key);
-	return false;
 }
 
-/** Ends the session the cookie header names, if any. */
-export function endSession(cookieHeader: string | undefined): void {
-	if (sessions.delete(sha(idIn(cookieHeader)))) save();
+export function hasSession(cookieHeader: string | undefined): boolean {
+	return activeSessionKey(cookieHeader) !== undefined;
+}
+
+/** Ends the session the cookie header names and returns its store key, if revoked. */
+export function endSession(cookieHeader: string | undefined): string | undefined {
+	const key = sha(idIn(cookieHeader));
+	if (!sessions.delete(key)) return;
+	save();
+	return key;
 }
 
 /**
