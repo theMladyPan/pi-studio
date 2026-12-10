@@ -145,23 +145,36 @@ export function mountGit({ root, request, navigate }) {
 	}
 
 	const openCommit = (hash) => navigate({ kind: "commit", repo, hash });
-	function actionsFor(row) {
-		if (routeType !== "git") return [];
-		if (row.parentElement === branchActions) {
-			const name = row.textContent;
-			if (!name || !branches?.branches.includes(name)) return [];
+	// History can be replaced while the branch target stays mounted.
+	const branchWheel = mountItemWheel({
+		root: branchActions, notify,
+		actionsFor(row) {
+			const name = row.dataset.branchName;
+			if (routeType !== "git" || !name || !branches?.branches.includes(name)) return [];
+			commitWheel.dismiss();
 			return [
 				{ label: "Filter history", run: () => selectBranch(name) },
 				{ label: "Copy branch name", run: () => copyValue("Branch name", name) },
 			];
-		}
-		const hash = row.dataset.commitHash;
-		return hash ? [
-			{ label: "Open details", run: () => openCommit(hash) },
-			{ label: "Copy full hash", run: () => copyValue("Commit hash", hash) },
-		] : [];
+		},
+	});
+	const commitWheel = mountItemWheel({
+		root: history, notify,
+		actionsFor(row) {
+			const hash = row.dataset.commitHash;
+			if (routeType !== "git" || !hash) return [];
+			branchWheel.dismiss();
+			return [
+				{ label: "Open details", run: () => openCommit(hash) },
+				{ label: "Copy full hash", run: () => copyValue("Commit hash", hash) },
+			];
+		},
+	});
+
+	function dismissWheels() {
+		branchWheel.dismiss();
+		commitWheel.dismiss();
 	}
-	const wheel = mountItemWheel({ root, actionsFor, notify });
 
 	function stopRead() {
 		pending?.abort();
@@ -218,16 +231,20 @@ export function mountGit({ root, request, navigate }) {
 	}
 
 	function renderBranchActions() {
-		const name = branches && (branch || branches.branches[0]);
+		const name = branches && (branch || branches.head);
+		const row = branchActions.firstElementChild;
 		branchActions.hidden = !name;
 		if (!name) {
+			branchWheel.dismiss();
 			branchActions.replaceChildren();
 			return;
 		}
 		const id = `git-branch:${name}`;
-		if (branchActions.firstElementChild?.dataset.itemWheel === id) return;
-		branchActions.replaceChildren(elt("span", { className: "mg-branch-name", "data-item-wheel": id, title: name }, name),
-			actionsButton(id, `Actions for branch ${name}`));
+		const label = branch ? name : `Current branch: ${name}`;
+		if (row?.dataset.itemWheel === id && row.textContent === label) return;
+		branchWheel.dismiss();
+		branchActions.replaceChildren(elt("span", { className: "mg-branch-name", "data-item-wheel": id,
+			"data-branch-name": name, title: label }, label), actionsButton(id, `Actions for branch ${name}`));
 	}
 
 	function setBranches() {
@@ -292,7 +309,7 @@ export function mountGit({ root, request, navigate }) {
 			const commits = branchHistory(loadedCommits, branch, local ? "head" : "remote");
 			const more = reply.moreCommitsAvailable === true;
 			const offset = root.scrollTop;
-			wheel.dismiss();
+			commitWheel.dismiss();
 			history.replaceChildren(elt("h2", { className: "mg-kicker" }, "Commit history"), commits.length
 				? renderHistory(commits, reply.head, more, openCommit)
 				: notice(branch ? "No commits for this branch in the loaded history." : "No commits in this repository."),
@@ -305,7 +322,7 @@ export function mountGit({ root, request, navigate }) {
 	}
 
 	function clearHistory() {
-		wheel.dismiss();
+		dismissWheels();
 		actionStatus.textContent = "";
 		page = null;
 		history.replaceChildren();
@@ -400,7 +417,7 @@ export function mountGit({ root, request, navigate }) {
 			const key = board?.status === "signed-out" || board?.status === "unavailable" ? ""
 				: type === "git" ? "git" : type === "commit" || type === "diff" ? JSON.stringify([type, route.repo, route.hash, route.change]) : "";
 			if (routeKey === key) return;
-			wheel.dismiss();
+			dismissWheels();
 			actionStatus.textContent = "";
 			stopRead();
 			routeKey = key;
@@ -421,7 +438,8 @@ export function mountGit({ root, request, navigate }) {
 		},
 		destroy() {
 			destroyed = true;
-			wheel.destroy();
+			branchWheel.destroy();
+			commitWheel.destroy();
 			stopRead();
 			repoInput.onchange = branchInput.onchange = null;
 			lastCommit = lastDiff = null;
