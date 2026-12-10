@@ -25,12 +25,16 @@ if (process.argv.includes("--list-models")) {
 	console.log("${model.provider}  ${model.model}  128K  16K  yes  no");
 } else if (process.env.PI_STUDIO_TOKEN) {
 	const say = (frame) => console.log(JSON.stringify(frame));
+	let used = 42;
 	require("node:readline").createInterface({ input: process.stdin }).on("line", (line) => {
 		const { type, id, message } = JSON.parse(line);
 		if (type === "get_state") {
 			say({ type: "response", id, command: type, success: true, data: { sessionId: "fixture-session" } });
 		} else if (type === "get_session_stats") {
-			say({ type: "response", id, command: type, success: true, data: {} });
+			say({ type: "response", id, command: type, success: true, data: { tokens: {}, contextUsage: { tokens: used, contextWindow: 100 } } });
+		} else if (type === "compact") {
+			used = 12;
+			say({ type: "response", id, command: type, success: true, data: { tokensBefore: 42, estimatedTokensAfter: used } });
 		} else if (type === "abort") {
 			say({ type: "response", id, command: type, success: true });
 			say({ type: "turn_end", message: { role: "assistant", content: [], stopReason: "aborted" } });

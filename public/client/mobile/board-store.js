@@ -226,7 +226,8 @@ export function createBoardStore({
     const controller = new AbortController();
     const abort = () => controller.abort();
     signal?.addEventListener("abort", abort, { once: true });
-    const timer = setTimeout(abort, requestTimeout);
+    // The daemon allows a compaction to run for five minutes. Do not lose its result at the normal write deadline.
+    const timer = setTimeout(abort, path === "/compact" && method === "POST" ? 310_000 : requestTimeout);
     try {
       const response = await fetchRequest(url.href, {
         method, body: payload, headers: contentType ? { "Content-Type": contentType } : undefined,

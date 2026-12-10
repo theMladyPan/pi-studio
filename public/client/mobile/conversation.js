@@ -451,7 +451,10 @@ export function mountConversation({ root, workspace, request, navigate, classicH
       ? "I checked Threads. Creating again could make a duplicate thread."
       : "I checked the conversation. Sending again could duplicate the message.", true);
     row.append(v.field, v.mic, v.submit);
-    form.append(row, v.voice);
+    v.contextMeter = el("progress", "mc-context-meter");
+    v.contextMeter.setAttribute("aria-label", "Context window used");
+    v.contextMeter.hidden = true;
+    form.append(row, v.voice, v.contextMeter);
     form.addEventListener("submit", (event) => {
       event.preventDefault();
       if (view !== v || v.submit.type !== "submit" || v.submit.disabled || !fresh() || v.composing || v.composingTitle || dictation.owns(v)) return;
@@ -469,6 +472,14 @@ export function mountConversation({ root, workspace, request, navigate, classicH
     const model = target?.provider && target.model;
     const recording = dictation.owns(v);
     const blocked = slot.pending || uploads.has(slot) || (slot.uncertain && !slot.reviewed) || !fresh() || !writable || v.composing || v.composingTitle || recording;
+    const { context, contextMax } = target?.stats ?? {};
+    const measured = fresh() && Number.isFinite(context) && context >= 0 && Number.isFinite(contextMax) && contextMax > 0;
+    v.contextMeter.hidden = !measured;
+    if (measured) {
+      if (v.contextMeter.max !== contextMax) v.contextMeter.max = contextMax;
+      const amount = Math.min(context, contextMax);
+      if (!v.contextMeter.hasAttribute("value") || v.contextMeter.value !== amount) v.contextMeter.value = amount;
+    }
     v.composer.hidden = !isNew && !target;
     v.field.readOnly = !writable && !v.composing;
     v.mic.hidden = !writable || !dictation.available || !(recording || board?.meta?.dictationAvailable === true);
