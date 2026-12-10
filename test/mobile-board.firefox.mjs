@@ -168,16 +168,24 @@ export async function exerciseMobile({ base, token, dir, env, workspace, threadI
 			await check('fx.el("#mobile-connection").hidden');
 			await ev('fx.edit("Hold for Stop fixture"); fx.send().click()');
 			await until('fx.el(".mc-composer .mc-primary").textContent === "Stop"');
-			await check('fx.el(".mc-composer").dataset.working === "true" && !fx.el(".mc-composer .mc-primary").disabled');
+			await check('fx.el(".mc-typing-dots").hidden && !fx.el(".mc-composer .mc-primary").disabled');
+			// Model the wire events explicitly, without timing the test against a real provider.
+			await ev(`fx.activity = (kind, status) => fx.streams.at(-1).dispatchEvent(new MessageEvent("message", { data: JSON.stringify({ type: "activity", row: { id: "fixture-work", kind, status, thread: { id: ${JSON.stringify(runningId)} } } }) }))`);
+			await ev('fx.activity("thinking", "running")');
+			await check('!fx.el(".mc-typing-dots").hidden && fx.el(".mc-typing-dots").children.length === 3 && fx.hittable(fx.el(".mc-typing-dots"))');
+			await ev('fx.activity("thinking", "ok")');
+			await check('fx.el(".mc-typing-dots").hidden');
+			await ev('fx.activity("tool", "running")');
+			await check('!fx.el(".mc-typing-dots").hidden');
 			await ev('fx.el("#quick-launch").click(); fx.el(`[data-tool="context"]`).click()');
 			await check('fx.el("#quick-sheet .mobile-quick-control").disabled');
 			await ev('fx.el(".mobile-quick-close").click()');
 			await ev('fx.edit("Keep this draft"); fx.disconnect()');
-			await check('!fx.el("#mobile-connection").hidden && fx.el(".mc-composer .mc-primary").disabled && fx.el(".mc-composer").dataset.working === "false"');
+			await check('!fx.el("#mobile-connection").hidden && fx.el(".mc-composer .mc-primary").disabled && fx.el(".mc-typing-dots").hidden');
 			await until('fx.status() === "fresh" && !fx.el(".mc-composer .mc-primary").disabled');
 			await ev('fx.el(".mc-composer .mc-primary").click()');
 			await until('fx.send()?.textContent === "Send"');
-			await check('fx.field().value === "Keep this draft" && fx.el("#mobile-connection").hidden && fx.el(".mc-composer").dataset.working === "false"');
+			await check('fx.field().value === "Keep this draft" && fx.el("#mobile-connection").hidden && fx.el(".mc-typing-dots").hidden');
 			assert.deepEqual(errors, []);
 			return;
 		}
