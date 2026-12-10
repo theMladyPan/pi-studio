@@ -172,6 +172,7 @@ const git = mountGit({ root: gitRoot, ...ctx });
 const quick = mountQuick({
   launcher: get("quick-launch"), wheel: get("quick-wheel"), sheet: get("quick-sheet"),
   inertRoots: [bar, screen, threadsTab, cardsTab], ...ctx,
+  pickAttachments: conversation.pickAttachments,
   navigate(next) { navigate({ ...next, kind: next.kind ?? next.type }); },
 });
 

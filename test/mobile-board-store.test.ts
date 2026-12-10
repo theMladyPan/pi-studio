@@ -129,6 +129,27 @@ test("a dispatched write is ambiguous on timeout or lost response and never gets
 	assert.deepEqual(calls, ["refused", "response lost", "timed out", "aborted after dispatch"].map((text) => ({ cardId: "thread", text })));
 });
 
+test("Mobile sends file bytes only to the scoped drop route and only on a fresh board", async (t) => {
+	const fetch = t.mock.fn<typeof globalThis.fetch>(async () => Response.json({ path: "/fixture/file.txt", name: "file.txt" }));
+	const { store, streams } = fixture(t, fetch);
+	const body = new File(["fixture bytes"], "file #1.txt", { type: "text/plain" });
+	const drop = () => store.request("/drop?workspace=wrong&token=wrong", { method: "POST", query: { name: body.name }, body });
+	store.start();
+	assert.equal((await drop()).outcome, "rejected");
+	assert.equal(fetch.mock.callCount(), 0);
+	streams[0].receive(snapshot("thread"));
+	assert.equal((await drop()).outcome, "ok");
+	assert.equal((await store.request("/drop", { method: "POST", body: { text: "not a file" } })).outcome, "rejected");
+	assert.equal(fetch.mock.callCount(), 1);
+	const [input, init] = fetch.mock.calls[0].arguments;
+	const url = new URL(String(input));
+	assert.equal(url.origin + url.pathname, `${origin}/drop`);
+	assert.deepEqual([...url.searchParams], [["workspace", workspace], ["name", body.name]]);
+	assert.equal(init?.credentials, "same-origin");
+	assert.equal(new Headers(init?.headers).get("content-type"), "application/octet-stream");
+	assert.equal(init?.body, body);
+});
+
 for (const [status, error, expected] of [[403, "forbidden", "signed-out"], [409, "No such workspace.", "unavailable"]] as const) {
 	test(`the mobile SSE recovery probe handles ${status} without starting another stream`, async (t) => {
 		const fetch = t.mock.fn<typeof globalThis.fetch>(async () => new Response(error, {
