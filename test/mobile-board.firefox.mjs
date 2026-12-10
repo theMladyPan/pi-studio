@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { once } from "node:events";
-import { mkdir } from "node:fs/promises";
+import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 
@@ -71,6 +71,13 @@ function installFixture() {
 	Object.defineProperty(navigator, "clipboard", { value: { writeText: async (value) => fx.copied.push(value) } });
 	window.confirm = () => Boolean(fx.allowDiscard);
 	fx.el = (selector) => document.querySelector(selector);
+	fx.pickerClicks = 0;
+	document.addEventListener("click", (event) => {
+		if (event.target.matches?.('.mc-composer input[type="file"]')) {
+			fx.pickerClicks++;
+			event.preventDefault(); // The headless browser supplies the selection via BiDi.
+		}
+	});
 	fx.field = () => fx.el("textarea");
 	fx.send = () => fx.el('.mc-composer [type="submit"]');
 	fx.status = () => fx.el("#mobile-connection").dataset.status;
@@ -157,7 +164,9 @@ export async function exerciseMobile({ base, token, dir, env, workspace, threadI
 		assert.equal(await ev("location.pathname + location.search"), `${path}?view=mobile&keep=1`);
 		assert.equal(await ev('fx.el("#mobile-classic").getAttribute("href")'), `${path}?view=classic&keep=1`);
 		await check('fx.el("h1").textContent === "Threads" && fx.streams.length === 1 && fx.sockets.length === 0');
-		await ev('fx.el(".mc-row").click()');
+		await ev('fx.el("#quick-launch").click()');
+		await check('fx.el(\'[data-tool="attach"]\').hidden');
+		await ev('fx.el("#quick-launch").click(); fx.el(".mc-row").click()');
 		await until("!!fx.listen()");
 		assert.equal(await ev("location.hash"), `#thread/${threadId}`);
 		await check('fx.scroll().scrollTop > 0 && fx.atLatest()');
@@ -240,6 +249,39 @@ export async function exerciseMobile({ base, token, dir, env, workspace, threadI
 		await until('fx.field().value === "" && fx.el(".mc-messages").textContent.includes("Later edit")');
 		await check('fx.atLatest()');
 		assert.deepEqual(JSON.parse(await ev("JSON.stringify(fx.writes)")), [{ cardId: threadId, text: "Later edit" }]);
+
+		await viewport(320, 750);
+		await until('innerWidth === 320');
+		await ev('fx.el("#quick-launch").click()');
+		await check('[...document.querySelectorAll(".mobile-quick-tool:not([hidden])")].every(fx.hittable)');
+		await ev('fx.el(\'[data-tool="attach"]\').click()');
+		await check('fx.pickerClicks === 1 && fx.el("#quick-wheel").hidden && !fx.el("#quick-sheet").open');
+		const filenames = ["phone document #1.txt", "remove-me.txt", "empty.txt"];
+		const files = filenames.map((name) => join(dir, name));
+		await Promise.all(files.map((file, i) => writeFile(file, i === 2 ? "" : `picked bytes ${i}`)));
+		const { nodes: [picker] } = await call("browsingContext.locateNodes", {
+			context, locator: { type: "css", value: '.mc-composer input[type="file"]' },
+		});
+		await call("input.setFiles", { context, element: { sharedId: picker.sharedId }, files });
+		await until('fx.el(".mc-attachments [role=status]").textContent.includes("Could not attach empty.txt: empty file")');
+		await check('fx.field().value === "" && fx.writes.length === 1 && !fx.send().disabled && document.querySelectorAll(".mc-attachment").length === 2');
+		await ev('fx.el(\'[aria-label="Remove remove-me.txt"]\').click()');
+		await reload();
+		await until('fx.status() === "fresh" && fx.el(".mc-attachment")?.textContent.includes("phone document #1.txt")');
+		await check('document.querySelectorAll(".mc-attachment").length === 1 && !fx.send().disabled && fx.writes.length === 0');
+		await ev('fx.sendMode = "refuse"; fx.send().click()');
+		await until('fx.el(".mc-notice").textContent === "Fixture refused the send"');
+		await check('fx.el(".mc-attachment").textContent.includes("phone document #1.txt") && !fx.send().disabled');
+		await ev('fx.sendMode = "real"; fx.send().click()');
+		await until('!fx.el(".mc-attachment") && fx.el(".mc-messages").textContent.includes("phone document #1.txt")');
+		const [refused, sent] = JSON.parse(await ev("JSON.stringify(fx.writes)"));
+		assert.deepEqual(sent, refused);
+		assert.equal(sent.cardId, threadId);
+		const [header, savedPath] = sent.text.split("\n");
+		assert.equal(header, "Files and folders:");
+		assert.match(savedPath, /\/phone document #1\.txt$/);
+		assert.notEqual(savedPath, files[0]);
+		assert.equal(await readFile(savedPath, "utf8"), "picked bytes 0");
 		await viewport(390, 750);
 
 		await ev('fx.sendMode = "hold"; fx.edit("Pending at sign out"); fx.send().click(); fx.edit("Draft at sign out")');

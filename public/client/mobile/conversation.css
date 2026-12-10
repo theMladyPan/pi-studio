@@ -242,6 +242,16 @@
 }
 .mc-voice, .mc-notice, .mc-submitted, .mc-review { font-size: .76rem; line-height: 1.4; overflow-wrap: anywhere; }
 .mc-action-status { display: grid; gap: var(--studio-space-xs); }
+.mc-attachments, .mc-attachment-list { display: grid; gap: var(--studio-space-xs); }
+.mc-attachment-list { grid-template-columns: repeat(auto-fit, minmax(min(100%, 8rem), 1fr)); }
+.mc-attachment {
+  display: block;
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  text-align: start;
+}
 .mc-composer :is(.mc-action-status, .mc-voice) { max-height: min(7rem, 24cqh); overflow: auto; overscroll-behavior: contain; }
 .mc-notice, .mc-submitted, .mc-review { color: var(--studio-color-text-muted); }
 .mc-submitted .mc-prose {

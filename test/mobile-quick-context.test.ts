@@ -40,15 +40,16 @@ function fixture(t: TestContext) {
 	const wheel = new Element();
 	const sheet = new Element();
 	const navigate = t.mock.fn();
+	const pickAttachments = t.mock.fn();
 	const request = t.mock.fn(() => { throw new Error("Unexpected request"); });
-	const quick = mountQuick({ launcher, wheel, sheet, inertRoots: [], request, navigate });
+	const quick = mountQuick({ launcher, wheel, sheet, inertRoots: [], request, navigate, pickAttachments });
 	t.after(() => quick.destroy());
 	const visible = () => wheel.children.filter(el => el.dataset.tool && !el.hidden);
 	const click = (el: Element) => el.dispatchEvent(Object.assign(new Event("click"), { detail: 0 }));
 	const pointer = (kind: string, x: number, y: number) => launcher.dispatchEvent(Object.assign(new Event(kind), {
 		pointerId: 1, isPrimary: true, button: 0, clientX: x, clientY: y,
 	}));
-	return { quick, launcher, wheel, sheet, navigate, visible, click, pointer };
+	return { quick, launcher, wheel, sheet, navigate, pickAttachments, visible, click, pointer };
 }
 
 const living = { id: "live", type: "sticky", status: "answered" };
@@ -79,7 +80,23 @@ test("Quick only shows thread tools for a live thread on the thread route", (t) 
 	}
 	quick.update({ kind: "thread", id: "live" }, board);
 	click(launcher);
-	assert.deepEqual(visible().map(el => el.dataset.tool), ["model", "context", "mode", ...workspaceTools]);
+	assert.deepEqual(visible().map(el => el.dataset.tool), ["model", "context", "mode", "attach", ...workspaceTools]);
+});
+
+test("Quick opens the file picker directly on a tap or slide release", (t) => {
+	const { quick, launcher, wheel, sheet, pickAttachments, click, pointer, visible } = fixture(t);
+	quick.update({ kind: "thread", id: "live" }, board);
+	const attach = () => visible().find(el => el.dataset.tool === "attach")!;
+	click(launcher);
+	click(attach());
+	assert.equal(pickAttachments.mock.callCount(), 1);
+	assert.equal(wheel.hidden, true);
+	assert.equal(sheet.open, false);
+	pointer("pointerdown", 180, 310);
+	pointer("pointerup", parseFloat(attach().style.left), parseFloat(attach().style.top));
+	assert.equal(pickAttachments.mock.callCount(), 2);
+	assert.equal(wheel.hidden, true);
+	assert.equal(sheet.open, false);
 });
 
 test("Quick puts workspace activity in a workspace sheet even inside a thread", (t) => {

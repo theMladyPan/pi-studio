@@ -5,6 +5,7 @@ const TOOLS = [
 	["model", "Model", '<rect x="6" y="6" width="12" height="12" rx="2"/><path d="M9 3v3m6-3v3M9 18v3m6-3v3M3 9h3m-3 6h3m12-6h3m-3 6h3m-8-4h4v4h-4z"/>'],
 	["context", "Context", '<path d="M4 20V4m0 16h16M8 16v-4m4 4V8m4 8V5"/>'],
 	["mode", "Mode", '<path d="M12 3 3 8l9 5 9-5-9-5ZM3 12l9 5 9-5M3 16l9 5 9-5"/>'],
+	["attach", "Attach files", '<path d="m9 13 6-6a2 2 0 0 1 3 3l-8 8a4 4 0 0 1-6-6l8-8"/>'],
 	["activity", "Activity", '<path d="M3 12h5l2-6 4 12 2-6h5"/>'],
 	["files", "Files", '<path d="M3 7a2 2 0 0 1 2-2h5l2 2h7a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2Z"/>'],
 	["git", "Git", '<circle cx="6" cy="5" r="2"/><circle cx="6" cy="19" r="2"/><circle cx="18" cy="6" r="2"/><path d="M6 7v10c0-7 12-3 12-9"/>'],
@@ -15,7 +16,7 @@ const MODES = [
 	["boss", "Boss", "Delegate work to child threads"],
 	["discuss", "Discuss", "Read, check and discuss the work"],
 ];
-const THREAD_TOOLS = new Set(["model", "context", "mode"]);
+const THREAD_TOOLS = new Set(["model", "context", "mode", "attach"]);
 const MODEL_PAGE = 40;
 const FILE_PAGE = 60;
 const ACTIVITY_LIMIT = 40;
@@ -59,7 +60,7 @@ function modeName(card) {
 	return MODES.find(([id]) => id === card?.mode)?.[0] ?? "agent";
 }
 
-export function mountQuick({ launcher, wheel, sheet, inertRoots, request, navigate }) {
+export function mountQuick({ launcher, wheel, sheet, inertRoots, request, navigate, pickAttachments }) {
 	const listeners = new AbortController();
 	const { signal } = listeners;
 	const inert = new Map();
@@ -489,6 +490,12 @@ export function mountQuick({ launcher, wheel, sheet, inertRoots, request, naviga
 
 	function openTool({ id, label }) {
 		hideWheel();
+		if (id === "attach") {
+			// The native picker needs the tap or slide-release activation in this same event.
+			launcher.focus({ preventScroll: true });
+			pickAttachments();
+			return;
+		}
 		if (id === "git") {
 			navigate({ kind: "git" });
 			return;

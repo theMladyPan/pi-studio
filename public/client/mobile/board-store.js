@@ -192,7 +192,8 @@ export function createBoardStore({
     method = method.toUpperCase();
     const write = mutation === true || (method !== "GET" && method !== "HEAD");
     let url;
-    let json;
+    let payload;
+    let contentType;
     let gitRead = false;
     try {
       url = new URL(path, origin);
@@ -206,9 +207,14 @@ export function createBoardStore({
         if (method !== "POST" || !GIT_READS.has(body?.command)) return result("rejected", "Mobile only supports Git reads.");
         gitRead = true;
       }
-      if (body !== undefined) {
+      if (url.pathname === "/drop") {
+        if (method !== "POST" || !(body instanceof Blob)) throw new Error();
+        payload = body;
+        contentType = "application/octet-stream";
+      } else if (body !== undefined) {
         if (method === "GET" || method === "HEAD") throw new Error();
-        json = JSON.stringify(body);
+        payload = JSON.stringify(body);
+        if (payload !== undefined) contentType = "application/json";
       }
     } catch {
       return result("rejected", "Invalid workspace request.");
@@ -223,7 +229,7 @@ export function createBoardStore({
     const timer = setTimeout(abort, requestTimeout);
     try {
       const response = await fetchRequest(url.href, {
-        method, body: json, headers: json === undefined ? undefined : { "Content-Type": "application/json" },
+        method, body: payload, headers: contentType ? { "Content-Type": contentType } : undefined,
         credentials: "same-origin", cache: "no-store", redirect: "error", signal: controller.signal,
       });
       status = response.status;

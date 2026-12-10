@@ -9,6 +9,7 @@ const THREAD_SLOT = "thread:";
 const SEND_UNKNOWN = "Send not confirmed. Check the conversation before sending again.";
 const CREATE_UNKNOWN = "Creation not confirmed. Check Threads before creating another thread.";
 const ANSWER_UNKNOWN = "Answer not confirmed. Check the question before answering again.";
+const MAX_ATTACHMENTS = 10;
 const isThread = (card) => card?.type === "sticky";
 const needsAnswer = (card) => card.type === "question" && card.status === "open";
 const titleOf = (card) => card.title || (isThread(card) ? "Untitled thread" : "Untitled card");
@@ -19,6 +20,14 @@ const choicesOf = (card) => !card.multiple && !card.questions?.length && Array.i
 const threadState = (card) => ({ sent: "Running", stopped: "Ended", answered: "Done" })[card.status] ?? "Ready";
 const stamp = (card) => Math.max(card.updatedAt || card.at || 0, turnsOf(card).at(-1)?.at || 0);
 const recentFirst = (a, b) => stamp(b) - stamp(a) || a.id.localeCompare(b.id);
+const canMessage = (target) => target && target.status !== "stopped" && target.status !== "dead";
+const isAttachment = (file) => typeof file?.path === "string" && file.path && typeof file.name === "string" && file.name;
+
+// Like Classic, the message carries the paths the agent's tools can read.
+function draftMessage(value = "", attachments = []) {
+  if (!attachments.length) return value;
+  return [value.trim(), `Files and folders:\n${attachments.map(({ path }) => path).join("\n")}`].filter(Boolean).join("\n\n");
+}
 
 function el(tag, cls, value) {
   const node = document.createElement(tag);
@@ -116,6 +125,7 @@ export function mountConversation({ root, workspace, request, navigate, classicH
   const hostname = location.hostname;
   const slots = new Map();
   const writes = new Map();
+  const uploads = new Map();
   let view = null;
   let board = null;
   let sawSnapshot = false;
@@ -129,6 +139,7 @@ export function mountConversation({ root, workspace, request, navigate, classicH
       slots.set(key, {
         text: typeof value.text === "string" ? value.text : "",
         title: typeof value.title === "string" ? value.title : "",
+        attachments: Array.isArray(value.attachments) ? value.attachments.filter(isAttachment).slice(0, MAX_ATTACHMENTS) : [],
         uncertain: typeof value.uncertain?.text === "string" ? { text: value.uncertain.text } : null,
         created: typeof value.created === "string" ? value.created : "",
         answered: value.answered === true,
@@ -142,7 +153,7 @@ export function mountConversation({ root, workspace, request, navigate, classicH
   }
 
   function hasDrafts() {
-    return Array.from(slots.values()).some((slot) => slot.text?.trim() || slot.title?.trim());
+    return uploads.size > 0 || Array.from(slots.values()).some((slot) => slot.text?.trim() || slot.title?.trim() || slot.attachments?.length);
   }
 
   function beforeUnload(event) {
@@ -155,17 +166,23 @@ export function mountConversation({ root, workspace, request, navigate, classicH
   function persist() {
     window[hasDrafts() ? "addEventListener" : "removeEventListener"]("beforeunload", beforeUnload);
     try {
-      const saved = Array.from(slots, ([key, { text, title, uncertain, created, answered, pending }]) =>
-        [key, { text, title, uncertain: pending ?? uncertain, created, answered }]);
+      const saved = Array.from(slots, ([key, { text, title, attachments, uncertain, created, answered, pending }]) =>
+        [key, { text, title, attachments: attachments?.length ? attachments : undefined, uncertain: pending ?? uncertain, created, answered }]);
       const kept = saved.filter(([, slot]) => Object.values(slot).some(Boolean));
       if (kept.length) sessionStorage.setItem(storageKey, JSON.stringify(Object.fromEntries(kept)));
       else sessionStorage.removeItem(storageKey);
     } catch { /* Keep the in-memory draft if storage is blocked or full. */ }
   }
 
+  function abortPending() {
+    for (const pending of [writes, uploads]) {
+      for (const controller of pending.values()) controller.abort();
+      pending.clear();
+    }
+  }
+
   function clearDrafts() {
-    for (const controller of writes.values()) controller.abort();
-    writes.clear();
+    abortPending();
     slots.clear();
     persist();
     // The session covers all workspaces in this tab.
@@ -289,6 +306,7 @@ export function mountConversation({ root, workspace, request, navigate, classicH
     const original = el("p", "mc-prose");
     details.append(el("summary", "", "Previously submitted"), original);
     panel.append(status, details, review);
+    if (v.attachmentPanel) panel.append(v.attachmentPanel);
     host.append(panel);
     return (notice) => {
       const { slot } = v;
@@ -298,7 +316,7 @@ export function mountConversation({ root, workspace, request, navigate, classicH
       checkbox.checked = Boolean(slot.reviewed);
       text(original, slot.uncertain?.text ?? "");
       details.hidden = !original.textContent;
-      panel.hidden = status.hidden && review.hidden && details.hidden;
+      panel.hidden = status.hidden && review.hidden && details.hidden && (!v.attachmentPanel || v.attachmentPanel.hidden);
     };
   }
 
@@ -307,6 +325,88 @@ export function mountConversation({ root, workspace, request, navigate, classicH
     v.slot.revision = (v.slot.revision ?? 0) + 1;
     persist();
     paintComposer(v);
+  }
+
+  function attachmentBlock(v) {
+    if (!fresh()) return "Wait for the live board before attaching files.";
+    if (v.slot.pending || uploads.has(v.slot)) return "Wait for the current send or upload to finish.";
+    if (v.slot.attachments?.length >= MAX_ATTACHMENTS) return `A draft can hold up to ${MAX_ATTACHMENTS} files.`;
+    return "";
+  }
+
+  function pickAttachments() {
+    const v = view;
+    if (!v?.picker || !canMessage(thread(v.route.id))) return;
+    v.slot.attachmentNotice = attachmentBlock(v);
+    paintComposer(v);
+    if (!v.slot.attachmentNotice) v.picker.click();
+  }
+
+  async function attachFiles(v, files) {
+    if (!files.length || view !== v || !canMessage(thread(v.route.id))) return;
+    const { slot } = v;
+    slot.attachmentNotice = attachmentBlock(v);
+    if (slot.attachmentNotice) { paintComposer(v); return; }
+    const controller = new AbortController();
+    const available = MAX_ATTACHMENTS - (slot.attachments?.length ?? 0);
+    const errors = files.length > available ? [`A draft can hold up to ${MAX_ATTACHMENTS} files. Some files were skipped.`] : [];
+    uploads.set(slot, controller);
+    persist();
+    for (const file of files.slice(0, available)) {
+      slot.attachmentNotice = `Attaching ${file.name}…`;
+      if (view?.slot === slot) paintComposer(view);
+      let result;
+      try {
+        result = await request("/drop", { method: "POST", query: { name: file.name }, body: file, signal: controller.signal });
+      } catch { /* Treat a lost response as a failed attachment, without retrying the upload. */ }
+      if (controller.signal.aborted) return;
+      if (result?.outcome === "ok" && isAttachment(result.data)) {
+        const { path, name } = result.data;
+        (slot.attachments ??= []).push({ path, name });
+        persist();
+      } else errors.push(`Could not attach ${file.name}: ${result?.error || "no saved file was confirmed"}.`);
+    }
+    uploads.delete(slot);
+    slot.attachmentNotice = errors.join(" ");
+    persist();
+    if (view?.slot === slot || view?.route.kind === "threads") paint();
+  }
+
+  function addAttachmentControls(v, form) {
+    v.picker = el("input", "");
+    v.picker.type = "file";
+    v.picker.multiple = true;
+    v.picker.hidden = true;
+    v.picker.addEventListener("change", () => {
+      const files = Array.from(v.picker.files);
+      v.picker.value = "";
+      void attachFiles(v, files);
+    });
+    v.attachmentPanel = el("div", "mc-attachments");
+    v.attachmentStatus = el("p", "mc-notice");
+    v.attachmentStatus.setAttribute("role", "status");
+    v.attachmentList = el("div", "mc-attachment-list");
+    v.attachmentPanel.append(v.attachmentStatus, v.attachmentList);
+    form.append(v.picker);
+  }
+
+  function paintAttachments(v) {
+    const { slot } = v;
+    const files = slot.attachments ?? [];
+    keyed(v.attachmentList, files.map((file) => ({ ...file, key: file.path })), ({ name, path }) => {
+      const remove = button(`× ${name}`, () => {
+        slot.attachments = slot.attachments.filter((file) => file.path !== path);
+        slot.attachmentNotice = "";
+        persist();
+        paintComposer(v);
+      }, "mc-control mc-attachment");
+      remove.setAttribute("aria-label", `Remove ${name}`);
+      remove.title = name;
+      return remove;
+    }, (remove) => { remove.disabled = Boolean(slot.pending || uploads.has(slot)); });
+    text(v.attachmentStatus, slot.attachmentNotice ?? "");
+    v.attachmentStatus.hidden = !v.attachmentStatus.textContent;
+    v.attachmentPanel.hidden = !files.length && v.attachmentStatus.hidden;
   }
 
   function addComposer(v) {
@@ -343,6 +443,7 @@ export function mountConversation({ root, workspace, request, navigate, classicH
     });
     v.voice = el("p", "mc-muted mc-voice");
     v.voice.setAttribute("role", "status");
+    if (!isNew) addAttachmentControls(v, form);
     v.actionStatus = addActionStatus(form, v, isNew ? CREATE_UNKNOWN : SEND_UNKNOWN, isNew
       ? "I checked Threads. Creating again could make a duplicate thread."
       : "I checked the conversation. Sending again could duplicate the message.", true);
@@ -361,29 +462,33 @@ export function mountConversation({ root, workspace, request, navigate, classicH
     const { slot, route } = v;
     const isNew = route.kind === "new-thread";
     const target = isNew ? null : thread(route.id);
-    const writable = board?.status !== "signed-out" && (isNew ? !slot.created : target && target.status !== "stopped");
+    const writable = board?.status !== "signed-out" && (isNew ? !slot.created : canMessage(target));
     const model = target?.provider && target.model;
     const recording = dictation.owns(v);
-    const blocked = slot.pending || (slot.uncertain && !slot.reviewed) || !fresh() || !writable || v.composing || v.composingTitle || recording;
+    const blocked = slot.pending || uploads.has(slot) || (slot.uncertain && !slot.reviewed) || !fresh() || !writable || v.composing || v.composingTitle || recording;
     v.composer.hidden = !isNew && !target;
     v.field.readOnly = !writable && !v.composing;
     v.mic.hidden = !writable || !dictation.available || !(recording || board?.meta?.dictationAvailable === true);
     v.mic.disabled = !recording && !canDictate(v);
-    v.submit.disabled = Boolean(blocked || (!isNew && (!model || !slot.text?.trim())));
+    v.submit.disabled = Boolean(blocked || (!isNew && (!model || !(slot.text?.trim() || slot.attachments?.length))));
     text(v.submit, slot.pending ? (isNew ? "Creating…" : "Sending…") : isNew ? "Create" : "Send");
-    v.actionStatus(target?.status === "stopped" ? "This thread has ended." : !fresh() ? "Waiting for a fresh board connection." :
+    if (v.attachmentPanel) paintAttachments(v);
+    v.actionStatus(target && !canMessage(target) ? "This thread has ended." : !fresh() ? "Waiting for a fresh board connection." :
       !isNew && !model ? "Choose a model in Quick before sending." : "");
   }
 
   function send(v) {
     const target = thread(v.route.id);
     const { slot } = v;
-    if (!target || target.status === "stopped" || !target.provider || !target.model || !slot.text?.trim()) return;
     const draft = slot.text;
+    const message = draftMessage(draft, slot.attachments);
+    if (!canMessage(target) || !target.provider || !target.model || !message.trim()) return;
     const revision = slot.revision;
-    // /message has no idempotency key and receives plain prose (including leading slash or bang).
-    void write(v, "/message", { cardId: target.id, text: draft.trim() }, { text: draft }, (data) => {
+    // /message receives plain prose (including leading slash or bang).
+    void write(v, "/message", { cardId: target.id, text: message.trim() }, { text: message }, (data) => {
       if (data?.id !== target.id || !Number.isInteger(data.turn) || data.turn < 0) return false;
+      slot.attachments = [];
+      slot.attachmentNotice = "";
       if (slot.text === draft && slot.revision === revision && !(view?.slot === slot && view.composing)) {
         slot.text = "";
         if (view?.slot === slot) view.field.value = "";
@@ -471,7 +576,7 @@ export function mountConversation({ root, workspace, request, navigate, classicH
       for (const [key, slot] of slots) {
         if (!key.startsWith(THREAD_SLOT)) continue;
         const id = key.slice(THREAD_SLOT.length);
-        const retained = slot.text || submittedText(slot);
+        const retained = draftMessage(slot.text, slot.attachments) || submittedText(slot);
         if (retained && !thread(id)) rows.push({ key: id, kind: "thread", mark: "thread",
           title: "Unavailable thread", sub: retained.replace(/\s+/g, " ").trim().slice(0, 110) });
       }
@@ -555,10 +660,12 @@ export function mountConversation({ root, workspace, request, navigate, classicH
     v.recoverySubmitted = copy("Copy submitted text");
     recovery.append(el("h2", "mc-kicker", "Draft recovery"), v.recoveryDraft.value, v.recoveryDraft.control,
       notice, v.recoverySubmitted.value, v.recoverySubmitted.control, button("Discard recovery", () => {
-        if (!window.confirm("Discard the retained text for this thread?")) return;
+        if (!window.confirm("Discard the retained draft for this thread?")) return;
         const key = THREAD_SLOT + v.route.id;
-        writes.get(v.slot)?.abort();
-        writes.delete(v.slot);
+        for (const pending of [writes, uploads]) {
+          pending.get(v.slot)?.abort();
+          pending.delete(v.slot);
+        }
         slots.delete(key);
         v.slot = slotFor(key);
         v.field.value = "";
@@ -576,7 +683,7 @@ export function mountConversation({ root, workspace, request, navigate, classicH
     const confirmed = sawSnapshot && board.status !== "signed-out";
     text(v.missingTitle, confirmed ? (v.route.kind === "thread" ? "Thread not found" : "Card not on this board") : listEmpty("Waiting for the board…"));
     if (!v.recovery) return;
-    const draft = v.slot.text ?? "";
+    const draft = draftMessage(v.slot.text, v.slot.attachments);
     const submitted = submittedText(v.slot);
     v.missingNote.hidden = !confirmed;
     v.recovery.hidden = !confirmed || !(draft || submitted);
@@ -826,6 +933,7 @@ export function mountConversation({ root, workspace, request, navigate, classicH
 
   return {
     readingOffset,
+    pickAttachments,
     update(route, nextBoard, restoreOffset) {
       if (destroyed) return;
       const signedOut = nextBoard.status === "signed-out" && board?.status !== "signed-out";
@@ -849,8 +957,7 @@ export function mountConversation({ root, workspace, request, navigate, classicH
       destroyed = true;
       stopVoice();
       view?.resize?.disconnect();
-      for (const controller of writes.values()) controller.abort();
-      writes.clear();
+      abortPending();
       clearTimeout(exitTimer);
       document.removeEventListener("visibilitychange", visibility);
       document.removeEventListener("click", classicExit, true);

@@ -81,6 +81,8 @@
 	-webkit-tap-highlight-color: transparent;
 }
 
+.mobile-quick-tool[data-tool="attach"] { text-align: center; }
+
 .mobile-quick-tool svg {
 	width: 21px;
 	height: 21px;
