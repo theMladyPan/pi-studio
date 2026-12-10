@@ -264,7 +264,13 @@ test("Firefox exercises the served mobile shell and conversation on an isolated 
 	timeout: 50_000,
 }, async (t) => {
 	const fx = await fixture(t);
-	await seedGit(fx.folder, fx.env);
+	const git = await seedGit(fx.folder, fx.env);
+	git("switch", "-c", "topic");
+	await writeFile(join(fx.folder, "topic.txt"), "topic\n");
+	git("add", "topic.txt");
+	git("commit", "-m", "Topic commit");
+	git("switch", "main");
+	git("update-ref", "refs/remotes/origin/remote-only", "HEAD");
 	await writeFile(join(fx.folder, "phone.txt"), "from the phone\n");
 	const made = await fx.post(`/thread?workspace=${fx.workspace}&token=${fx.token}`, { title: "Fixture thread", ...model });
 	assert.equal(made.status, 200, await made.clone().text());
@@ -272,6 +278,8 @@ test("Firefox exercises the served mobile shell and conversation on an isolated 
 	// @ts-expect-error The optional Firefox runner is plain JavaScript.
 	const { exerciseMobile } = await import("./mobile-board.firefox.mjs");
 	await exerciseMobile({ ...fx, threadId, reply });
+	assert.equal(git("branch", "--show-current"), "main");
+	assert.equal(git("rev-parse", "HEAD^2"), git("rev-parse", "topic"));
 });
 
 

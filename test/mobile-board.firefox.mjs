@@ -353,7 +353,12 @@ export async function exerciseMobile({ base, token, dir, env, workspace, threadI
 		await viewport(320, 680);
 		await ev('fx.el("#quick-launch").click(); fx.el(`[data-tool="git"]`).click()');
 		await until('!!fx.el(".mg-commit")');
-		await ev('fx.gitButton = (text, root = document) => [...root.querySelectorAll("button")].find(b => b.textContent === text); fx.gitButton("Changes").click()');
+		await ev('fx.gitButton = (text, root = document) => [...root.querySelectorAll("button")].find(b => b.textContent === text)');
+		await check('!fx.el(".mobile-git h1") && fx.el(\'select[aria-label="Branch"]\').value === "" && fx.hittable(fx.gitButton("Merge branch…"))');
+		await ev('fx.pickMerge = () => { fx.gitButton("Merge branch…").click(); const picker = fx.el(".mg-write-dialog select"); picker.value = "topic"; fx.el(".mg-write-dialog [type=submit]").click(); }; fx.pickMerge()');
+		await until('fx.el(".mg-write-dialog [role=status]").textContent === "Commit or set aside local changes first."');
+		await check('!fx.el(".mg-write-dialog [type=submit]")');
+		await ev('fx.gitButton("Close",fx.el(".mg-write-dialog")).click(); fx.gitButton("Changes").click()');
 		try { await until('!!fx.gitButton("Stage") && !fx.gitButton("Stage").disabled'); } catch (error) { throw new Error(await ev('fx.el(".mobile-git").innerText'), { cause: error }); }
 		await ev('fx.gitButton("Stage").click()');
 		await until('!!fx.gitButton("Unstage") && !fx.gitButton("Unstage").disabled');
@@ -370,6 +375,14 @@ export async function exerciseMobile({ base, token, dir, env, workspace, threadI
 		await until('fx.el(".mg-write-dialog [role=status]").textContent === "Git action completed."');
 		await ev('fx.gitButton("Close",fx.el(".mg-write-dialog")).click()');
 		await until('fx.el(".mg-commit")?.textContent.includes("phone-tag")');
+		await ev('fx.gitButton("Merge branch…").click()');
+		await check('Array.from(fx.el(".mg-write-dialog select").options, option => option.value).join(",") === ",topic"');
+		await ev('fx.gitButton("Close",fx.el(".mg-write-dialog")).click(); fx.pickMerge()');
+		await until('fx.el(".mg-write-dialog [role=status]").textContent === "Merge topic into main."');
+		await ev('fx.el(".mg-write-dialog [type=submit]").click()');
+		await until('fx.el(".mg-write-dialog [role=status]").textContent === "Git action completed."');
+		await ev('fx.gitButton("Close",fx.el(".mg-write-dialog")).click()');
+		await until('fx.el(".mg-commit")?.textContent.includes("Merge branch")');
 
 		assert.deepEqual(errors, []);
 		await navigate(`${base}/w/000000?view=mobile&token=${token}`);
