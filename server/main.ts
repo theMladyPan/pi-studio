@@ -562,9 +562,10 @@ function requestHandler(req, res) {
 		// fallback for a proxy that does not carry the upgrade. Browsers use it only when the
 		// WebSocket cannot open, and through HTTPS it still multiplexes over the one connection.
 		if (req.method === "GET" && url.pathname === "/events") {
-			res.writeHead(200, { "Content-Type": "text/event-stream", "Cache-Control": "no-store", Connection: "keep-alive" });
+			const headers = { "Content-Type": "text/event-stream", "Cache-Control": "no-store", Connection: "keep-alive" };
 			const scope = url.searchParams.get("scope");
 			if (scope === "welcome") {
+				res.writeHead(200, headers);
 				send(new Set([res]), { type: "workspaces", workspaces: workspaceList().map(describeWorkspace) });
 				welcomeClients.add(res);
 				const keepAlive = setInterval(() => res.write(": ping\n\n"), 20_000);
@@ -578,6 +579,7 @@ function requestHandler(req, res) {
 			}
 			const board = boardFrom(url, res);
 			if (!board) return;
+			res.writeHead(200, headers);
 			send(new Set([res]), {
 				type: "snapshot",
 				cards: cardsFor(board),
