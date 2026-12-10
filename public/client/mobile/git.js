@@ -1,6 +1,7 @@
 import { diffKindOf } from "../diff-table.js";
 import { btn, copyText, dateOf, elt, repoLabel, short } from "../gitgraph/dom.js";
 import { drawLanes, graphWidth, layoutGraph } from "../gitgraph/graph.js";
+import { createGitWrites } from "./git-writes.js";
 import { mountItemWheel } from "./item-wheel.js";
 
 const PAGE_SIZE = 50;
@@ -114,9 +115,14 @@ export function mountGit({ root, request, navigate }) {
 	const filters = elt("div", { className: "mg-filters", hidden: true },
 		elt("label", {}, "Repository", repoInput), elt("label", {}, "Branch", branchInput), branchActions);
 	const history = elt("div", {});
+	const changes = elt("div", { hidden: true });
+	const historyTab = btn("History", () => showChanges(false), { className: "mg-control", "aria-pressed": "true" });
+	const changesTab = btn("Changes", () => showChanges(true), { className: "mg-control", "aria-pressed": "false" });
+	const newBranch = btn("New branch", () => writes.confirm("createBranch"), { className: "mg-control", hidden: true, disabled: true });
+	const views = elt("div", { className: "mg-views", hidden: true }, historyTab, changesTab, newBranch);
 	const actionStatus = elt("p", { className: "mg-action-status", role: "status" });
 	const progress = elt("div", { className: "mg-progress", role: "status" });
-	graph.append(filters, actionStatus, history, progress);
+	graph.append(views, filters, actionStatus, history, progress, changes);
 
 	let routeKey = "";
 	let routeType = "";
@@ -130,6 +136,29 @@ export function mountGit({ root, request, navigate }) {
 	let needsRefresh = true;
 	let lastCommit = null;
 	let lastDiff = null;
+	let showingChanges = false;
+	let connected = false;
+	const writes = createGitWrites({ root: changes, request, canWrite: () => connected,
+		onChanged() {
+			branches = lastCommit = lastDiff = null;
+			needsRefresh = true;
+			if (routeType === "git" && !showingChanges) loadGraph();
+		},
+	});
+
+	function showChanges(show) {
+		if (!repo || showingChanges === show) return;
+		dismissWheels();
+		stopRead();
+		showingChanges = show;
+		historyTab.setAttribute("aria-pressed", String(!show));
+		changesTab.setAttribute("aria-pressed", String(show));
+		history.hidden = progress.hidden = show;
+		changes.hidden = !show;
+		for (const part of [branchInput.closest("label"), branchActions, newBranch]) part.classList.toggle("mg-hide-history", show);
+		if (show) writes.refresh();
+		else loadGraph();
+	}
 
 	function notify(message) {
 		if (routeType === "git" && !destroyed) actionStatus.textContent = message;
@@ -155,6 +184,11 @@ export function mountGit({ root, request, navigate }) {
 			return [
 				{ label: "Filter history", run: () => selectBranch(name) },
 				{ label: "Copy branch name", run: () => copyValue("Branch name", name) },
+				...(connected && name !== branches.head && Object.hasOwn(branches.upstreams ?? {}, name) ? [
+					{ label: "Switch branch", run: () => writes.confirm("checkoutBranch", { branch: name }) },
+					{ label: "Merge into current", run: () => writes.confirm("mergeBranch", { branch: name }) },
+					{ label: "Rebase current here", run: () => writes.confirm("rebaseCurrentBranch", { branch: name }) },
+				] : []),
 			];
 		},
 	});
@@ -167,6 +201,10 @@ export function mountGit({ root, request, navigate }) {
 			return [
 				{ label: "Open details", run: () => openCommit(hash) },
 				{ label: "Copy full hash", run: () => copyValue("Commit hash", hash) },
+				...(connected ? [
+					{ label: "Add tag", run: () => writes.confirm("addTag", { hash }) },
+					{ label: "Create branch here", run: () => writes.confirm("createBranch", { hash }) },
+				] : []),
 			];
 		},
 	});
@@ -276,7 +314,9 @@ export function mountGit({ root, request, navigate }) {
 					clearHistory();
 					limit = PAGE_SIZE;
 				}
-				filters.hidden = !repo;
+				views.hidden = filters.hidden = !repo;
+				newBranch.hidden = !repo;
+				writes.select(repo);
 				if (!repo) {
 					history.replaceChildren(notice(init.reason || "No Git repositories are available in this workspace."));
 					page = { more: false, limit };
@@ -336,7 +376,9 @@ export function mountGit({ root, request, navigate }) {
 		branches = null;
 		clearHistory();
 		setBranches();
-		loadGraph();
+		writes.select(repo);
+		if (showingChanges) writes.refresh();
+		else loadGraph();
 	};
 	function selectBranch(next) {
 		if (routeType !== "git" || !branches || next === branch || (next && !branches.branches.includes(next))) return;
@@ -413,11 +455,19 @@ export function mountGit({ root, request, navigate }) {
 	return {
 		update(route, board) {
 			if (destroyed) return;
+			const fresh = board?.status === "fresh";
+			if (connected !== fresh) {
+				connected = fresh;
+				newBranch.disabled = !fresh;
+				writes.update();
+			}
+			if (board?.status === "signed-out") writes.clearDrafts();
 			const type = route?.kind;
 			const key = board?.status === "signed-out" || board?.status === "unavailable" ? ""
 				: type === "git" ? "git" : type === "commit" || type === "diff" ? JSON.stringify([type, route.repo, route.hash, route.change]) : "";
 			if (routeKey === key) return;
 			dismissWheels();
+			writes.dismiss();
 			actionStatus.textContent = "";
 			stopRead();
 			routeKey = key;
@@ -429,7 +479,8 @@ export function mountGit({ root, request, navigate }) {
 				root.replaceChildren();
 			} else if (type === "git") {
 				root.replaceChildren(graph);
-				if (needsRefresh || !page) loadGraph();
+				if (showingChanges && repo) writes.refresh();
+				else if (needsRefresh || !page) loadGraph();
 				else {
 					moreButton.disabled = false;
 					progress.replaceChildren();
@@ -440,6 +491,7 @@ export function mountGit({ root, request, navigate }) {
 			destroyed = true;
 			branchWheel.destroy();
 			commitWheel.destroy();
+			writes.destroy();
 			stopRead();
 			repoInput.onchange = branchInput.onchange = null;
 			lastCommit = lastDiff = null;

@@ -1,10 +1,11 @@
 import assert from "node:assert/strict";
-import { spawn } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
 import { once } from "node:events";
-import { mkdir, mkdtemp, readFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, realpath, unlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
+import type { ScStatus } from "../server/git/source-control.ts";
 import type { TestContext } from "node:test";
 import { fileURLToPath } from "node:url";
 import { waitForListeningLine } from "../test-support/daemon.ts";
@@ -80,7 +81,7 @@ async function fixture(t: TestContext) {
 	assert.equal(opened.status, 200);
 	const { board: { id: workspace } } = await opened.json() as { board: { id: string } };
 	assert.match(workspace, /^[a-f0-9]{6,64}$/);
-	return { base, token, dir, env, workspace, get, post };
+	return { base, token, dir, env, folder, workspace, get, post };
 }
 
 async function firstSnapshot(response: Response) {
@@ -163,11 +164,85 @@ test("authenticated SSE rejects an unknown workspace before opening the stream",
 	assert.equal(await response.text(), "no such workspace");
 });
 
+async function seedGit(folder: string, env: Record<string, string>) {
+	const git = (...args: string[]) => execFileSync("git", args, { cwd: folder, env, encoding: "utf8" }).trim();
+	git("init", "-b", "main");
+	git("config", "user.name", "Mobile Fixture");
+	git("config", "user.email", "fixture@example.test");
+	await writeFile(join(folder, ".git", "info", "exclude"), "/.pi-studio/\n");
+	await writeFile(join(folder, "base.txt"), "base\n");
+	git("add", "base.txt");
+	git("commit", "-m", "Seed Git");
+	return git;
+}
+
+test("Mobile Git writes apply only to the reviewed checkout and staged files", async (t) => {
+	const fx = await fixture(t);
+	const git = await seedGit(fx.folder, fx.env);
+	const root = await realpath(fx.folder);
+	const route = (repo: string) => `/git/mobile-changes?workspace=${fx.workspace}&repo=${encodeURIComponent(repo)}`;
+	const auth = `&token=${fx.token}`;
+	const ref = route(root) + auth;
+	const status = async () => {
+		const res = await fx.get(ref);
+		assert.equal(res.status, 200, await res.clone().text());
+		return res.json() as Promise<ScStatus>;
+	};
+	const write = async (command: string, fields: Record<string, unknown> = {}, now?: Awaited<ReturnType<typeof status>>) => {
+		const state = now ?? await status();
+		return fx.post(ref, { currentBranch: state.branch, checkoutId: state.checkoutId, head: state.head, command, ...fields });
+	};
+	const ok = async (res: Response) => {
+		const text = await res.text();
+		assert.equal(JSON.parse(text).ok, true, `Git action returned ${res.status}: ${text}`);
+	};
+	assert.equal((await fx.get(route(root))).status, 403);
+	assert.equal((await fx.get(route(fx.dir) + auth)).status, 409);
+	assert.equal((await write("push")).status, 409);
+	const initial = await status();
+	await ok(await write("createBranch", { name: "topic", hash: initial.head }));
+	await ok(await write("addTag", { name: "marker", hash: initial.head }));
+	assert.equal(git("rev-parse", "marker"), initial.head);
+	await ok(await write("checkoutBranch", { branch: "topic" }));
+	assert.equal(git("branch", "--show-current"), "topic");
+	assert.equal((await write("mergeBranch", { branch: "topic" }, initial)).status, 409);
+	await writeFile(join(root, "only-staged.txt"), "included\n");
+	await writeFile(join(root, "later.txt"), "excluded\n");
+	assert.equal((await write("checkoutBranch", { branch: "main" })).status, 409);
+	let current = await status();
+	await ok(await write("stage", { paths: ["only-staged.txt"], snapshot: current.changesSnapshot }, current));
+	current = await status();
+	await ok(await write("unstage", { paths: ["only-staged.txt"], snapshot: current.stagedSnapshot }, current));
+	current = await status();
+	await ok(await write("stage", { paths: ["only-staged.txt"], snapshot: current.changesSnapshot }, current));
+	current = await status();
+	assert.equal((await write("commit", { message: "Wrong snapshot", stagedSnapshot: initial.stagedSnapshot }, current)).status, 409);
+	await ok(await write("commit", { message: "Mobile commit", stagedSnapshot: current.stagedSnapshot }, current));
+	assert.equal(git("log", "-1", "--format=%s"), "Mobile commit");
+	assert.equal(git("diff-tree", "--no-commit-id", "--name-only", "-r", "HEAD"), "only-staged.txt");
+	assert.match(git("status", "--short"), /\?\? later.txt/);
+	// Move the unrelated untracked file out of Git's checkout before branch operations.
+	await unlink(join(root, "later.txt"));
+	await ok(await write("checkoutBranch", { branch: "main" }));
+	await writeFile(join(root, "advance.txt"), "advance\n");
+	git("add", "advance.txt");
+	git("commit", "-m", "Advance main");
+	const main = git("rev-parse", "HEAD");
+	await ok(await write("checkoutBranch", { branch: "topic" }));
+	await ok(await write("rebaseCurrentBranch", { branch: "main" }));
+	assert.equal(git("rev-parse", "HEAD^"), main);
+	await ok(await write("checkoutBranch", { branch: "main" }));
+	await ok(await write("mergeBranch", { branch: "topic" }));
+	assert.equal(git("rev-parse", "HEAD"), git("rev-parse", "topic"));
+});
+
 test("Firefox exercises the served mobile shell and conversation on an isolated daemon", {
 	skip: process.env.PI_STUDIO_MOBILE_FIREFOX_TEST !== "1" && "opt in with PI_STUDIO_MOBILE_FIREFOX_TEST=1",
 	timeout: 50_000,
 }, async (t) => {
 	const fx = await fixture(t);
+	await seedGit(fx.folder, fx.env);
+	await writeFile(join(fx.folder, "phone.txt"), "from the phone\n");
 	const made = await fx.post(`/thread?workspace=${fx.workspace}&token=${fx.token}`, { title: "Fixture thread", ...model });
 	assert.equal(made.status, 200, await made.clone().text());
 	const { threadId } = await made.json() as { threadId: string };
