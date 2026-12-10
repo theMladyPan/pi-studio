@@ -221,7 +221,7 @@ async function answer(board: DispatchBoard, request: LibreRequest, paths: string
 		case "commitDetails": {
 			const repo = str(f, "repo");
 			const hash = str(f, "commitHash");
-			const out = await libreCommitDetails(repo, hash);
+			const out = await libreCommitDetails(repo, hash, bool(f, "includeRefs"));
 			return [{ command: "commitDetails", commitDetails: out.details, error: out.error }];
 		}
 		case "commitComparison": {

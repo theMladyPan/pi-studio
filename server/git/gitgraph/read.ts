@@ -115,9 +115,10 @@ type Refs = {
  * `%(*objectname)` is the commit an annotated tag names and is empty for a lightweight one, which is
  * exactly the difference the graph draws; `%(upstream:lstrip=2)` is the branch a local one tracks.
  */
-async function readRefs(repo: string): Promise<ReadResult<Refs>> {
+async function readRefs(repo: string, commitHash?: string): Promise<ReadResult<Refs>> {
 	const result = await gitText(repo, [
 		"for-each-ref",
+		...(commitHash ? [`--points-at=${commitHash}`] : []),
 		`--format=%(refname)${REF_FIELD}%(objectname)${REF_FIELD}%(*objectname)${REF_FIELD}%(upstream:lstrip=2)${REF_RECORD}`,
 		"refs/heads",
 		"refs/remotes",
@@ -1037,11 +1038,13 @@ export async function libreCommits(repo: string, opts: { maxCommits: number; bra
 	return { commits: nodes, head: headHash, more: old.value.moreCommitsAvailable, error: null };
 }
 
-export async function libreCommitDetails(repo: string, hash: string): Promise<{ details: import("./libre.ts").GitCommitDetails | null; error: GitQueryError | null }> {
+export async function libreCommitDetails(repo: string, hash: string, includeRefs = false): Promise<{ details: import("./libre.ts").GitCommitDetails | null; error: GitQueryError | null }> {
 	const meta = await readMetadata(repo, hash === LibreUncommitted ? "HEAD" : hash);
 	if (!meta.ok) return { details: null, error: libreError(meta.error) };
-	// Detect stash
-	const stashes = await libreStashes(repo);
+	const [stashes, refs] = await Promise.all([
+		libreStashes(repo),
+		includeRefs && hash !== LibreUncommitted ? readRefs(repo, meta.value.hash) : null,
+	]);
 	const isStash = stashes.some((s) => s.hash === hash);
 	let changes: import("./protocol.ts").GitFileChange[] = [];
 	if (hash === LibreUncommitted) {
@@ -1074,6 +1077,11 @@ export async function libreCommitDetails(repo: string, hash: string): Promise<{ 
 			committerDate: meta.value.committerDate,
 			body: meta.value.body,
 			fileChanges,
+			...(refs?.ok ? { refs: [
+				...refs.value.heads.map(({ name }) => ({ name, type: "head" as const })),
+				...refs.value.remotes.map(({ name }) => ({ name, type: "remote" as const })),
+				...refs.value.tags.map(({ name }) => ({ name, type: "tag" as const })),
+			] } : {}),
 		},
 		error: null,
 	};

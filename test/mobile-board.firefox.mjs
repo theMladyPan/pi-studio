@@ -101,7 +101,7 @@ function installFixture() {
 	};
 }
 
-export async function exerciseMobile({ base, token, dir, env, workspace, threadId, reply, post, selectedCommit, stopOnly = false }) {
+export async function exerciseMobile({ base, token, dir, env, workspace, threadId, reply, post, selectedCommit, longBranch, stopOnly = false }) {
 	const profile = join(dir, "profile");
 	await mkdir(profile);
 	const seed = await post(`/message?workspace=${workspace}&token=${token}`, {
@@ -368,7 +368,19 @@ export async function exerciseMobile({ base, token, dir, env, workspace, threadI
 		await until('!!fx.el(".mg-commit")');
 		await ev('fx.gitButton = (text, root = document) => [...root.querySelectorAll("button")].find(b => b.textContent === text)');
 		await check('!fx.el(".mobile-git h1") && fx.el(\'select[aria-label="Branch"]\').value === "" && !fx.gitButton("Merge branch…")');
-		await ev(`fx.commitActions = () => fx.el('[data-commit-hash="${selectedCommit}"]').parentElement.querySelector(".mg-actions").click()`);
+		await ev(`fx.commitRow = () => fx.el('[data-commit-hash="${selectedCommit}"]'); fx.commitActions = () => fx.commitRow().parentElement.querySelector(".mg-actions").click()`);
+		await check(`fx.commitRow().querySelector(".mg-ref").textContent === ${JSON.stringify(longBranch)} && fx.commitRow().querySelector(".mg-ref-count").textContent === "+2 refs" && !fx.commitRow().querySelector(".mg-chevron")`);
+		await check(`(() => {
+			const row = fx.commitRow(), ref = row.querySelector(".mg-ref"), menu = row.parentElement.querySelector(".mg-actions");
+			const lines = document.createRange(); lines.selectNodeContents(ref.querySelector("code"));
+			return row.scrollWidth <= row.clientWidth && ref.scrollWidth <= ref.clientWidth && lines.getClientRects().length > 1
+				&& menu.offsetHeight >= 44 && menu.offsetWidth >= 44 && !menu.offsetTop;
+		})()`);
+		await ev('fx.commitRow().click()');
+		await until('!!fx.el(".mg-detail-refs")');
+		assert.deepEqual(JSON.parse(await ev('JSON.stringify([...document.querySelectorAll(".mg-detail-refs code")].map(ref => ref.textContent))')), [longBranch, "topic-marker", "selected-tag"]);
+		await ev('fx.el("#mobile-back").click()');
+		await until('!!fx.commitRow()');
 		await ev('fx.commitActions()');
 		await check('fx.hittable(fx.gitButton("Merge…", fx.el(".mobile-item-wheel")))');
 		await ev('fx.gitButton("Merge…", fx.el(".mobile-item-wheel")).click()');
@@ -390,7 +402,11 @@ export async function exerciseMobile({ base, token, dir, env, workspace, threadI
 		await ev('fx.el(".mg-write-dialog input").value = "phone-tag"; fx.el(".mg-write-dialog [type=submit]").click()');
 		await until('fx.el(".mg-write-dialog [role=status]").textContent === "Git action completed."');
 		await ev('fx.gitButton("Close",fx.el(".mg-write-dialog")).click()');
-		await until('fx.el(".mg-commit")?.textContent.includes("phone-tag")');
+		await until('fx.el(".mg-commit")?.textContent.includes("+1 ref")');
+		await ev('fx.el(".mg-commit").click()');
+		await until('fx.el(".mg-detail-refs")?.textContent.includes("phone-tag")');
+		await ev('fx.el("#mobile-back").click()');
+		await until('!!fx.commitRow()');
 		await ev('fx.commitActions(); fx.gitButton("Merge…", fx.el(".mobile-item-wheel")).click()');
 		await until(`fx.el(".mg-write-dialog [role=status]").textContent === "Merge commit ${selectedCommit.slice(0, 7)} into main."`);
 		await ev('fx.el(".mg-write-dialog [type=submit]").click()');

@@ -47,21 +47,43 @@ function actionsButton(id, label) {
 		"aria-label": label, title: label }, "⋯");
 }
 
-function renderHistory(commits, head, more, openCommit) {
+function refBadge(ref, current = false) {
+	return elt("span", { className: "mg-ref" }, elt("code", {}, ref.name),
+		current && elt("span", { className: "mg-head" }, "HEAD"));
+}
+
+function historyRefs(refs, currentBranch, upstream, filter) {
+	const primary = refs.find((ref) => ref.type === "head" && ref.name === currentBranch)
+		?? refs.find((ref) => ref.type === filter.type && ref.name === filter.name)
+		?? refs.find((ref) => ref.type !== "tag") ?? refs[0];
+	if (!primary) return null;
+	const current = primary.type === "head" && primary.name === currentBranch;
+	const tracked = current && refs.find((ref) => ref.type === "remote" && ref.name === upstream);
+	const hidden = refs.length - (tracked ? 2 : 1);
+	return elt("span", { className: "mg-refs" }, refBadge(primary, current), tracked && refBadge(tracked),
+		hidden > 0 && elt("span", { className: "mg-ref-count" }, `+${hidden} ${hidden === 1 ? "ref" : "refs"}`));
+}
+
+function renderHistory(commits, head, more, openCommit, branches, filter) {
 	const { rows, width } = layoutGraph(commits, { more });
-	const laneWidth = graphWidth(width);
+	const laneWidth = Math.max(44, graphWidth(width));
 	return elt("div", { className: "mg-stack" }, commits.map((commit, i) => {
 		const { hash, parentHashes, refs, message } = commit;
-		const lanes = drawLanes(rows[i], laneWidth, LANES, { current: hash === head });
-		lanes.setAttribute("width", String(Math.max(44, laneWidth - 4)));
+		const current = hash === head;
+		const lanes = drawLanes(rows[i], laneWidth, LANES, { current });
+		// Stretch links to fill variable-height rows, but keep the node centered at its original height.
+		const node = lanes.cloneNode(false);
+		node.append(lanes.lastChild);
+		const graph = elt("span", { className: "mg-lanes", style: `inline-size: ${laneWidth}px` }, lanes, node);
+		const currentBranch = current ? branches.head : null;
+		const upstream = currentBranch ? branches.upstreams?.[currentBranch] : null;
 		const id = `git-commit:${hash}:${i}`;
-		const row = btn([lanes, elt("span", { className: "mg-copy" },
+		const row = btn([graph, elt("span", { className: "mg-copy" },
 			elt("span", { className: "mg-subject" }, message || "Untitled commit"),
 			elt("span", { className: "mg-summary" }, elt("code", {}, short(hash)),
 				parentHashes.length > 1 && elt("span", {}, "Merge"),
-				hash === head && elt("span", { className: "mg-ref mg-head" }, "HEAD"),
-				refs.slice(0, 3).map(({ name }) => elt("span", { className: "mg-ref", title: name }, name)))),
-			elt("span", { className: "mg-chevron", "aria-hidden": true }, "›")],
+				current && !currentBranch && elt("span", { className: "mg-head" }, "HEAD")),
+			historyRefs(refs, currentBranch, upstream, filter))],
 			() => openCommit(hash), { className: "mg-row mg-commit", "data-item-wheel": id, "data-commit-hash": hash });
 		return elt("div", { className: "mg-commit-row" }, row, actionsButton(id, `Actions for commit ${short(hash)}`));
 	}));
@@ -74,6 +96,10 @@ function renderCommit(detail, repoName, openDiff) {
 		elt("p", {}, elt("strong", {}, "Commit "), elt("code", {}, detail.hash)),
 		elt("p", {}, elt("strong", {}, "Parents "), elt("code", {}, detail.parents.map((hash) => short(hash)).join(", ") || "Initial commit")),
 		body.length > 0 && elt("p", { className: "mg-message" }, body.join("\n").trimStart())));
+	if (detail.refs?.length) panel.append(elt("section", { className: "mg-detail mg-detail-refs" },
+		elt("h2", { className: "mg-kicker" }, "Refs"),
+		detail.refs.map((ref) => elt("div", { className: "mg-refs" }, refBadge(ref),
+			elt("span", { className: "mg-meta" }, { head: "Branch", remote: "Remote branch", tag: "Tag" }[ref.type])))));
 	panel.append(elt("h2", { className: "mg-kicker" }, detail.parents.length > 1 ? "Changes from first parent" : "Changed files"));
 	panel.append(detail.fileChanges.length ? elt("div", { className: "mg-stack" }, detail.fileChanges.map((file, i) => {
 		const name = file.oldFilePath && file.oldFilePath !== pathOf(file) ? `${file.oldFilePath} → ${pathOf(file)}` : pathOf(file);
@@ -352,7 +378,7 @@ export function mountGit({ root, request, navigate }) {
 			const offset = root.scrollTop;
 			commitWheel.dismiss();
 			history.replaceChildren(elt("h2", { className: "mg-kicker" }, "Commit history"), commits.length
-				? renderHistory(commits, reply.head, more, openCommit)
+				? renderHistory(commits, reply.head, more, openCommit, branches, { name: branch, type: local ? "head" : "remote" })
 				: notice(branch ? "No commits for this branch in the loaded history." : "No commits in this repository."),
 				...(more ? [limit < MAX_COMMITS ? moreButton : notice(`Mobile can load up to ${MAX_COMMITS} commits. Open Classic for more history.`)] : []));
 			root.scrollTop = offset;
@@ -394,7 +420,7 @@ export function mountGit({ root, request, navigate }) {
 		const repos = await repositories(signal);
 		signal.throwIfAborted();
 		if (!Object.hasOwn(repos, repo)) throw new Error("This repository is no longer available in this workspace.");
-		const reply = await command("commitDetails", repo, { commitHash: hash }, signal);
+		const reply = await command("commitDetails", repo, { commitHash: hash, includeRefs: true }, signal);
 		signal.throwIfAborted();
 		const detail = reply.commitDetails;
 		if (!FULL_HASH.test(detail?.hash) || !detail.hash.toLowerCase().startsWith(hash) || !Array.isArray(detail.fileChanges)) {
