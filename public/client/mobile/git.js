@@ -1,6 +1,7 @@
 import { diffKindOf } from "../diff-table.js";
-import { btn, dateOf, elt, repoLabel, short } from "../gitgraph/dom.js";
+import { btn, copyText, dateOf, elt, repoLabel, short } from "../gitgraph/dom.js";
 import { drawLanes, graphWidth, layoutGraph } from "../gitgraph/graph.js";
+import { mountItemWheel } from "./item-wheel.js";
 
 const PAGE_SIZE = 50;
 const MAX_COMMITS = 300;
@@ -40,6 +41,11 @@ function branchHistory(commits, branch, type) {
 	});
 }
 
+function actionsButton(id, label) {
+	return elt("button", { type: "button", className: "mg-actions", "data-wheel-for": id,
+		"aria-label": label, title: label }, "⋯");
+}
+
 function renderHistory(commits, head, more, openCommit) {
 	const { rows, width } = layoutGraph(commits, { more });
 	const laneWidth = graphWidth(width);
@@ -47,14 +53,16 @@ function renderHistory(commits, head, more, openCommit) {
 		const { hash, parentHashes, refs, message } = commit;
 		const lanes = drawLanes(rows[i], laneWidth, LANES, { current: hash === head });
 		lanes.setAttribute("width", String(Math.max(44, laneWidth - 4)));
-		return btn([lanes, elt("span", { className: "mg-copy" },
+		const id = `git-commit:${hash}:${i}`;
+		const row = btn([lanes, elt("span", { className: "mg-copy" },
 			elt("span", { className: "mg-subject" }, message || "Untitled commit"),
 			elt("span", { className: "mg-summary" }, elt("code", {}, short(hash)),
 				parentHashes.length > 1 && elt("span", {}, "Merge"),
 				hash === head && elt("span", { className: "mg-ref mg-head" }, "HEAD"),
 				refs.slice(0, 3).map(({ name }) => elt("span", { className: "mg-ref", title: name }, name)))),
 			elt("span", { className: "mg-chevron", "aria-hidden": true }, "›")],
-			() => openCommit(hash), { className: "mg-row mg-commit" });
+			() => openCommit(hash), { className: "mg-row mg-commit", "data-item-wheel": id, "data-commit-hash": hash });
+		return elt("div", { className: "mg-commit-row" }, row, actionsButton(id, `Actions for commit ${short(hash)}`));
 	}));
 }
 
@@ -102,11 +110,13 @@ export function mountGit({ root, request, navigate }) {
 	const graph = screen("Source control", "Git graph");
 	const repoInput = elt("select", { "aria-label": "Repository" });
 	const branchInput = elt("select", { "aria-label": "Branch" });
+	const branchActions = elt("div", { className: "mg-branch-actions", hidden: true });
 	const filters = elt("div", { className: "mg-filters", hidden: true },
-		elt("label", {}, "Repository", repoInput), elt("label", {}, "Branch", branchInput));
+		elt("label", {}, "Repository", repoInput), elt("label", {}, "Branch", branchInput), branchActions);
 	const history = elt("div", {});
+	const actionStatus = elt("p", { className: "mg-action-status", role: "status" });
 	const progress = elt("div", { className: "mg-progress", role: "status" });
-	graph.append(filters, history, progress);
+	graph.append(filters, actionStatus, history, progress);
 
 	let routeKey = "";
 	let routeType = "";
@@ -120,6 +130,51 @@ export function mountGit({ root, request, navigate }) {
 	let needsRefresh = true;
 	let lastCommit = null;
 	let lastDiff = null;
+
+	function notify(message) {
+		if (routeType === "git" && !destroyed) actionStatus.textContent = message;
+	}
+
+	async function copyValue(label, value) {
+		try {
+			await copyText(value);
+			notify(`${label} copied.`);
+		} catch {
+			notify(`Could not copy ${label.toLowerCase()}: ${value}`);
+		}
+	}
+
+	const openCommit = (hash) => navigate({ kind: "commit", repo, hash });
+	// History can be replaced while the branch target stays mounted.
+	const branchWheel = mountItemWheel({
+		root: branchActions, notify,
+		actionsFor(row) {
+			const name = row.dataset.branchName;
+			if (routeType !== "git" || !name || !branches?.branches.includes(name)) return [];
+			commitWheel.dismiss();
+			return [
+				{ label: "Filter history", run: () => selectBranch(name) },
+				{ label: "Copy branch name", run: () => copyValue("Branch name", name) },
+			];
+		},
+	});
+	const commitWheel = mountItemWheel({
+		root: history, notify,
+		actionsFor(row) {
+			const hash = row.dataset.commitHash;
+			if (routeType !== "git" || !hash) return [];
+			branchWheel.dismiss();
+			return [
+				{ label: "Open details", run: () => openCommit(hash) },
+				{ label: "Copy full hash", run: () => copyValue("Commit hash", hash) },
+			];
+		},
+	});
+
+	function dismissWheels() {
+		branchWheel.dismiss();
+		commitWheel.dismiss();
+	}
 
 	function stopRead() {
 		pending?.abort();
@@ -175,11 +230,29 @@ export function mountGit({ root, request, navigate }) {
 		return init.repos;
 	}
 
+	function renderBranchActions() {
+		const name = branches && (branch || branches.head);
+		const row = branchActions.firstElementChild;
+		branchActions.hidden = !name;
+		if (!name) {
+			branchWheel.dismiss();
+			branchActions.replaceChildren();
+			return;
+		}
+		const id = `git-branch:${name}`;
+		const label = branch ? name : `Current branch: ${name}`;
+		if (row?.dataset.itemWheel === id && row.textContent === label) return;
+		branchWheel.dismiss();
+		branchActions.replaceChildren(elt("span", { className: "mg-branch-name", "data-item-wheel": id,
+			"data-branch-name": name, title: label }, label), actionsButton(id, `Actions for branch ${name}`));
+	}
+
 	function setBranches() {
 		branchInput.replaceChildren(elt("option", { value: "" }, "All branches"),
 			...(branches?.branches ?? []).map((name) => elt("option", { value: name }, name)));
 		branchInput.value = branch;
 		branchInput.disabled = !branches?.branches.length;
+		renderBranchActions();
 	}
 
 	const moreButton = btn("Load more commits", () => {
@@ -191,6 +264,7 @@ export function mountGit({ root, request, navigate }) {
 		moreButton.disabled = true;
 		repoInput.disabled = !init;
 		branchInput.disabled = !branches?.branches.length;
+		renderBranchActions();
 		void run(progress, page && limit > page.limit ? "Loading more commits…" : "Loading Git history…", async (signal) => {
 			if (!branches) {
 				const repos = await repositories(signal);
@@ -234,10 +308,10 @@ export function mountGit({ root, request, navigate }) {
 			const loadedCommits = reply.commits.filter((commit) => FULL_HASH.test(commit.hash)).slice(0, limit);
 			const commits = branchHistory(loadedCommits, branch, local ? "head" : "remote");
 			const more = reply.moreCommitsAvailable === true;
-			const selectedRepo = repo;
 			const offset = root.scrollTop;
+			commitWheel.dismiss();
 			history.replaceChildren(elt("h2", { className: "mg-kicker" }, "Commit history"), commits.length
-				? renderHistory(commits, reply.head, more, (hash) => navigate({ kind: "commit", repo: selectedRepo, hash }))
+				? renderHistory(commits, reply.head, more, openCommit)
 				: notice(branch ? "No commits for this branch in the loaded history." : "No commits in this repository."),
 				...(more ? [limit < MAX_COMMITS ? moreButton : notice(`Mobile can load up to ${MAX_COMMITS} commits. Open Classic for more history.`)] : []));
 			root.scrollTop = offset;
@@ -248,6 +322,8 @@ export function mountGit({ root, request, navigate }) {
 	}
 
 	function clearHistory() {
+		dismissWheels();
+		actionStatus.textContent = "";
 		page = null;
 		history.replaceChildren();
 	}
@@ -258,17 +334,18 @@ export function mountGit({ root, request, navigate }) {
 		repo = next;
 		branch = "";
 		branches = null;
-		setBranches();
 		clearHistory();
+		setBranches();
 		loadGraph();
 	};
-	branchInput.onchange = () => {
-		const next = branchInput.value;
+	function selectBranch(next) {
 		if (routeType !== "git" || !branches || next === branch || (next && !branches.branches.includes(next))) return;
 		branch = next;
+		branchInput.value = next;
 		clearHistory();
 		loadGraph();
-	};
+	}
+	branchInput.onchange = () => selectBranch(branchInput.value);
 
 	async function commitFor(repo, hash, signal) {
 		const repos = await repositories(signal);
@@ -340,6 +417,8 @@ export function mountGit({ root, request, navigate }) {
 			const key = board?.status === "signed-out" || board?.status === "unavailable" ? ""
 				: type === "git" ? "git" : type === "commit" || type === "diff" ? JSON.stringify([type, route.repo, route.hash, route.change]) : "";
 			if (routeKey === key) return;
+			dismissWheels();
+			actionStatus.textContent = "";
 			stopRead();
 			routeKey = key;
 			routeType = key ? type : "";
@@ -359,6 +438,8 @@ export function mountGit({ root, request, navigate }) {
 		},
 		destroy() {
 			destroyed = true;
+			branchWheel.destroy();
+			commitWheel.destroy();
 			stopRead();
 			repoInput.onchange = branchInput.onchange = null;
 			lastCommit = lastDiff = null;

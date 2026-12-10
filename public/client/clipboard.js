@@ -1,13 +1,11 @@
 /**
  * Plain text onto the clipboard, for the pages that copy it.
  *
- * Two places put text on the clipboard on a human's press: the board's copy presses and the git
- * graph's copy menus. They differ only in the words a refusal wears, so those words are the one
- * option and everything else is shared: the modern call where there is one, and the old selection
- * trick — a temporary box is selected and the browser is asked to copy the selection — where there
- * is not. A board reached over the network is not a secure context and has no modern call, so the
- * trick is the only way there; a page that has the modern call but is refused it stays refused,
- * because the trick is not a permission and must not be tried as one.
+ * Use the modern call where there is one, and the old selection trick — a temporary box is
+ * selected and the browser is asked to copy the selection — where there is not. A board reached
+ * over the network is not a secure context and has no modern call, so the trick is the only way
+ * there; a page that has the modern call but is refused it stays refused, because the trick is not
+ * a permission and must not be tried as one.
  *
  * The temporary box is invisible and off the page's flow, and the focus and selection the human had
  * before the trick are put back when they can be: the box would otherwise leave the keyboard and
@@ -24,12 +22,14 @@ function deniedWords(options) {
  * The selection trick on its own, for a caller that has already decided the modern call is absent.
  * Answers `true` when the browser copies the selection, and throws the caller's refusal when it
  * does not or cannot. The temporary box is always taken off the page, and the prior focus and
- * selection are put back when they can be.
+ * selection are put back when they can be. Pass `fallbackContainer` for a modal dialog, where
+ * elements appended to the body are outside the dialog and therefore inert.
  */
 export function selectCopy(text, options) {
 	const deniedMessage = deniedWords(options);
 	const doc = globalThis.document;
-	if (!doc || typeof doc.createElement !== "function" || !doc.body || typeof doc.execCommand !== "function") throw new Error(deniedMessage);
+	const container = options?.fallbackContainer ?? doc?.body;
+	if (!doc || typeof doc.createElement !== "function" || !container || typeof doc.execCommand !== "function") throw new Error(deniedMessage);
 	let active = null;
 	try {
 		active = doc.activeElement ?? null;
@@ -71,7 +71,7 @@ export function selectCopy(text, options) {
 		box.style.top = "0";
 		box.style.opacity = "0";
 	}
-	doc.body.appendChild(box);
+	container.appendChild(box);
 	let copied = false;
 	try {
 		box.select();
