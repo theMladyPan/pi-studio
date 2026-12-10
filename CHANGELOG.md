@@ -2,7 +2,7 @@
 
 ## [Unreleased]
 
-- fix: Document the tap and hold radial menu as the Mobile View default. The standalone mockup shows how it could close cards and preview permanent thread deletion. [t-ab27f0b2]
+- feat: Hold a thread or card on the Mobile Board to open its radial menu. Undo a close from the board, or review the cards and work a permanent thread deletion would remove before confirming. [t-ab27f0b2]
 
 ## [0.14.0] - 2026-12-10
 

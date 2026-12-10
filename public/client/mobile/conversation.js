@@ -4,6 +4,7 @@ import { htmlFrame } from "../html-card-frame.js";
 import { mountCardStickers } from "../card-stickers.js";
 import { renderMarkdown } from "../markdown.js";
 import { createPlayback } from "./playback.js";
+import { mountBoardCardActions } from "./card-actions.js";
 
 const ROUTES = new Set(["threads", "cards", "new-thread", "thread", "card"]);
 const STORAGE_PREFIX = "pi-studio.mobile.conversation.v1:";
@@ -653,8 +654,9 @@ export function mountConversation({ root, workspace, request, navigate, classicH
     });
   }
 
-  function makeRow(item, tree = false) {
+  function makeRow(item, tree = false, boardRow = tree) {
     const row = button("", () => navigate({ kind: item.kind, id: item.key }), "mc-row");
+    if (boardRow) row.dataset.itemWheel = item.key;
     if (!tree) {
       const mark = el("span", "mc-mark");
       mark.append(icon(item.mark === "thread" ? "M20 11a8 8 0 0 1-8 8H5l1-3a8 8 0 1 1 14-5ZM9 10h6m-6 4h4" :
@@ -729,7 +731,7 @@ export function mountConversation({ root, workspace, request, navigate, classicH
     }, (node, item) => {
       if (!item.kind || item.kind === "board") {
         text(node.firstElementChild, item.label);
-        keyed(node.lastElementChild, item.rows, makeRow, (row, info) => {
+        keyed(node.lastElementChild, item.rows, (info) => makeRow(info, false, item.key !== "recovery"), (row, info) => {
           text(row.caption, info.title);
           text(row.sub, info.sub);
           row.classList.toggle("mc-warm", info.warm);
@@ -824,6 +826,7 @@ export function mountConversation({ root, workspace, request, navigate, classicH
     paintTreeGroups(v.groups, groups, v.route.kind);
     text(v.empty, listEmpty("No threads yet."));
     v.empty.hidden = Boolean(needs.length || threads.length || boardRows.length || recoveryRows.length);
+    v.cardActions.sync();
   }
 
   function listEmpty(message) {
@@ -1064,6 +1067,7 @@ export function mountConversation({ root, workspace, request, navigate, classicH
       v.groups = el("div", "");
       v.empty = el("p", "mc-muted");
       scroll.append(v.groups, v.empty);
+      v.cardActions = mountBoardCardActions({ root: node, request, record, fresh });
     } else if (route.kind === "new-thread") {
       v.slot = slotFor("new-thread");
       mast(scroll, "Workspace", "New thread", "Create a thread first, then choose its settings in Quick and send your draft.");
@@ -1183,6 +1187,7 @@ export function mountConversation({ root, workspace, request, navigate, classicH
       board = nextBoard;
       if (fresh()) sawSnapshot = true;
       if (changedRoute || signedOut) {
+        view?.cardActions?.destroy();
         stickers.dismiss();
         stopVoice();
         view?.resize?.disconnect();
@@ -1194,6 +1199,7 @@ export function mountConversation({ root, workspace, request, navigate, classicH
     destroy() {
       if (destroyed) return;
       destroyed = true;
+      view?.cardActions?.destroy();
       stickers.destroy();
       stopVoice();
       view?.resize?.disconnect();
