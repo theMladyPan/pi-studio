@@ -7,6 +7,7 @@
 - feat: Quiet the conversation's own labels — sent, answered and steered messages draw no status line, while a stopped turn keeps its reason. A queued message reads as a draft in muted text with a subdued solid border and a slow sweep across its background alone, still under reduced motion and while it is being rewritten, keeping its edit and withdraw controls [t-f40d965f].
 - feat: Give each Studio agent its own directory for temporary files and large build output, outside shared `/tmp` by default. Studio reclaims disposable files after agent retirement or 24 hours of verified inactivity [t-bd5c038a].
 - feat: Add a standalone mobile board prototype for threads, cards, voice controls, and Git history. Try the Quick wheel for model, context, mode, activity, files, and Git with sample data, and switch between light and dark themes [t-815ed9ad].
+- feat: Open the live Mobile board with `?view=mobile` to send prompts, answer single-choice questions, and review files and Git history from a phone. Drafts survive reloads in the same tab where storage is available; use configured dictation to draft text and tap Listen to hear a completed reply with a local voice [t-e8386908] [t-f8ae5a4d] [t-cabfdf22] [t-f987d2ab] [t-fd4a033e].
 
 ## [0.13.0] - 2026-12-08
 
