@@ -9,6 +9,7 @@ import { createGitDrawer } from "./git-drawer.js";
 // shell and the vendored terminal screen are a single subject, served by the same one rule.
 import { createTerminalDrawer } from "./terminal-drawer.js";
 import { createDictation } from "./dictation.js";
+import { htmlFrame } from "./html-card-frame.js";
 import { createCardLinkControls } from "./card-link-controls.js";
 // The kontainer drawer is the third of its kind: the Docker/Podman topology, the stats cadence the
 // human picked and the sheets that act on a container are one subject, behind the same one rule.
@@ -2617,21 +2618,6 @@ function renderMarkdown(markdown) {
 }
 
 // ---------- bodies -------------------------------------------------------
-/**
- * The frame a whole HTML page is drawn in — the editor's preview and an html card's body share it.
- *
- * One shape is the point: `allow-scripts` and nothing else, so the page has no origin of its own and
- * cannot read this page, carry its session or ask the daemon as it. What the page writes for itself —
- * forms, popups, storage — it gets none of, by the same token.
- */
-function htmlFrame(content, title) {
-  const frame = el("iframe");
-  frame.title = title;
-  frame.setAttribute("sandbox", "allow-scripts");
-  frame.srcdoc = content;
-  return frame;
-}
-
 /**
  * The frames an html card may ask through, by the secret each load made for itself. The secret is
  * sent only to that frame, by message, and never written into the page, so a frame a page put inside

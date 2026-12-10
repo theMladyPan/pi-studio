@@ -18,6 +18,7 @@
 - feat: Open threads and their cards from one Mobile Board tree with card counts and indented branches. Use the header arrows to move between a chat and its cards; they stay visible when a thread has no cards. Choose a dictation language in Settings → Audio without taking space from the composer [t-0e0fb45f] [t-be70a006].
 
 - feat: Set **UI Scale** in Mobile Board Settings to resize the entire interface from 50% to 200%. The choice applies to every Mobile Board open in the same browser and is remembered for later visits [t-89595461].
+- feat: Open interactive HTML cards directly in Mobile Board to try mockups without switching to Classic [t-be70a006].
 
 ## [0.13.0] - 2026-12-08
 

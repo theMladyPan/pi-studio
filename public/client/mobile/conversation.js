@@ -1,5 +1,6 @@
 import { copyText } from "../clipboard.js";
 import { createDictation } from "../dictation.js";
+import { htmlFrame } from "../html-card-frame.js";
 import { paintMarkdown } from "./markdown.js";
 import { createPlayback } from "./playback.js";
 
@@ -866,9 +867,23 @@ export function mountConversation({ root, workspace, request, navigate, classicH
     syncLatest(v);
   }
 
+  function paintCardFrame(v, card) {
+    const html = board.status !== "signed-out" && card?.type === "html" && typeof card.html === "string" && card.html.trim() ? card.html : null;
+    if ((v.frame?.srcdoc ?? null) !== html) {
+      v.frame?.remove();
+      v.frame = html === null ? null : htmlFrame(html, titleOf(card));
+      if (v.frame) {
+        v.frame.className = "mc-html-frame";
+        v.body.before(v.frame);
+      }
+    }
+    if (v.frame) v.frame.title = titleOf(card);
+  }
+
   function paintCard(v) {
     const card = record(v.route.id);
     paintMissing(v, !card || isThread(card));
+    paintCardFrame(v, card);
     if (!card || isThread(card)) return;
     const owner = ownerOf(card);
     const isQuestion = card.type === "question";
@@ -880,8 +895,8 @@ export function mountConversation({ root, workspace, request, navigate, classicH
     text(v.head.sub, isQuestion ? ({ open: "Needs a reply", answered: "Answered", expired: "Expired" })[card.status] ?? "" : "");
     const content = isQuestion ? card.question || card.questions?.map(({ question }) => question).join("\n\n") || "" : card.markdown ?? "";
     const html = card.type === "html";
-    text(v.content, html ? content : "");
     paintMarkdown(v.markdown, html ? "" : content, workspace, hostname);
+    text(v.fallback, html && !v.frame && board.status !== "signed-out" ? content : "");
     text(v.answer, isQuestion && card.answer ? `Answer: ${card.answer}` : "");
     const show = waiting && Boolean(options.length);
     v.classic.hidden = card.type === "note" || (isQuestion && options.length > 0 && !(show && card.allowFreeText));
@@ -1010,16 +1025,16 @@ export function mountConversation({ root, workspace, request, navigate, classicH
         v.resize = new ResizeObserver(reconcile);
         v.resize.observe(scroll);
       } else {
-        const body = el("div", "mc-body");
-        v.content = el("p", "mc-prose");
+        const body = v.body = el("div", "mc-body");
         v.markdown = el("div", "mc-markdown");
+        v.fallback = el("p", "mc-prose");
         v.answer = el("p", "mc-prose");
         v.classic = el("a", "mc-control studio-focus", "Open in Classic");
         v.classic.href = classicHref;
         v.choices = el("div", "mc-choices");
         v.actionPanel = el("div", "");
         v.actionStatus = addActionStatus(v.actionPanel, v, ANSWER_UNKNOWN, "I checked the question and want to try again.", true);
-        body.append(v.markdown, v.content, v.answer, v.classic, v.choices, v.actionPanel);
+        body.append(v.markdown, v.fallback, v.answer, v.classic, v.choices, v.actionPanel);
         v.detail.append(body);
       }
       v.messages = el("div", "mc-messages");

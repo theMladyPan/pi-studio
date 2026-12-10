@@ -124,6 +124,14 @@
   border-radius: calc(var(--studio-radius-panel) + var(--studio-radius-control));
   background: var(--studio-color-panel);
 }
+.mc-html-frame {
+  display: block;
+  inline-size: 100%;
+  block-size: clamp(14rem, 76cqh, 48rem);
+  border: var(--studio-border-width) solid var(--studio-color-divider);
+  border-radius: var(--studio-radius-panel);
+  background: var(--studio-color-panel);
+}
 .mc-stack .mc-row + .mc-row { border-top: var(--studio-border-width) solid var(--studio-color-divider); }
 .mc-row {
   display: flex;
@@ -205,6 +213,7 @@
 .mc-markdown .mc-md-center { text-align: center; }
 .mc-markdown .mc-md-right { text-align: end; }
 .mc-body .mc-control { margin-top: var(--studio-space-s); }
+.mc-html-frame + .mc-body { padding: 0; border: 0; background: transparent; }
 .mc-choices { display: grid; }
 .mc-choice { justify-content: flex-start; text-align: left; overflow-wrap: anywhere; }
 .mc-pill {
