@@ -1,0 +1,203 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Mobile Board · Thread and card actions</title>
+<style>
+:root { color-scheme: dark; font: 16px system-ui, sans-serif; background: #090c10; color: #e5ebf1; }
+* { box-sizing: border-box; }
+body { margin: 0; }
+button { font: inherit; color: inherit; cursor: pointer; }
+button:focus-visible { outline: 2px solid #65adff; outline-offset: -3px; }
+[hidden] { display: none !important; }
+.demo { width: min(100%, 430px); margin: auto; }
+.demo-bar, .app-bar, .board-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.demo-bar { min-height: 48px; padding: 0 12px; color: #a7b2bf; font-size: .79rem; }
+.text-button { min-height: 44px; padding: 0 8px; border: 0; background: none; color: #79b8ff; font-weight: 650; }
+.app { display: flex; flex-direction: column; min-height: max(320px, calc(100dvh - 48px)); background: #0e1319; border: 1px solid #303842; }
+.app-bar { justify-content: flex-start; min-height: 53px; padding: 0 12px; border-bottom: 1px solid #303842; }
+.brand { display: grid; place-items: center; width: 36px; height: 36px; border-radius: 12px; background: #5da7f9; color: #0e1319; font: bold 24px Georgia, serif; }
+.classic { margin-left: auto; color: #79b8ff; font-size: .88rem; }
+main { flex: 1; padding: 10px 12px 14px; }
+h1, h2, p { margin: 0; }
+h1 { margin: 1px 0 12px; font: bold 1.8rem Georgia, serif; }
+.row { display: flex; min-width: 0; align-items: stretch; background: #171c21; border: 1px solid #343c45; border-radius: 12px; overflow: hidden; }
+.row-info { display: flex; flex: 1; align-items: center; justify-content: space-between; gap: 6px; min-width: 0; padding: 7px 10px 8px; }
+.row-title, .meta { display: block; overflow-wrap: anywhere; }
+.row-title { font-weight: 620; font-size: .92rem; }
+.meta { margin-top: 3px; color: #adb7c3; font-size: .77rem; }
+.badge { display: inline-block; margin-right: 5px; padding: 1px 5px; border-radius: 10px; background: #242b32; }
+.chevron { color: #79b8ff; flex: none; }
+.row-button { flex: 0 0 44px; min-height: 48px; padding: 0; background: transparent; border: 0; color: #c8d4e0; }
+.fold { border-right: 1px solid #343c45; color: #79b8ff; }
+.fold span { display: inline-block; }
+.fold[aria-expanded="false"] span { transform: rotate(-90deg); }
+.more { border-left: 1px solid #343c45; font-size: 1.25rem; }
+.row-button:hover, .text-button:hover { background: #222b35; }
+.child { position: relative; margin: 4px 0 0 20px; padding-left: 12px; border-left: 1px solid #343c45; }
+.child::before { content: ''; position: absolute; left: 0; top: 50%; width: 12px; border-top: 1px solid #343c45; }
+.child.orphan { margin-left: 0; padding-left: 0; border-left: 0; }
+.child.orphan::before { display: none; }
+.empty { padding: 12px 0; color: #adb7c3; font-size: .9rem; }
+.tabs { border-top: 1px solid #303842; display: grid; grid-template-columns: repeat(3, 1fr); padding: 7px 0; color: #adb7c3; font-size: .75rem; text-align: center; }
+.tabs b { display: block; font-size: 1.15rem; }
+.tabs .current { color: #79b8ff; }
+.notice { display: flex; justify-content: space-between; align-items: center; gap: 8px; padding: 2px 6px 2px 10px; margin: 0 12px 8px; background: #1b2b3c; border: 1px solid #38516d; border-radius: 10px; font-size: .83rem; }
+.notice p { padding: 8px 0; }
+dialog { inset: auto 0 0; margin: 0 auto; width: min(100%, 430px); max-width: 100%; max-height: 86dvh; overflow: auto; padding: 16px 14px; border: 1px solid #39444f; border-radius: 18px 18px 0 0; color: inherit; background: #171e26; }
+dialog::backdrop { background: #000a; }
+.sheet-title { margin-bottom: 5px; font-size: 1.16rem; }
+.sheet-label { margin-bottom: 12px; color: #adb7c3; font-size: .84rem; }
+.action { display: block; width: 100%; min-height: 48px; padding: 9px 10px; margin-top: 7px; border: 1px solid #39444f; border-radius: 10px; background: #202a35; text-align: left; font-weight: 650; }
+.action small { display: block; margin-top: 3px; color: #b6c1cd; font-weight: 400; }
+.action:hover { background: #293646; }
+.danger { color: #ffb0ac; }
+.warning { font-weight: 650; }
+.impact { margin: 10px 0; padding-left: 22px; font-size: .87rem; line-height: 1.5; }
+summary { min-height: 44px; padding: 11px 0; cursor: pointer; color: #79b8ff; font-size: .85rem; }
+.files { padding: 9px; background: #0e1319; border-radius: 7px; font-size: .8rem; overflow-wrap: anywhere; }
+.footer { display: flex; flex-wrap: wrap; gap: 7px; justify-content: flex-end; margin-top: 10px; }
+.confirm { min-height: 44px; padding: 0 10px; border: 1px solid #9a5d5a; border-radius: 9px; background: #522a2a; font-weight: 650; }
+@media (min-width: 431px) and (min-height: 738px) {
+  .app { min-height: 690px; }
+  dialog { bottom: calc(100dvh - 738px); }
+}
+</style>
+</head>
+<body>
+<div class="demo">
+  <div class="demo-bar"><span>Prototype · Sample data</span><button type="button" class="text-button" id="reset">Reset demo</button></div>
+  <div class="app">
+    <header class="app-bar"><span class="brand">π</span><strong>pi-studio</strong><span class="classic">Classic</span></header>
+    <main>
+      <h1 id="board-title" tabindex="-1">Board</h1>
+      <div id="thread" class="row">
+        <button type="button" class="row-button fold" aria-label="Toggle thread cards" aria-controls="card" aria-expanded="true"><span>⌄</span></button>
+        <div class="row-info"><div><span class="row-title">release notes review</span><span class="meta"><span class="badge">✓ Finished</span><span id="card-count">1 card</span></span></div><span class="chevron" aria-hidden="true">›</span></div>
+        <button type="button" class="row-button more" id="thread-actions" aria-label="Thread actions for release notes review" aria-haspopup="dialog">⋯</button>
+      </div>
+      <div class="child" id="card">
+        <div class="row">
+          <div class="row-info"><div><span class="row-title">v0.14.0 release notes · review draft</span><span class="meta" id="card-meta">Note</span></div><span class="chevron" aria-hidden="true">›</span></div>
+          <button type="button" class="row-button more" id="card-actions" aria-label="Card actions for v0.14.0 release notes review draft" aria-haspopup="dialog">⋯</button>
+        </div>
+      </div>
+      <p class="empty" id="empty" hidden>No open threads or cards.</p>
+      <noscript><p class="empty">Enable JavaScript to try the controls.</p></noscript>
+    </main>
+    <div class="notice" id="notice" hidden><p id="status" role="status"></p><button type="button" class="text-button" id="undo">Undo</button></div>
+    <div class="tabs" aria-hidden="true"><span class="current"><b>▣</b>Board</span><span><b>⊕</b>Quick</span><span><b>☷</b>Settings</span></div>
+  </div>
+</div>
+<dialog id="actions" aria-labelledby="actions-title">
+  <h2 class="sheet-title" id="actions-title"></h2>
+  <p class="sheet-label" id="item-title"></p>
+  <button type="button" class="action" id="close-item" autofocus><span id="close-label"></span><small id="close-hint"></small></button>
+  <button type="button" class="action danger" id="preview">Delete thread…<small>Review what will be deleted.</small></button>
+  <form method="dialog" class="footer"><button type="submit" class="text-button">Cancel</button></form>
+</dialog>
+<dialog id="confirm-delete" aria-labelledby="delete-title">
+  <h2 class="sheet-title" id="delete-title">Delete thread permanently?</h2>
+  <p class="sheet-label">release notes review</p>
+  <p class="warning">You can’t undo this.</p>
+  <ul class="impact">
+    <li id="card-impact"></li>
+    <li>Worktree: <code>.agents/release-review</code></li>
+    <li>Local branch: <code>docs/release-review</code></li>
+  </ul>
+  <details><summary>Work at risk · 1 uncommitted file</summary><p class="files"><code>release-notes.md</code> · modified</p></details>
+  <form method="dialog" class="footer">
+    <button type="submit" class="text-button" value="cancel" autofocus>Cancel</button>
+    <button type="submit" class="confirm danger" value="delete">Delete permanently</button>
+  </form>
+</dialog>
+<script>
+'use strict';
+const byId = id => document.getElementById(id);
+const actions = byId('actions');
+const confirmDelete = byId('confirm-delete');
+const fold = document.querySelector('.fold');
+let threadOpen = true;
+let cardOpen = true;
+let expanded = true;
+let lastClosed = null;
+let opener;
+let item;
+
+function render() {
+  byId('thread').hidden = !threadOpen;
+  byId('card').hidden = !cardOpen || (threadOpen && !expanded);
+  byId('card').classList.toggle('orphan', !threadOpen);
+  byId('empty').hidden = threadOpen || cardOpen;
+  byId('card-count').textContent = cardOpen ? '1 card' : '0 cards';
+  byId('card-meta').textContent = threadOpen ? 'Note' : 'Note · Thread closed';
+  fold.setAttribute('aria-expanded', expanded);
+}
+
+function notify(message, undoable = false) {
+  byId('notice').hidden = !message;
+  byId('undo').hidden = !undoable;
+  byId('status').textContent = message;
+}
+
+function openActions(kind, trigger) {
+  item = kind;
+  opener = trigger;
+  const thread = kind === 'thread';
+  byId('actions-title').textContent = thread ? 'Thread actions' : 'Card actions';
+  byId('item-title').textContent = thread ? 'release notes review' : 'v0.14.0 release notes · review draft';
+  byId('close-label').textContent = thread ? 'Close thread card' : 'Close card';
+  byId('close-hint').textContent = thread && cardOpen ? 'Hide the thread row. Its note stays on the board.' : 'Remove from the board. You can undo this.';
+  byId('preview').hidden = !thread;
+  actions.showModal();
+}
+
+fold.addEventListener('click', () => { expanded = !expanded; render(); });
+for (const kind of ['thread', 'card']) {
+  const trigger = byId(`${kind}-actions`);
+  trigger.addEventListener('click', () => openActions(kind, trigger));
+}
+byId('close-item').addEventListener('click', () => {
+  actions.close();
+  lastClosed = item;
+  if (item === 'thread') threadOpen = false;
+  else cardOpen = false;
+  render();
+  notify(item === 'thread' ? 'Thread card closed.' : 'Card closed.', true);
+  byId('undo').focus();
+});
+byId('undo').addEventListener('click', () => {
+  const restored = lastClosed;
+  if (!restored) return;
+  if (restored === 'thread') threadOpen = true;
+  else { cardOpen = true; expanded = true; }
+  lastClosed = null;
+  render();
+  notify(restored === 'thread' ? 'Thread card restored.' : 'Card restored.');
+  byId(`${restored}-actions`).focus();
+});
+byId('preview').addEventListener('click', () => {
+  actions.close();
+  byId('card-impact').textContent = `Conversation and ${cardOpen || lastClosed === 'card' ? '1 owned card' : 'no owned cards'}`;
+  confirmDelete.querySelector('details').open = false;
+  confirmDelete.returnValue = '';
+  confirmDelete.showModal();
+});
+confirmDelete.addEventListener('close', () => {
+  if (confirmDelete.returnValue !== 'delete') { opener.focus(); return; }
+  threadOpen = cardOpen = false;
+  lastClosed = null;
+  render();
+  notify('Thread permanently deleted.');
+  byId('board-title').focus();
+});
+byId('reset').addEventListener('click', () => {
+  threadOpen = cardOpen = expanded = true;
+  lastClosed = null;
+  render();
+  notify('');
+});
+</script>
+</body>
+</html>

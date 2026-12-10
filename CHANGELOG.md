@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+- fix: Document proposed Mobile Board controls for closing cards, undoing a close, and reviewing what permanent thread deletion would remove. The standalone mockup uses sample data. [t-ab27f0b2]
+
 ## [0.14.0] - 2026-12-10
 
 Pick up a Studio thread from your phone. The new Mobile Board brings conversations, cards, and local Git into one view. In Classic, the **+** button gives you three ways to start, and reminder stickers make cards easier to spot in either view.
