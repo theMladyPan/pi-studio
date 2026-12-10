@@ -155,7 +155,7 @@ export async function exerciseMobile({ base, token, dir, env, workspace, threadI
 		await navigate(`${base}${path}?view=mobile&token=${token}&keep=1`);
 		await until('fx.status() === "fresh" && !!fx.el(".mc-row")');
 		assert.equal(await ev("location.pathname + location.search"), `${path}?view=mobile&keep=1`);
-		assert.equal(await ev('fx.el("#mobile-classic").getAttribute("href")'), `${path}?keep=1`);
+		assert.equal(await ev('fx.el("#mobile-classic").getAttribute("href")'), `${path}?view=classic&keep=1`);
 		await check('fx.el("h1").textContent === "Threads" && fx.streams.length === 1 && fx.sockets.length === 0');
 		await ev('fx.el(".mc-row").click()');
 		await until("!!fx.listen()");
@@ -272,6 +272,27 @@ export async function exerciseMobile({ base, token, dir, env, workspace, threadI
 		await check('!!fx.drafts() && !fx.el(".mc-recovery").hidden');
 		await ev('fx.allowDiscard = true; fx.discard()');
 		await check('fx.drafts() === null && fx.el(".mc-recovery").hidden');
+
+		await viewport(320, 680);
+		await ev('fx.el("#quick-launch").click(); fx.el(`[data-tool="git"]`).click()');
+		await until('!!fx.el(".mg-commit")');
+		await ev('fx.gitButton = (text, root = document) => [...root.querySelectorAll("button")].find(b => b.textContent === text); fx.gitButton("Changes").click()');
+		try { await until('!!fx.gitButton("Stage") && !fx.gitButton("Stage").disabled'); } catch (error) { throw new Error(await ev('fx.el(".mobile-git").innerText'), { cause: error }); }
+		await ev('fx.gitButton("Stage").click()');
+		await until('!!fx.gitButton("Unstage") && !fx.gitButton("Unstage").disabled');
+		await ev('const field = fx.el(".mg-commit-form textarea"); field.value = "Phone commit"; field.dispatchEvent(new Event("input")); fx.gitButton("Commit staged files").click()');
+		await until('!!fx.el(".mg-write-dialog form")');
+		await check('fx.el(".mg-write-dialog").textContent.includes("1 staged file(s) on main")');
+		await ev('fx.el(".mg-write-dialog [type=submit]").click()');
+		await until('fx.el(".mg-write-dialog [role=status]").textContent === "Git action completed."');
+		await ev('fx.gitButton("Close",fx.el(".mg-write-dialog")).click(); fx.gitButton("History").click()');
+		await until('fx.el(".mg-commit")?.textContent.includes("Phone commit")');
+		await ev('fx.el(".mg-commit-row .mg-actions").click(); fx.gitButton("Add tag").click()');
+		await until('!!fx.el(".mg-write-dialog input")');
+		await ev('fx.el(".mg-write-dialog input").value = "phone-tag"; fx.el(".mg-write-dialog [type=submit]").click()');
+		await until('fx.el(".mg-write-dialog [role=status]").textContent === "Git action completed."');
+		await ev('fx.gitButton("Close",fx.el(".mg-write-dialog")).click()');
+		await until('fx.el(".mg-commit")?.textContent.includes("phone-tag")');
 
 		assert.deepEqual(errors, []);
 		await navigate(`${base}/w/000000?view=mobile&token=${token}`);

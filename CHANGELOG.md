@@ -10,6 +10,8 @@
 - feat: Open the live Mobile board with `?view=mobile` to send prompts, answer single-choice questions, and review files and Git history from a phone; use configured dictation to draft text and tap Listen to hear a completed reply with a local voice. The composer and Quick fit above the keyboard, and Jump to latest returns you to the newest messages; drafts survive reloads in the same tab where storage is available, can be copied or discarded when a thread is removed, and are cleared at sign-out [t-e8386908] [t-f8ae5a4d] [t-cabfdf22] [t-f987d2ab] [t-fd4a033e] [t-f177234e].
 - feat: Quick shows tools for the current mobile screen. Press and hold a file, folder, branch, or commit to see read-only actions for that item [t-0d5e16a0].
 - feat: Read formatted Markdown in Mobile conversations, notes, and questions. Workspace file links download the file, and diagrams and other rich blocks stay readable as code [t-5223b607]. [t-0d5e16a0]
+- feat: Switch local branches, merge, rebase, and create branches and tags from Mobile Git. Stage, unstage, and commit local files in the selected worktree under Changes [t-815ed9ad].
+- feat: Open Mobile Board by default on recognized mobile browsers. Use the Classic link to switch back; desktop browsers still open Classic [t-815ed9ad].
 
 ## [0.13.0] - 2026-12-08
 

@@ -1,10 +1,10 @@
 # Mobile board: current behavior and delivery gates
 
-The assembled branch includes an opt-in Mobile board for the same workspace as Classic. It supports reading threads and cards, sending text prompts, answering simple questions, and reviewing files and Git history. Configured dictation and explicit playback of completed replies with browser voices reported as local are implemented. Physical phone behavior, audible playback latency, and live paid transcription remain separate gates for a wider rollout.
+The assembled branch includes a Mobile board for the same workspace as Classic. It supports reading threads and cards, sending text prompts, answering simple questions, and reviewing files and Git history. Configured dictation and explicit playback of completed replies with browser voices reported as local are implemented. Physical phone behavior, audible playback latency, and live paid transcription remain separate gates for a wider rollout.
 
 ## Open Mobile
 
-Open a Studio workspace and add `?view=mobile` to its URL: `/w/<id>?view=mobile`. If there are other query parameters, use `&view=mobile` before any fragment. Replace an existing `view` value with `mobile`. Use the same signed-in session as Classic. The **Classic** link in the Mobile header returns to the canvas. Studio opens Classic by default, including on phones.
+Studio opens Mobile Board when the browser identifies itself as mobile and Classic otherwise. Use `/w/<id>?view=mobile` to open Mobile explicitly or `?view=classic` to open the canvas. The **Classic** link in the Mobile header sets this override. Both views use the same signed-in session. A tablet requesting a desktop website may need the explicit Mobile URL.
 
 ## Walkthrough and scope
 
@@ -27,7 +27,7 @@ Use Classic for canvas editing, file writes, Git mutations, and composer feature
 | Quick | [Quick](../public/client/mobile/quick.js), [`/model`](../server/routes/board/config.ts), [`/mode`](../server/routes/board/thread.ts) | Wheel, five tool sheets, strict thread settings, and navigation to Git |
 | Git | [Mobile Git](../public/client/mobile/git.js), [Git routes](../server/routes/gitgraph.ts), [graph layout](../public/client/gitgraph/graph.js) | Read-only graph, repository and branch selection, commit and diff screens |
 
-**Routes and controller lifecycle.** The shell validates `#threads`, `#cards`, `#new-thread`, `#thread/<id>`, `#card/<id>`, `#git`, `#commit/<repo>/<hash>`, and `#diff/<repo>/<hash>/<change>`. Detail fields are URL encoded; `change` is an index into the commit's changed files. The shell handles Back and Forward and saves the route and scroll positions in the tab's session storage when available. After a valid snapshot a missing target shows an empty state and Back, with no composer for another thread. `classicHref` points to the same workspace with the Mobile selector, any bootstrap token, and the fragment removed.
+**Routes and controller lifecycle.** The shell validates `#threads`, `#cards`, `#new-thread`, `#thread/<id>`, `#card/<id>`, `#git`, `#commit/<repo>/<hash>`, and `#diff/<repo>/<hash>/<change>`. Detail fields are URL encoded; `change` is an index into the commit's changed files. The shell handles Back and Forward and saves the route and scroll positions in the tab's session storage when available. After a valid snapshot a missing target shows an empty state and Back, with no composer for another thread. `classicHref` points to the same workspace with `view=classic` and without the bootstrap token or fragment.
 
 ```text
 createBoardStore(options) -> { get, subscribe, start, stop, request }

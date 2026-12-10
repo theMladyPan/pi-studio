@@ -431,7 +431,7 @@ export async function sourceControlStage(folder: string, input: unknown, stage: 
 }
 
 /** Commit the staged files under a message. Nothing staged, or no message, is a refusal with a reason. */
-export async function sourceControlCommit(folder: string, message: unknown): Promise<ScCommitOutcome> {
+export async function sourceControlCommit(folder: string, message: unknown, expected?: { checkoutId: unknown; stagedSnapshot: unknown; head: unknown; branch: unknown }): Promise<ScCommitOutcome> {
 	const text = typeof message === "string" ? message.trim() : "";
 	if (!text) return { ok: false, error: "a commit message is needed" };
 	if (text.length > 1000) return { ok: false, error: "that message is too long for one commit" };
@@ -446,6 +446,16 @@ export async function sourceControlCommit(folder: string, message: unknown): Pro
 	const held = holdWrite(root);
 	if (!held.ok) return held;
 	try {
+		if (expected) {
+			const read = await statusAt(folder, root);
+			if (!read.ok) return read;
+			const blocked = batchBlocked(read.status);
+			if (blocked) return { ok: false, error: blocked };
+			if (read.status.checkoutId !== expected.checkoutId || read.status.stagedSnapshot !== expected.stagedSnapshot ||
+				read.status.head !== expected.head || read.status.branch !== expected.branch) {
+				return { ok: false, error: "The checkout or staged files changed. Review Changes before committing." };
+			}
+		}
 		const committed = await runGit(root, ["commit", "-m", text], { kind: "write" });
 		if (!committed.ok) return { ok: false, error: committed.stderr || "git could not make the commit" };
 		return { ok: true, message: text };

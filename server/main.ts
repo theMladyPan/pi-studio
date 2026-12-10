@@ -42,7 +42,7 @@ import { onSkill } from "./routes/board/skill.ts";
 import { onCardPdf } from "./routes/board/pdf.ts";
 import { onClean, onCleanClosed, onClose, onDuplicate, onFragmentRemove, onFragments, onKill, onNew, onReopen, onRemove, onRemovePreview, onStop, onThreadCollect, onUndo } from "./routes/board/lifecycle.ts";
 import { onShell } from "./routes/board/shell.ts";
-import { onGitInit, onGitMsg, onGitPage } from "./routes/gitgraph.ts";
+import { onGitInit, onGitMsg, onGitPage, onMobileGitChanges } from "./routes/gitgraph.ts";
 import { onPluginRegistry, onPluginReload, onVisualFile, onVisualPanels, onVisualRequest, VISUAL_PREFIX } from "./routes/plugins.ts";
 import { onKontainerAction, onKontainerDetail, onKontainerDf, onKontainerEvents, onKontainerState, onKontainerStats } from "./routes/kontainer.ts";
 import { onCommand } from "./routes/board/command.ts";
@@ -470,13 +470,16 @@ function requestHandler(req, res) {
 				serveStatic(res, url.pathname.slice(1), "text/css; charset=utf-8");
 				return;
 			}
-			// A workspace uses Classic unless its link explicitly names the mobile view.
+			// Use the browser's mobile signals only for links without an explicit view.
 			if (/^\/w\/[0-9a-f]{6,64}\/?$/.test(url.pathname)) {
-				if (url.searchParams.get("view") === "mobile") {
-					serveStatic(res, "mobile-board.html", "text/html; charset=utf-8", { "Referrer-Policy": "no-referrer" });
-					return;
-				}
-				serveStatic(res, "index.html", "text/html; charset=utf-8");
+				const view = url.searchParams.get("view");
+				const mobileBrowser = req.headers["sec-ch-ua-mobile"] === "?1" ||
+					/\b(?:Android|iPhone|iPad|iPod|Mobile)\b/i.test(req.headers["user-agent"] ?? "");
+				const mobile = view === "mobile" || (view !== "classic" && mobileBrowser);
+				serveStatic(res, mobile ? "mobile-board.html" : "index.html", "text/html; charset=utf-8", {
+					Vary: "User-Agent, Sec-CH-UA-Mobile",
+					...(mobile ? { "Referrer-Policy": "no-referrer" } : {}),
+				});
 				return;
 			}
 			// The Git Graph page and its own client modules are here rather than behind the caller check for one
@@ -908,6 +911,12 @@ function requestHandler(req, res) {
 			onLogs(res);
 			return;
 		}
+		if (req.method === "GET" && url.pathname === "/git/mobile-changes") {
+			const board = boardFrom(url, res);
+			if (!board) return;
+			await onMobileGitChanges(req, res, board);
+			return;
+		}
 		// The three globals the Git Graph page reads before it draws, and whether it may draw at all. It is
 		// behind the caller check and the workspace check like `/state`, because what it hands out is a path
 		// on this machine and the repositories the page is then allowed to read.
@@ -1106,6 +1115,7 @@ function requestHandler(req, res) {
 				// One message from the Git Graph page, answered with the replies it earned. Not in THREAD_ROUTES:
 				// this route runs git in the human's checkouts, and a child reports in its last message instead.
 				"/git/msg": onGitMsg,
+				"/git/mobile-changes": onMobileGitChanges,
 				// Source control actions are not in THREAD_ROUTES: a child reports in
 				// its last message instead of staging or committing in the human's checkout.
 				"/source-control/stage": onSourceControlStage,
