@@ -14,7 +14,7 @@ function siblingFor(element, selector, attribute, value) {
 function place(layer, choices, x, y, viewport, radius) {
 	const bounds = layer.getBoundingClientRect();
 	const style = layer.ownerDocument.defaultView.getComputedStyle(layer);
-	const zoom = (Number(style.getPropertyValue("--mobile-ui-scale")) || 1) * (Number(style.zoom) || 1);
+	const zoom = layer.currentCSSZoom || (Number(style.getPropertyValue("--mobile-ui-scale")) || Number(style.getPropertyValue("--board-ui-scale")) || 1) * (Number(style.zoom) || 1);
 	const width = (viewport?.width ?? bounds.width) / zoom;
 	const height = (viewport?.height ?? bounds.height) / zoom;
 	const left = ((viewport?.offsetLeft ?? 0) - bounds.left) / zoom;
@@ -252,6 +252,7 @@ export function mountItemWheel({ root, actionsFor, notify, allowHold = () => tru
 	view.addEventListener("blur", dismiss, { signal });
 	view.addEventListener("resize", dismiss, { signal });
 	view.addEventListener("mobile-ui-scale-change", dismiss, { signal });
+	view.addEventListener("desktop-ui-scale-change", dismiss, { signal });
 	view.visualViewport?.addEventListener("resize", dismiss, { signal });
 
 	return {

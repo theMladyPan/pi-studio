@@ -6,6 +6,7 @@
  */
 import { bindDragHeight, createDetailSheet, createSlidingDrawer, detailSection } from "./drawer-common.js";
 import { setConfirmationHotkeys } from "./dialog-hotkeys.js";
+import { uiHeight, uiPx, uiRect, uiWidth } from "./ui-coordinates.js";
 
 export function createKontainerDrawer({ workspace, typingSomewhere, openTerminalCommand, openWorkspaceFile }) {
   const drawer = document.getElementById("kontainerDrawer");
@@ -629,11 +630,11 @@ export function createKontainerDrawer({ workspace, typingSomewhere, openTerminal
     }
     document.body.append(ctxSub);
     // Beside the parent row, flipped to its left when the window has no room.
-    const box = ctxSub.getBoundingClientRect();
-    const at = anchor.getBoundingClientRect();
-    const left = at.right + box.width + 4 <= window.innerWidth ? at.right + 2 : at.left - box.width - 2;
-    ctxSub.style.left = `${Math.max(4, Math.min(left, window.innerWidth - box.width - 4))}px`;
-    ctxSub.style.top = `${Math.max(4, Math.min(at.top, window.innerHeight - box.height - 4))}px`;
+    const box = uiRect(ctxSub);
+    const at = uiRect(anchor);
+    const left = at.right + box.width + 4 <= uiWidth() ? at.right + 2 : at.left - box.width - 2;
+    ctxSub.style.left = `${Math.max(4, Math.min(left, uiWidth() - box.width - 4))}px`;
+    ctxSub.style.top = `${Math.max(4, Math.min(at.top, uiHeight() - box.height - 4))}px`;
   }
   function ctxOpen(kind, entity, event, card) {
     const table = CTX_MENUS[kind];
@@ -667,11 +668,11 @@ export function createKontainerDrawer({ workspace, typingSomewhere, openTerminal
     ctxMenu.hidden = false;
     // Placed where the press was, and pulled back inside the window through the box it really drew. A
     // keyboard press — `Shift+F10`, the menu key — carries no point of its own, so it opens on the card.
-    const box = ctxMenu.getBoundingClientRect();
-    const rect = card.getBoundingClientRect();
-    const at = !event.clientX && !event.clientY ? { x: rect.left + 16, y: rect.top + 16 } : { x: event.clientX, y: event.clientY };
-    ctxMenu.style.left = `${Math.max(4, Math.min(at.x, window.innerWidth - box.width - 4))}px`;
-    ctxMenu.style.top = `${Math.max(4, Math.min(at.y, window.innerHeight - box.height - 4))}px`;
+    const box = uiRect(ctxMenu);
+    const rect = uiRect(card);
+    const at = !event.clientX && !event.clientY ? { x: rect.left + 16, y: rect.top + 16 } : { x: uiPx(event.clientX), y: uiPx(event.clientY) };
+    ctxMenu.style.left = `${Math.max(4, Math.min(at.x, uiWidth() - box.width - 4))}px`;
+    ctxMenu.style.top = `${Math.max(4, Math.min(at.y, uiHeight() - box.height - 4))}px`;
     ctxMenu.querySelector("button:not(:disabled)")?.focus();
   }
   function ctxClose() {
@@ -943,7 +944,7 @@ export function createKontainerDrawer({ workspace, typingSomewhere, openTerminal
 
   /* ---------- wires ---------- */
   function pointOf(node) {
-    const r = node.getBoundingClientRect(), s = stage.getBoundingClientRect();
+    const r = uiRect(node), s = uiRect(stage);
     return { x: r.left - s.left + r.width / 2, y: r.top - s.top + r.height / 2 };
   }
   function drawWires() {
@@ -1033,7 +1034,7 @@ export function createKontainerDrawer({ workspace, typingSomewhere, openTerminal
   setInspectorWidth(Number(store.get("kontainer.inspectorWidth", "")) || inspWidth);
   // The press, the pointer capture and the release are the shared grip furniture, the rail's turned
   // on its side: the width is the space between the cursor and the panel's right edge, which stays put.
-  bindDragHeight(grip, { bodyClass: "kontainer-inspecting", resolvePx: (event) => setInspectorWidth(inspector.getBoundingClientRect().right - event.clientX) });
+  bindDragHeight(grip, { bodyClass: "kontainer-inspecting", resolvePx: (event) => setInspectorWidth(uiPx(inspector.getBoundingClientRect().right - event.clientX)) });
   // The same edge from the keyboard, so the width is not a mouse-only setting.
   grip.addEventListener("keydown", (event) => {
     const step = event.key === "ArrowLeft" ? 24 : event.key === "ArrowRight" ? -24 : 0;

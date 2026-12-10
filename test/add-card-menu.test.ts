@@ -214,8 +214,9 @@ test("upward placement keeps the menu above the corner button and on screen", ()
 	const end = BOARD_SOURCE.indexOf("function closeHeaderMenus()");
 	assert.ok(start >= 0 && end > start, "placement is not marked off");
 	const source = BOARD_SOURCE.slice(start, end);
-	const window = { innerWidth: 1000, innerHeight: 800 };
-	const place = (new Function("window", `${source}\nreturn placeHeaderMenu;`) as any)(window) as (menu: any, anchor: any, up?: boolean) => void;
+	const place = new Function("uiWidth", "uiRect", `${source}\nreturn placeHeaderMenu;`)(
+		() => 1000, (anchor: { getBoundingClientRect(): Record<string, number> }) => anchor.getBoundingClientRect(),
+	) as (menu: any, anchor: any, up?: boolean) => void;
 	const anchor = (rect: Record<string, number>) => ({ getBoundingClientRect: () => rect });
 	const menu = () => ({ offsetWidth: 200, offsetHeight: 120, style: {} as Record<string, string> });
 

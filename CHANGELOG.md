@@ -17,7 +17,7 @@
 - feat: Compact an idle thread from Mobile Quick → Context and see a thin context usage meter below the message field [t-815ed9ad].
 - feat: Open threads and their cards from one Mobile Board tree with card counts and indented branches. Use the header arrows to move between a chat and its cards; they stay visible when a thread has no cards. Choose a dictation language in Settings → Audio without taking space from the composer [t-0e0fb45f] [t-be70a006].
 
-- feat: Set **UI Scale** in Mobile Board Settings to resize the entire interface from 50% to 200%. The choice applies to every Mobile Board open in the same browser and is remembered for later visits [t-89595461].
+- feat: Use **Settings → Canvas → Scale** in Classic to set independent Desktop and Mobile interface sizes from 50% to 200%. The browser remembers both choices and updates open boards immediately. Mobile Board Settings also lets you change the Mobile size [t-89595461].
 - feat: Open interactive HTML cards directly in Mobile Board to try mockups without switching to Classic [t-be70a006].
 - feat: Press and hold a thread or note heading to add or remove any mix of eight reminder stickers. The stickers stay with the card across reloads in Classic and Mobile [t-05244e69].
 

@@ -35,6 +35,8 @@ import { checkResponse } from "./request.js";
 // The settings tree's dotted path and write body are shared with the crossroads shelf, so both
 // surfaces join a nested group and fill a write template the same way.
 import { groupPath, settingsWriteBody } from "./settings-tree.js";
+import { addUiScaleOptions, readUiScale, watchUiScale, writeUiScale } from "./ui-scale.js";
+import { setCoordinateScale, uiHeight, uiPx, uiRect, uiWidth } from "./ui-coordinates.js";
 // How a canvas, SVG or terminal default reads a scoped role: the chart, diagram, minimap and
 // text-measurement paint comes through here, so a stylesheet token reaches what CSS cannot paint.
 import { rgbaOf, tokensFor } from "./styles/resolve-tokens.js";
@@ -516,10 +518,10 @@ const headerMenus = [
 let resetNewBtn = () => {};
 
 function placeHeaderMenu(menu, anchor, up = false) {
-  const rect = anchor.getBoundingClientRect();
+  const rect = uiRect(anchor);
   const width = menu.offsetWidth || 170;
   const height = menu.offsetHeight || 0;
-  menu.style.left = `${Math.max(12, Math.min(rect.left, window.innerWidth - width - 12))}px`;
+  menu.style.left = `${Math.max(12, Math.min(rect.left, uiWidth() - width - 12))}px`;
   if (up) {
     // The `+` stands at the bottom edge, so its menu grows upward off it and stays on screen.
     menu.style.top = `${Math.max(12, rect.top - height - 4)}px`;
@@ -635,7 +637,7 @@ function measureCharWidths() {
     span.style.cssText = `position:absolute;left:-9999px;top:0;white-space:pre;font:${font}`;
     span.textContent = text;
     document.body.appendChild(span);
-    const perChar = span.getBoundingClientRect().width / text.length;
+    const perChar = uiRect(span).width / text.length;
     span.remove();
     return perChar;
   };
@@ -1596,7 +1598,7 @@ const ZOOM_SUPPORTED = typeof CSS !== "undefined" && typeof CSS.supports === "fu
 // Keep each wheel delta and pivot, but share one viewport measure and one DOM update per frame.
 let viewFrame = 0;
 let wheelBox = null;
-const wheelCanvas = () => (wheelBox ??= { rect: viewport.getBoundingClientRect(), height: viewport.clientHeight });
+const wheelCanvas = () => (wheelBox ??= { rect: uiRect(viewport), height: viewport.clientHeight });
 let arrowZoom;
 const applyView = () => {
   // A direct pan, fit or zoom lands now: a wheel frame still queued would only write it again.
@@ -4101,12 +4103,12 @@ function makeCard(data, quiet = false) {
     const move = (ev) => {
       // Past the breakpoint the canvas is hidden: stop measuring the presentation.
       if (mobileOn()) return;
-      const width = `${Math.max(240, ow + (ev.clientX - sx) / view.k)}px`;
+      const width = `${Math.max(240, ow + uiPx(ev.clientX - sx) / view.k)}px`;
       if (card.style.width !== width) {
         entry.thread.classList.remove("defer-turn-layout");
         card.style.width = width;
       }
-      card.style.height = `${Math.max(120, oh + (ev.clientY - sy) / view.k)}px`;
+      card.style.height = `${Math.max(120, oh + uiPx(ev.clientY - sy) / view.k)}px`;
       // A size the user chose wins over growing to fit later answers.
       card.dataset.sized = "user";
       card.classList.remove("auto-height");
@@ -4349,8 +4351,8 @@ function startCardDrag(card, event, holdHandle = null) {
     // The wheel and the drag must agree on when this stops being a stationary press.
     if (holdHandle && !moved && Math.hypot(ev.clientX - sx, ev.clientY - sy) <= ITEM_WHEEL_SLOP) return;
     moved = moved || Boolean(holdHandle) || Math.abs(ev.clientX - sx) > 6 || Math.abs(ev.clientY - sy) > 6;
-    const dx = (ev.clientX - sx) / view.k;
-    const dy = (ev.clientY - sy) / view.k;
+    const dx = uiPx(ev.clientX - sx) / view.k;
+    const dy = uiPx(ev.clientY - sy) / view.k;
     for (const spot of from) {
       spot.card.style.left = `${spot.x + dx}px`;
       spot.card.style.top = `${spot.y + dy}px`;
@@ -5124,8 +5126,8 @@ function reveal(node) {
   if (mobileOn()) return;
   // A control touched to the header or the composer edge reads as cramped, so it keeps a margin.
   const margin = 12;
-  const box = node.getBoundingClientRect();
-  const area = viewport.getBoundingClientRect();
+  const box = uiRect(node);
+  const area = uiRect(viewport);
   const right = box.right - area.right;
   const bottom = box.bottom - area.bottom;
   if (box.left >= area.left + margin && box.top >= area.top + margin && right <= -margin && bottom <= -margin) return;
@@ -5337,7 +5339,7 @@ const mobileTiles = new Map();
  * the open card rather than covering it. Published for the mobile CSS alone.
  */
 const setMobileViewport = () => {
-  const height = Math.round(window.visualViewport?.height ?? window.innerHeight);
+  const height = Math.round(uiPx(window.visualViewport?.height ?? window.innerHeight));
   document.documentElement.style.setProperty("--mvh", `${height}px`);
 };
 window.visualViewport?.addEventListener("resize", setMobileViewport);
@@ -5541,8 +5543,8 @@ function backMobile() {
   updateMobileCurrent();
   const held = mobileTiles.get(lastMobileId);
   if (held) {
-    const grid = mobileScrollEl.getBoundingClientRect();
-    const box = held.node.getBoundingClientRect();
+    const grid = uiRect(mobileScrollEl);
+    const box = uiRect(held.node);
     if (box.bottom < grid.top || box.top > grid.bottom) {
       held.node.scrollIntoView({ block: "nearest" });
     }
@@ -6449,8 +6451,8 @@ viewport.addEventListener("wheel", (event) => {
       return;
     }
     event.preventDefault();
-    view.x -= wheelPixels(event, event.deltaX);
-    view.y -= wheelPixels(event, event.deltaY);
+    view.x -= event.deltaMode === 0 ? uiPx(event.deltaX) : wheelPixels(event, event.deltaX);
+    view.y -= event.deltaMode === 0 ? uiPx(event.deltaY) : wheelPixels(event, event.deltaY);
     applyViewSoon();
     return;
   }
@@ -6462,8 +6464,8 @@ viewport.addEventListener("wheel", (event) => {
   event.preventDefault();
   const canvas = wheelCanvas();
   const k = Math.min(4, Math.max(0.25, view.k * Math.exp(-wheelPixels(event, event.deltaY, canvas.height) * 0.0015)));
-  const px = event.clientX - canvas.rect.left;
-  const py = event.clientY - canvas.rect.top;
+  const px = uiPx(event.clientX) - canvas.rect.left;
+  const py = uiPx(event.clientY) - canvas.rect.top;
   view.x = px - (px - view.x) * (k / view.k);
   view.y = py - (py - view.y) * (k / view.k);
   view.k = k;
@@ -6489,8 +6491,8 @@ function beginPan(event) {
     // A release the page never heard about would otherwise leave the board sliding on hover.
     if (!ev.buttons) return up();
     if (Math.abs(ev.clientX - lastX) + Math.abs(ev.clientY - lastY) > 2) moved = true;
-    view.x += ev.clientX - lastX;
-    view.y += ev.clientY - lastY;
+    view.x += uiPx(ev.clientX - lastX);
+    view.y += uiPx(ev.clientY - lastY);
     lastX = ev.clientX;
     lastY = ev.clientY;
     applyView();
@@ -6529,8 +6531,8 @@ viewport.addEventListener("pointerdown", (event) => {
 
 /** The board point under a pointer event: the view is a pan and a zoom over one plane. */
 function boardPoint(event) {
-  const box = viewport.getBoundingClientRect();
-  return { x: (event.clientX - box.left - view.x) / view.k, y: (event.clientY - box.top - view.y) / view.k };
+  const box = uiRect(viewport);
+  return { x: (uiPx(event.clientX) - box.left - view.x) / view.k, y: (uiPx(event.clientY) - box.top - view.y) / view.k };
 }
 
 /**
@@ -6835,8 +6837,8 @@ function mapCardAt(local) {
 mapCanvas.addEventListener("pointerdown", (event) => {
   if (event.button !== 0 || !mapShown) return;
   event.preventDefault();
-  const box = mapCanvas.getBoundingClientRect();
-  const from = { x: event.clientX - box.left, y: event.clientY - box.top };
+  const box = uiRect(mapCanvas);
+  const from = { x: uiPx(event.clientX) - box.left, y: uiPx(event.clientY) - box.top };
   const hit = mapCardAt(from);
   const record = hit ? byId.get(hit.dataset.id) : null;
   if (record) centerOn(record);
@@ -6844,7 +6846,7 @@ mapCanvas.addEventListener("pointerdown", (event) => {
   mapCanvas.setPointerCapture(event.pointerId);
   let dragging = false;
   const move = (ev) => {
-    const at = { x: ev.clientX - box.left, y: ev.clientY - box.top };
+    const at = { x: uiPx(ev.clientX) - box.left, y: uiPx(ev.clientY) - box.top };
     // A press that barely moved is the click above; past that the window follows the pointer.
     if (!dragging && Math.abs(at.x - from.x) + Math.abs(at.y - from.y) < 3) return;
     dragging = true;
@@ -7105,8 +7107,8 @@ restoreDrawers();
 // owner. A strip that stands across carries one of its own on its open edge, which sizes the same shared
 // height the terminal folds to: the dock follows, its pane refits through the rail's own observers.
 // A right column is the rail's width instead, and the rail grip already sizes it, so it needs none.
-bindDragHeight(document.getElementById("dockGripBottom"), { bodyClass: "dock-resizing", resolvePx: (event) => setTermHeight(window.innerHeight - event.clientY) });
-bindDragHeight(document.getElementById("dockGripTop"), { bodyClass: "dock-resizing", resolvePx: (event) => setTermHeight(event.clientY - 44) });
+bindDragHeight(document.getElementById("dockGripBottom"), { bodyClass: "dock-resizing", resolvePx: (event) => setTermHeight(uiHeight() - uiPx(event.clientY)) });
+bindDragHeight(document.getElementById("dockGripTop"), { bodyClass: "dock-resizing", resolvePx: (event) => setTermHeight(uiPx(event.clientY) - 44) });
 
 for (const [name, door] of Object.entries({ files: filesBtn, activity: activityBtn, source: sourceBtn, search: searchBtn })) {
   door.addEventListener("click", () => {
@@ -7488,12 +7490,12 @@ function scShowMenu(items, label, x, y, anchor = null) {
   scMenuEl.setAttribute("aria-label", label);
   scMenuEl.replaceChildren(...items);
   scMenuEl.hidden = false;
-  const { width, height } = scMenuEl.getBoundingClientRect();
-  const bounds = anchor?.getBoundingClientRect();
-  const left = bounds ? bounds.right - width : x;
-  const top = bounds ? (bounds.bottom + height + 8 <= innerHeight ? bounds.bottom + 4 : bounds.top - height - 4) : y;
-  scMenuEl.style.left = `${Math.max(4, Math.min(left, innerWidth - width - 4))}px`;
-  scMenuEl.style.top = `${Math.max(4, Math.min(top, innerHeight - height - 4))}px`;
+  const { width, height } = uiRect(scMenuEl);
+  const bounds = anchor ? uiRect(anchor) : null;
+  const left = bounds ? bounds.right - width : uiPx(x);
+  const top = bounds ? (bounds.bottom + height + 8 <= uiHeight() ? bounds.bottom + 4 : bounds.top - height - 4) : uiPx(y);
+  scMenuEl.style.left = `${Math.max(4, Math.min(left, uiWidth() - width - 4))}px`;
+  scMenuEl.style.top = `${Math.max(4, Math.min(top, uiHeight() - height - 4))}px`;
   items[0].focus({ preventScroll: true });
 }
 
@@ -7977,8 +7979,8 @@ function actOpenMenu(event, rowEl) {
   actMenuEl.hidden = false;
   const width = actMenuEl.offsetWidth || 180;
   const height = actMenuEl.offsetHeight || items.length * 32 + 12;
-  const x = Math.min(event.clientX, innerWidth - width - 8);
-  const y = Math.min(event.clientY, innerHeight - height - 8);
+  const x = Math.min(uiPx(event.clientX), uiWidth() - width - 8);
+  const y = Math.min(uiPx(event.clientY), uiHeight() - height - 8);
   actMenuEl.style.left = `${Math.max(4, x)}px`;
   actMenuEl.style.top = `${Math.max(4, y)}px`;
   actMenuPrior = rowEl.querySelector(".rail-thread-head") || (document.activeElement instanceof HTMLElement ? document.activeElement : null);
@@ -8025,7 +8027,7 @@ railBody.addEventListener("contextmenu", (event) => {
     event.preventDefault();
   });
   grip.addEventListener("pointermove", (event) => {
-    if (dragging) railWidth(event.clientX);
+    if (dragging) railWidth(uiPx(event.clientX));
   });
   const stop = (event) => {
     if (!dragging) return;
@@ -10279,14 +10281,14 @@ function closePick() {
  * has gone falls back to the top left.
  */
 function placeAnchoredPanel(panel, anchor) {
-  const chip = anchor ? anchor.getBoundingClientRect() : { left: 12, top: 12, bottom: 30 };
+  const chip = anchor ? uiRect(anchor) : { left: 12, top: 12, bottom: 30 };
   const width = panel.offsetWidth;
   const height = panel.offsetHeight;
-  panel.style.left = `${Math.max(10, Math.min(window.innerWidth - width - 10, chip.left))}px`;
+  panel.style.left = `${Math.max(10, Math.min(uiWidth() - width - 10, chip.left))}px`;
   // Above the thing it hangs off, unless that would push it off the top: then below, so a panel in the
   // corner does not cover the row that opened it.
   const above = chip.top - height - 8;
-  const top = above >= 10 ? above : Math.min(window.innerHeight - height - 10, chip.bottom + 8);
+  const top = above >= 10 ? above : Math.min(uiHeight() - height - 10, chip.bottom + 8);
   panel.style.top = `${Math.max(10, top)}px`;
 }
 
@@ -10321,7 +10323,7 @@ function sizeFlowPeek() {
   const shown = peekSvg.match(/viewBox="[-\d.]+ [-\d.]+ ([\d.]+) [\d.]+"/);
   const base = Math.min(820, Math.max(460, Math.round(Number(shown?.[1] ?? 620))));
   const factor = Math.min(1.6, Math.max(0.85, view.k));
-  const width = Math.min(window.innerWidth - 20, Math.round(base * factor));
+  const width = Math.min(uiWidth() - 20, Math.round(base * factor));
   flowPeek.style.width = `${Math.max(280, width)}px`;
 }
 
@@ -11220,6 +11222,7 @@ function renderGroup(group, parentPath) {
     kids.append(leaf.row);
     mine.push(leaf);
   }
+  if (path === "canvas") kids.append(renderScaleGroup());
   for (const child of group.groups ?? []) {
     const drawn = renderGroup(child, path);
     kids.append(drawn.fold);
@@ -11229,6 +11232,37 @@ function renderGroup(group, parentPath) {
   fold.addEventListener("toggle", () => foldRemember(path, fold.open));
   treeGroups.push({ preview, leaves: mine });
   return { fold, leaves: mine };
+}
+
+// Both values belong to this browser, so the daemon's board settings document carries neither.
+function renderScaleGroup() {
+  const fold = el("details", "cfg-group");
+  fold.open = foldOpen("canvas.scale", { open: false });
+  fold.addEventListener("toggle", () => foldRemember("canvas.scale", fold.open));
+  const summary = el("summary");
+  summary.textContent = "scale";
+  const kids = el("div", "cfg-kids");
+  for (const surface of ["desktop", "mobile"]) {
+    const row = el("label", "cfg-row is-typed");
+    const label = el("span");
+    label.textContent = surface;
+    const select = el("select", "cfg-type");
+    select.dataset.uiScale = surface;
+    addUiScaleOptions(select);
+    select.value = readUiScale(surface);
+    select.addEventListener("change", () => {
+      if (!writeUiScale(surface, select.value)) {
+        select.value = readUiScale(surface);
+        select.setCustomValidity("This browser could not save the choice.");
+        select.reportValidity();
+        select.setCustomValidity("");
+      }
+    });
+    row.append(label, select);
+    kids.append(row);
+  }
+  fold.append(summary, kids);
+  return fold;
 }
 
 /** A leaf whose value is typed rather than picked: a `combo`, or free text, with no picker of its own. */
@@ -13136,9 +13170,9 @@ function exOpenMenu(paths, x, y) {
   exState.menu = { paths, dest };
   exMenuEl.hidden = false;
   // Placed where the press was, and pulled back inside the window when the menu would hang over an edge.
-  const box = exMenuEl.getBoundingClientRect();
-  exMenuEl.style.left = `${Math.max(4, Math.min(x, window.innerWidth - box.width - 4))}px`;
-  exMenuEl.style.top = `${Math.max(4, Math.min(y, window.innerHeight - box.height - 4))}px`;
+  const box = uiRect(exMenuEl);
+  exMenuEl.style.left = `${Math.max(4, Math.min(uiPx(x), uiWidth() - box.width - 4))}px`;
+  exMenuEl.style.top = `${Math.max(4, Math.min(uiPx(y), uiHeight() - box.height - 4))}px`;
   const first = exMenuEl.querySelector("button:not(:disabled)");
   first?.focus();
 }
@@ -13850,11 +13884,11 @@ if (exEditorPanel && exEditorResize) {
   exEditorResize.addEventListener("pointermove", (event) => {
     if (!resizing) return;
     // The modal's own padding is the most the panel may take, and below that it keeps a readable floor.
-    const maxW = Math.max(320, window.innerWidth - 48);
-    const maxH = Math.max(240, window.innerHeight - 80);
+    const maxW = Math.max(320, uiWidth() - 48);
+    const maxH = Math.max(240, uiHeight() - 80);
     const clamp = (value, lo, hi) => Math.min(hi, Math.max(lo, value));
-    exEditorPanel.style.width = `${Math.round(clamp(startW + 2 * (event.clientX - startX), Math.min(480, maxW), maxW))}px`;
-    exEditorPanel.style.height = `${Math.round(clamp(startH + 2 * (event.clientY - startY), Math.min(320, maxH), maxH))}px`;
+    exEditorPanel.style.width = `${Math.round(clamp(startW + 2 * uiPx(event.clientX - startX), Math.min(480, maxW), maxW))}px`;
+    exEditorPanel.style.height = `${Math.round(clamp(startH + 2 * uiPx(event.clientY - startY), Math.min(320, maxH), maxH))}px`;
   });
   const stopResizing = (event) => {
     if (!resizing) return;
@@ -14108,10 +14142,10 @@ function exReference(paths) {
   );
   exState.menu = { paths: [], pick: records, refs };
   exMenuEl.hidden = false;
-  const box = exMenuEl.getBoundingClientRect();
-  const at = filesBtn.getBoundingClientRect();
+  const box = uiRect(exMenuEl);
+  const at = uiRect(filesBtn);
   exMenuEl.style.left = `${Math.max(4, at.left)}px`;
-  exMenuEl.style.top = `${Math.max(4, Math.min(at.bottom + 4, window.innerHeight - box.height - 4))}px`;
+  exMenuEl.style.top = `${Math.max(4, Math.min(at.bottom + 4, uiHeight() - box.height - 4))}px`;
   exMenuEl.querySelector("button")?.focus();
 }
 
@@ -14857,12 +14891,12 @@ function atTokenAt(area) {
 /** The list hangs off the field's top edge, the same way the picker does, so it never covers the text. */
 function placeAtPick() {
   if (!atInst) return;
-  const box = atInst.root.getBoundingClientRect();
-  const width = Math.min(430, window.innerWidth - 28);
+  const box = uiRect(atInst.root);
+  const width = Math.min(430, uiWidth() - 28);
   atPick.style.width = `${width}px`;
-  const left = Math.min(Math.max(14, box.left + 14), window.innerWidth - width - 14);
+  const left = Math.min(Math.max(14, box.left + 14), uiWidth() - width - 14);
   atPick.style.left = `${left}px`;
-  atPick.style.bottom = `${Math.max(14, window.innerHeight - box.top + 8)}px`;
+  atPick.style.bottom = `${Math.max(14, uiHeight() - box.top + 8)}px`;
 }
 
 function closeAtPick() {
@@ -15280,13 +15314,13 @@ function markCmd(inst, at) {
 /** The panel hangs over the field it serves, the same way the model picker hangs off its chip. */
 function placeCmdPick(inst = cmdInst) {
   if (!inst) return;
-  const box = inst.root.getBoundingClientRect();
+  const box = uiRect(inst.root);
   const width = cmdPick.offsetWidth;
   const height = cmdPick.offsetHeight;
-  cmdPick.style.left = `${Math.max(10, Math.min(window.innerWidth - width - 10, box.left + 12))}px`;
+  cmdPick.style.left = `${Math.max(10, Math.min(uiWidth() - width - 10, box.left + 12))}px`;
   // Above the field unless that would push it off the top, where it goes below instead.
   const above = box.top - height - 8;
-  const top = above >= 10 ? above : Math.min(window.innerHeight - height - 10, box.bottom + 8);
+  const top = above >= 10 ? above : Math.min(uiHeight() - height - 10, box.bottom + 8);
   cmdPick.style.top = `${Math.max(10, top)}px`;
 }
 
@@ -16825,7 +16859,21 @@ function connect() {
 }
 
 const BOARD_START = () => {
-  applyView();
+  for (const surface of ["desktop", "mobile"]) {
+    watchUiScale(surface, value => {
+      const select = cfgTree.querySelector(`[data-ui-scale="${surface}"]`);
+      if (select) select.value = value;
+      if (surface === "desktop") {
+        const scale = Number(value) / 100;
+        document.documentElement.style.setProperty("--board-ui-scale", String(scale));
+        setCoordinateScale(scale);
+        setMobileViewport();
+        closeHeaderMenus();
+        window.dispatchEvent(new Event("desktop-ui-scale-change"));
+        applyView();
+      }
+    });
+  }
   updateEmpty();
   paintRuntime();
   connect();
