@@ -132,6 +132,9 @@ export function mountConversation({ root, workspace, request, navigate, classicH
   let destroyed = false;
   let acceptedExit = false;
   let exitTimer;
+  const expanded = { threads: new Map(), cards: new Map() };
+  const expandedMapFor = (routeKind) => expanded[routeKind] ?? expanded.threads;
+  let treeCounter = 0;
   try {
     for (const [key, value] of Object.entries(JSON.parse(sessionStorage.getItem(storageKey) || "{}"))) {
       if (!value || typeof value !== "object") continue;
@@ -209,11 +212,35 @@ export function mountConversation({ root, workspace, request, navigate, classicH
   function fresh() { return board?.status === "fresh"; }
   function record(id) { return board?.cards.get(id); }
   function thread(id) { const card = record(id); return isThread(card) ? card : null; }
-  function ownerOf(card) {
+  function ownerOf(card, source) {
     for (const id of [card.ownerThread, card.threadRoot, card.answersWith?.thread]) {
-      if (id && thread(id)) return thread(id);
+      const candidate = source ? source.cards.get(id) : thread(id);
+      if (isThread(candidate)) return candidate;
     }
     return null;
+  }
+
+  function pager(route, nextBoard) {
+    const source = nextBoard ?? board;
+    if (!route || !source?.cards || (route.kind !== "thread" && route.kind !== "card")) return null;
+    const cards = Array.from(source.cards.values()).sort(recentFirst);
+    let owner = null;
+    if (route.kind === "thread") {
+      const card = source.cards.get(route.id);
+      owner = isThread(card) ? card : null;
+    } else {
+      const card = source.cards.get(route.id);
+      if (!card || isThread(card)) return null;
+      owner = ownerOf(card, source);
+    }
+    if (!owner) return null;
+    const sequence = [{ kind: "thread", id: owner.id },
+      ...cards.filter((card) => !isThread(card) && ownerOf(card, source)?.id === owner.id).map((card) => ({ kind: "card", id: card.id }))];
+    if (sequence.length <= 1) return null;
+    const at = sequence.findIndex((item) => item.kind === route.kind && item.id === route.id);
+    if (at < 0) return null;
+    return { prev: sequence[at - 1] ?? null, next: sequence[at + 1] ?? null, title: titleOf(owner),
+      position: at, count: sequence.length - 1 };
   }
 
   const playback = createPlayback((row, active, hint) => {
@@ -589,38 +616,114 @@ export function mountConversation({ root, workspace, request, navigate, classicH
     return rowFor(card, [kindOf(card), card.type === "question" && ({ open: "Needs a reply", answered: "Answered", expired: "Expired" })[card.status]].filter(Boolean).join(" · "), needsAnswer(card));
   }
 
-  function paintThreads(v, cards) {
+  function paintTreeGroups(host, groups, routeKind) {
+    keyed(host, groups, (item) => {
+      if (!item.kind) return group();
+      const node = el("section", "mc-tree-group");
+      const head = node.head = el("div", "mc-tree-head");
+      if (item.kind === "thread") {
+        node.threadRow = makeRow({ key: item.thread.id, kind: "thread", mark: "thread", title: item.title, sub: item.sub, warm: item.warm });
+        node.threadRow.classList.add("mc-tree-thread");
+        head.append(node.threadRow);
+      } else {
+        node.label = el("h2", "mc-tree-label mc-kicker", item.label);
+        head.append(node.label);
+      }
+      node.toggle = button("", null, "mc-tree-toggle");
+      node.toggle.type = "button";
+      const chevron = icon("m9 6 6 6-6 6");
+      chevron.classList.add("mc-chevron");
+      node.toggle.append(chevron);
+      node.toggle.addEventListener("click", () => {
+        const wasOpen = !node.cardsHost.hidden;
+        expandedMapFor(routeKind).set(item.key, !wasOpen);
+        node.cardsHost.hidden = wasOpen;
+        node.toggle.setAttribute("aria-expanded", String(!wasOpen));
+      });
+      head.append(node.toggle);
+      node.cardsHost = el("div", "mc-tree-cards");
+      node.cardsHost.id = `mc-tree-cards-${++treeCounter}`;
+      node.append(head, node.cardsHost);
+      return node;
+    }, (node, item) => {
+      if (!item.kind) {
+        text(node.firstElementChild, item.label);
+        keyed(node.lastElementChild, item.rows, makeRow, (row, info) => {
+          text(row.caption, info.title);
+          text(row.sub, info.sub);
+          row.classList.toggle("mc-warm", info.warm);
+        });
+        return;
+      }
+      if (node.threadRow) {
+        text(node.threadRow.caption, item.title);
+        text(node.threadRow.sub, item.sub);
+        node.threadRow.classList.toggle("mc-warm", item.warm);
+      }
+      const open = item.rows.length ? (expandedMapFor(routeKind).get(item.key) ?? (routeKind === "cards" || item.kind === "board")) : false;
+      node.cardsHost.hidden = !open;
+      node.toggle.setAttribute("aria-expanded", String(open));
+      node.toggle.setAttribute("aria-controls", node.cardsHost.id);
+      node.toggle.disabled = !item.rows.length;
+      node.toggle.setAttribute("aria-label",
+        item.kind === "thread" ? `Cards for ${item.title}` : item.label);
+      keyed(node.cardsHost, item.rows, makeRow, (row, info) => {
+        text(row.caption, info.title);
+        text(row.sub, info.sub);
+        row.classList.toggle("mc-warm", info.warm);
+      });
+    });
+  }
+
+  function paintBoard(v, cards) {
     const waiting = new Map();
+    const children = new Map();
     const needs = [];
-    for (const card of cards.filter(needsAnswer)) {
+    const boardRows = [];
+    for (const card of cards) {
+      if (isThread(card)) continue;
       const owner = ownerOf(card);
-      if (owner) waiting.set(owner.id, (waiting.get(owner.id) ?? 0) + 1);
-      else needs.push(cardRow(card));
+      const row = cardRow(card);
+      if (needsAnswer(card)) {
+        needs.push(row);
+        if (owner) waiting.set(owner.id, (waiting.get(owner.id) ?? 0) + 1);
+      }
+      if (owner) {
+        const rows = children.get(owner.id) ?? [];
+        rows.push(row);
+        children.set(owner.id, rows);
+      } else {
+        boardRows.push(row);
+      }
     }
-    const groups = [{ key: "needs", label: "Needs you", rows: needs }, { key: "running", label: "Running", rows: [] },
-      { key: "recent", label: "Recent", rows: [] }];
-    for (const card of cards.filter(isThread)) {
-      const count = waiting.get(card.id);
+    const rank = (card) => waiting.has(card.id) ? 0 : card.status === "sent" ? 1 : 2;
+    const threads = cards.filter(isThread).sort((a, b) => rank(a) - rank(b) || recentFirst(a, b));
+    const groups = [];
+    if (needs.length) groups.push({ key: "needs", label: "Needs you", rows: needs });
+    for (const card of threads) {
+      const rows = children.get(card.id) ?? [];
+      const count = waiting.get(card.id) ?? 0;
       const last = turnsOf(card).at(-1);
       const preview = (last?.text ?? "").replace(/\s+/g, " ").trim().slice(0, 110);
-      const group = count ? 0 : card.status === "sent" ? 1 : 2;
-      groups[group].rows.push(rowFor(card, count ? `${count} ${count === 1 ? "question needs" : "questions need"} a reply` :
-        [threadState(card), preview].filter(Boolean).join(" · "), Boolean(count)));
+      groups.push({ key: `thread:${card.id}`, kind: "thread", thread: card, rows, title: titleOf(card),
+        sub: count ? `${count} ${count === 1 ? "question needs" : "questions need"} a reply` :
+          [threadState(card), preview].filter(Boolean).join(" · "), warm: Boolean(count) });
     }
+    if (boardRows.length) groups.push({ key: "board", kind: "board", label: "Board cards", rows: boardRows });
+    let recoveryRows = [];
     if (sawSnapshot && board.status !== "signed-out") {
-      const rows = [];
       for (const [key, slot] of slots) {
         if (!key.startsWith(THREAD_SLOT)) continue;
         const id = key.slice(THREAD_SLOT.length);
         const retained = draftMessage(slot.text, slot.attachments) || submittedText(slot);
-        if (retained && !thread(id)) rows.push({ key: id, kind: "thread", mark: "thread",
+        if (retained && !thread(id)) recoveryRows.push({ key: id, kind: "thread", mark: "thread",
           title: "Unavailable thread", sub: retained.replace(/\s+/g, " ").trim().slice(0, 110) });
       }
-      groups.push({ key: "recovery", label: "Draft recovery", rows });
+      if (recoveryRows.length) groups.push({ key: "recovery", label: "Draft recovery", rows: recoveryRows });
     }
-    paintGroups(v.groups, groups);
+    paintTreeGroups(v.groups, groups, v.route.kind);
     text(v.empty, listEmpty("No threads yet."));
-    v.empty.hidden = groups.some(({ rows }) => rows.length);
+    v.empty.hidden = Boolean(needs.length || threads.length || boardRows.length || recoveryRows.length);
   }
 
   function listEmpty(message) {
@@ -628,23 +731,6 @@ export function mountConversation({ root, workspace, request, navigate, classicH
     if (board?.status === "signed-out") return "Sign in again to see this board.";
     if (board?.status === "unavailable") return "The board is unavailable.";
     return message;
-  }
-
-  function paintCards(v, cards) {
-    const needs = { key: "needs", label: "Needs you", rows: [] };
-    const groups = new Map();
-    for (const card of cards.filter((card) => !isThread(card))) {
-      const owner = ownerOf(card);
-      if (needsAnswer(card)) needs.rows.push(cardRow(card));
-      else {
-        const key = owner ? `thread:${owner.id}` : "board";
-        if (!groups.has(key)) groups.set(key, { key, label: owner ? titleOf(owner) : "Board", rows: [] });
-        groups.get(key).rows.push(cardRow(card));
-      }
-    }
-    paintGroups(v.groups, [needs, ...groups.values()]);
-    text(v.empty, listEmpty("No cards yet."));
-    v.empty.hidden = Boolean(needs.rows.length || groups.size);
   }
 
   function paintMessages(v, card) {
@@ -961,13 +1047,13 @@ export function mountConversation({ root, workspace, request, navigate, classicH
     else {
       const cards = Array.from(board?.cards.values() ?? []).sort(recentFirst);
       if (route.kind === "thread") paintThread(view, cards);
-      else if (route.kind === "threads") paintThreads(view, cards);
-      else paintCards(view, cards);
+      else paintBoard(view, cards);
     }
   }
 
   return {
     readingOffset,
+    pager,
     pickAttachments,
     update(route, nextBoard, restoreOffset) {
       if (destroyed) return;

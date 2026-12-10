@@ -2,9 +2,10 @@ import { createBoardStore } from "./board-store.js";
 import { mountConversation } from "./conversation.js";
 import { mountQuick } from "./quick.js";
 import { mountGit } from "./git.js";
+import { mountMobileSettings } from "./settings.js";
 
 const routeFields = {
-  threads: [], cards: [], "new-thread": [], thread: ["id"], card: ["id"],
+  threads: [], cards: [], settings: [], "new-thread": [], thread: ["id"], card: ["id"],
   git: [], commit: ["repo", "hash"], diff: ["repo", "hash", "change"],
 };
 function validField(field, value) {
@@ -34,7 +35,7 @@ function routeOf(fragment) {
 }
 
 const gitRoute = route => ["git", "commit", "diff"].includes(route.kind);
-const sectionOf = route => gitRoute(route) ? "git" : ["cards", "card"].includes(route.kind) ? "cards" : "threads";
+const sectionOf = route => gitRoute(route) ? "git" : route.kind === "settings" ? "settings" : "board";
 
 function fallbackBack(route) {
   switch (route.kind) {
@@ -50,16 +51,21 @@ const bar = get("mobile-bar");
 const screen = get("mobile-screen");
 const backButton = get("mobile-back");
 const workspaceLabel = get("mobile-workspace");
+const pagePosition = get("mobile-page-position");
 const classic = get("mobile-classic");
 const connection = get("mobile-connection");
 const statusText = get("mobile-status");
 const unlock = get("mobile-unlock");
 const retry = get("mobile-retry");
 const workspaces = get("mobile-workspaces");
-const threadsTab = get("mobile-threads");
-const cardsTab = get("mobile-cards");
+const threadsTab = get("mobile-board");
+const settingsTab = get("mobile-settings-tab");
+const pagerRoot = get("mobile-pager");
+const prevButton = get("mobile-prev");
+const nextButton = get("mobile-next");
 const conversationRoot = get("mobile-conversation");
 const gitRoot = get("mobile-git");
+const settingsRoot = get("mobile-settings");
 const missingRoot = get("mobile-missing");
 const missingTitle = get("mobile-missing-title");
 
@@ -169,9 +175,11 @@ const store = createBoardStore({ workspace });
 const ctx = { workspace, request: store.request, navigate, classicHref };
 const conversation = mountConversation({ root: conversationRoot, ...ctx });
 const git = mountGit({ root: gitRoot, ...ctx });
+const settings = mountMobileSettings({ root: settingsRoot });
+let pagerTarget = { prev: null, next: null };
 const quick = mountQuick({
   launcher: get("quick-launch"), wheel: get("quick-wheel"), sheet: get("quick-sheet"),
-  inertRoots: [bar, screen, threadsTab, cardsTab], ...ctx,
+  inertRoots: [bar, screen, threadsTab, settingsTab], ...ctx,
   pickAttachments: conversation.pickAttachments,
   navigate(next) { navigate({ ...next, kind: next.kind ?? next.type }); },
 });
@@ -201,13 +209,11 @@ function renderStatus(board) {
 
 function render(board) {
   const section = sectionOf(route);
-  const listRoute = route.kind === "threads" || route.kind === "cards";
+  const listRoute = route.kind === "threads" || route.kind === "cards" || route.kind === "settings";
   backButton.hidden = listRoute;
   bar.classList.toggle("has-back", !listRoute);
   const name = board.meta.workspace?.name || board.meta.folder || "Pi Studio";
-  workspaceLabel.textContent = name;
-  workspaceLabel.title = name;
-  for (const [tab, sectionName] of [[threadsTab, "threads"], [cardsTab, "cards"]]) {
+  for (const [tab, sectionName] of [[threadsTab, "board"], [settingsTab, "settings"]]) {
     if (section === sectionName) tab.setAttribute("aria-current", "page");
     else tab.removeAttribute("aria-current");
   }
@@ -215,19 +221,32 @@ function render(board) {
 
   if (board.status === "fresh") sawSnapshot = true;
   const missing = sawSnapshot && route.kind === "card" && !board.cards.has(route.id);
-  const nextRoot = missing ? missingRoot : section === "git" ? gitRoot : conversationRoot;
+  const nextRoot = missing ? missingRoot : section === "git" ? gitRoot : section === "settings" ? settingsRoot : conversationRoot;
   const changedRoot = activeRoot !== nextRoot;
   const previousScroller = scroller();
   const previousOffset = previousScroller?.scrollTop ?? 0;
   activeRoot = nextRoot;
   conversationRoot.hidden = nextRoot !== conversationRoot;
   gitRoot.hidden = nextRoot !== gitRoot;
+  settingsRoot.hidden = nextRoot !== settingsRoot;
   missingRoot.hidden = !missing;
   if (missing) missingTitle.textContent = "Card not found";
 
   conversation.update(route, board, offsets.get(fragment));
+  const pager = conversation.pager(route, board);
+  const title = pager?.title ?? name;
+  workspaceLabel.textContent = title;
+  workspaceLabel.title = title;
+  pagePosition.hidden = !pager;
+  if (pager) pagePosition.textContent = pager.position ? `Card ${pager.position} of ${pager.count}` : "Chat";
+  pagerRoot.hidden = !pager;
+  bar.classList.toggle("has-pager", Boolean(pager));
+  pagerTarget = pager ?? { prev: null, next: null };
+  prevButton.disabled = !pagerTarget.prev;
+  nextButton.disabled = !pagerTarget.next;
   quick.update({ ...route, type: route.kind }, board);
   git.update(route, board);
+  settings.update(route.kind === "settings");
   if (scrollRestore) applyScrollRestore();
   else if (route.kind !== "thread" && !changedRoot && scroller() !== previousScroller && scroller()) scroller().scrollTop = previousOffset;
 }
@@ -241,7 +260,9 @@ function bindTab(tab, kind) {
 }
 
 bindTab(threadsTab, "threads");
-bindTab(cardsTab, "cards");
+bindTab(settingsTab, "settings");
+prevButton.addEventListener("click", () => { if (pagerTarget.prev) navigate(pagerTarget.prev); });
+nextButton.addEventListener("click", () => { if (pagerTarget.next) navigate(pagerTarget.next); });
 backButton.addEventListener("click", goBack);
 get("mobile-missing-back").addEventListener("click", goBack);
 retry.addEventListener("click", () => { store.stop(); store.start(); });

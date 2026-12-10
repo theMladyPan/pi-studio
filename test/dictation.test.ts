@@ -14,6 +14,7 @@ import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 
 import { connectDictationUpstream, MAX_PROVIDER_MESSAGE_BYTES, MAX_UPSTREAM_QUEUE_BYTES } from "../server/dictation-upstream.ts";
+import { parseDictationLanguages } from "../server/dictation.ts";
 import type { LogEntry } from "../server/logs.ts";
 import type { SettingsDocument } from "../server/settings-document.ts";
 import { waitForListeningLine } from "../test-support/daemon.ts";
@@ -1023,6 +1024,55 @@ test("upstream worker initialization and network failure surface only generic ev
 		assert.deepEqual(errors.map((event) => event.constructor), [Event]);
 		assert.equal(upstream.readyState, WebSocket.CLOSED);
 	}
+});
+
+test("the dictation language parameter allowlist", () => {
+	assert.deepEqual(parseDictationLanguages(null), []);
+	assert.deepEqual(parseDictationLanguages(""), []);
+	assert.deepEqual(parseDictationLanguages("sk"), ["sk"]);
+	assert.deepEqual(parseDictationLanguages("en"), ["en"]);
+	assert.deepEqual(parseDictationLanguages("sk,en"), ["sk", "en"]);
+	assert.deepEqual(parseDictationLanguages("en,sk"), ["en", "sk"]);
+	for (const bad of ["fr", "SK", "sk,sk", "sk,en,sk", "sk,,en", ",", "sk,", "en "]) {
+		assert.equal(parseDictationLanguages(bad), undefined, bad);
+	}
+});
+
+test("an explicit language preference reaches only the live model, in provider shape", async (t) => {
+	const liveModel = "openai/gpt-live-transcribe";
+	const liveSetup = (languages?: string[]) => ({
+		type: "session.update",
+		session: {
+			type: "transcription",
+			audio: { input: { format: { type: "audio/pcm", rate }, transcription: languages ? { model: "gpt-live-transcribe", languages } : { model: "gpt-live-transcribe" }, turn_detection: null } },
+		},
+	});
+	const f = fixture(t);
+	f.installKey();
+	const daemon = await f.boot();
+	await daemon.save(liveModel, true);
+	const attempt = async (id: number, target: string, expected: object) => {
+		const client = browserSocket(daemon.base, target, daemon.headers);
+		await daemon.open(id);
+		await client.expectReady();
+		assert.deepEqual(daemon.frames(id), [expected]);
+		client.ws.close();
+		await client.expectClosed(ready);
+		await daemon.closed(id);
+	};
+	// Auto omits the languages key entirely; an explicit choice names its list.
+	await attempt(1, daemon.path, liveSetup());
+	await attempt(2, `${daemon.path}&languages=sk,en`, liveSetup(["sk", "en"]));
+	await attempt(3, `${daemon.path}&languages=sk`, liveSetup(["sk"]));
+	await attempt(4, `${daemon.path}&languages=en`, liveSetup(["en"]));
+	// An optional non-live model never receives the plural key, even when one is offered.
+	f.installModels([model]);
+	await daemon.save(model, true);
+	await attempt(5, `${daemon.path}&languages=sk,en`, setup("example-family/example-transcriber"));
+	for (const bad of ["fr", "sk,sk", "sk,en,sk", "sk,,en", "SK"]) {
+		assert.equal(await upgradeStatus(daemon.base, `${daemon.path}&languages=${bad}`, daemon.headers), 400, bad);
+	}
+	assert.equal(await upgradeStatus(daemon.base, `${daemon.path}&languages=sk&languages=en`, daemon.headers), 400);
 });
 
 test("recording inactivity and daemon shutdown close both legs without a final", async (t) => {

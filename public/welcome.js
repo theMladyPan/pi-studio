@@ -1,5 +1,6 @@
 "use strict";
 import { groupPath, settingsWriteBody } from "./client/settings-tree.js";
+import { dictationLanguageField, readDictationLanguage, subscribeToDictationLanguage, writeDictationLanguage } from "./client/dictation-preference.js";
 /**
  * The shelf: one column of workspaces, one dual-purpose omnibar, and a settings page rendered from the
  * JSON document the daemon serves at /settings/defaults. It never becomes a board — a workspace is a
@@ -838,6 +839,19 @@ import { groupPath, settingsWriteBody } from "./client/settings-tree.js";
   /** details element -> { group, preview }, so a closed group's summary follows a change. */
   const previews = new Map();
 
+  subscribeToDictationLanguage((value) => {
+    const entry = entries.get(dictationLanguageField.id);
+    if (!entry) return;
+    const select = entry.row?.querySelector("#field-dictationLanguage");
+    if (!select || select.disabled) return;
+    if (select.value === value && entry.lastGood === value) return;
+    entry.lastGood = value;
+    entry.field.value = value;
+    entry.set(value);
+    clearFieldError(entry);
+    refreshPreviews();
+  });
+
   /** The drafts a previous visit left behind, as field id -> text. */
   function readDraftStore() {
     try {
@@ -1315,6 +1329,23 @@ import { groupPath, settingsWriteBody } from "./client/settings-tree.js";
       paint(String(field.value ?? ""));
       select.addEventListener("change", async () => {
         select.disabled = true;
+        if (field.browserLocal) {
+          // A browser-local choice is stored in this origin and confirmed here, never posted.
+          if (writeDictationLanguage(select.value)) {
+            entry.lastGood = select.value;
+            field.value = select.value;
+            clearFieldError(entry);
+            setSaved("saved", `saved · ${field.label} · this browser`);
+            nodes.settingsReadout.textContent = `${field.label}: ${field.labels?.[field.options?.indexOf(select.value)] ?? select.value}`;
+            refreshPreviews();
+          } else {
+            showFieldError(entry, "this browser refused the choice");
+            setSaved("error", `not saved · ${field.label}`);
+          }
+          paint(String(entry.lastGood ?? ""));
+          select.disabled = disabled;
+          return;
+        }
         await commitWrite(entry, select.value);
         paint(String(entry.lastGood ?? ""));
         select.disabled = disabled;
@@ -1686,6 +1717,10 @@ import { groupPath, settingsWriteBody } from "./client/settings-tree.js";
       const response = await fetch("/settings/defaults");
       if (!response.ok) throw new Error((await response.text()).slice(0, 160) || response.statusText);
       doc = await response.json();
+      // Dictation language is a browser-local choice the daemon has no say in: it joins the
+      // audio group here, with the value this browser holds, and never posts to the daemon.
+      const audioGroup = (doc.groups || []).find((group) => group.id === "audio");
+      if (audioGroup) audioGroup.fields = [...(audioGroup.fields || []), { ...dictationLanguageField, value: readDictationLanguage() }];
       renderDocument();
       // The tree opens as the daemon just read it, so no badge: a badge reports an action somebody took,
       // and nobody has taken one yet. Unsaved text that came back with the tree is the one exception.
