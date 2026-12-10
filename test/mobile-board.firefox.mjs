@@ -520,6 +520,39 @@ export async function exerciseMobile({ base, token, dir, env, workspace, threadI
 		await until('!fx.el("#mobile-settings").hidden');
 		await ev('const scale = fx.el("#mobile-ui-scale"); scale.value = "100"; scale.dispatchEvent(new Event("change"))');
 
+		// HTML cards run local interaction in a sandbox and keep their state on board updates.
+		const html = `<button id="preview" onclick="this.textContent = 'Clicked'">Try mock</button>
+			<div style="width:1800px;height:1200px"></div>`;
+		const putPreview = (title, content) => post(`/card/html?workspace=${workspace}&token=${token}`, {
+			key: "mobile-html-preview", threadRoot: pagerId, title, html: content,
+		});
+		const added = await putPreview("Interactive fixture", html);
+		assert.equal(added.status, 200);
+		const { cardId: previewId } = await added.json();
+		await navigate(`${base}${path}?view=mobile&token=${token}#card/${previewId}`);
+		await until('!!fx.el(".mc-html-frame")');
+		await check('fx.el(".mc-html-frame").getAttribute("sandbox") === "allow-scripts" && fx.el(".mc-body").hidden');
+		await check('fx.el(".mc-html-frame").getBoundingClientRect().right <= innerWidth && !fx.el("#mobile-pager").hidden');
+		const childContext = async () => (await call("browsingContext.getTree", { root: context })).contexts[0].children?.[0]?.context;
+		let previewContext;
+		await waitFor(async () => {
+			previewContext = await childContext();
+			return previewContext && await ev('!!document.querySelector("#preview")', previewContext);
+		}, () => "HTML card iframe did not render");
+		assert.equal(await ev('try { parent.document.body; false } catch (error) { error.name === "SecurityError" }', previewContext), true);
+		assert.equal(await ev('document.querySelector("#preview").click(); document.querySelector("#preview").textContent', previewContext), "Clicked");
+		assert.equal(await ev('window.scrollTo(0, 100); scrollY > 0', previewContext), true);
+		const updated = await putPreview("Retitled interactive fixture", html);
+		assert.equal(updated.status, 200);
+		assert.equal((await updated.json()).cardId, previewId);
+		await until('fx.el(".mc-html-frame")?.title === "Retitled interactive fixture"');
+		assert.equal(await childContext(), previewContext);
+		assert.equal(await ev('document.querySelector("#preview").textContent', previewContext), "Clicked");
+		await ev('fx.el("#mobile-prev").click()');
+		await until(`location.hash === ${JSON.stringify(`#thread/${pagerId}`)} && !fx.el(".mc-html-frame")`);
+		await ev('fx.el("#mobile-next").click()');
+		await until(`location.hash === ${JSON.stringify(`#card/${previewId}`)} && !!fx.el(".mc-html-frame")`);
+
 		assert.deepEqual(errors, []);
 		await navigate(`${base}/w/000000?view=mobile&token=${token}`);
 		await until('fx.status() === "unavailable" && fx.el("#mobile-status").textContent === "no such workspace"');
