@@ -83,7 +83,8 @@ function installFixture() {
 		if (!el) return false;
 		const r = el.getBoundingClientRect();
 		const y = (r.top + r.bottom) / 2;
-		return r.top >= visual.offsetTop && r.bottom <= visual.offsetTop + visual.height && el.contains(document.elementFromPoint((r.left + r.right) / 2, y));
+		return r.width > 0 && r.height > 0 && r.top >= visual.offsetTop && r.bottom <= visual.offsetTop + visual.height &&
+			el.contains(document.elementFromPoint((r.left + r.right) / 2, y));
 	};
 	fx.drafts = () => sessionStorage.getItem(`pi-studio.mobile.conversation.v1:${location.pathname.split("/")[2]}`);
 	fx.listen = () => [...document.querySelectorAll(".mc-pi button:not([hidden])")].at(-1);
@@ -210,25 +211,43 @@ export async function exerciseMobile({ base, token, dir, env, workspace, threadI
 			await check('fx.hittable(fx.el(".mobile-quick-close")) && fx.hittable(fx.el(".mobile-quick-filter"))');
 			await ev('fx.el(".mobile-quick-close").click(); fx.el(".mc-submitted").open = false; fx.keyboardAt(0)');
 		}
+		for (const height of [205, 175]) {
+			for (const keyboard of [false, true]) {
+				await viewport(740, keyboard ? 420 : height);
+				await until(`innerWidth === 740 && innerHeight === ${keyboard ? 420 : height}`);
+				await ev(`fx.keyboardAt(${keyboard ? height : 0}, 24); fx.el(".mc-submitted").open = true; fx.el(".mc-action-status").scrollTop = 0`);
+				await check(`fx.el("#mobile-app").clientHeight === ${height} && fx.scroll().clientHeight > 0`);
+				await check('fx.hittable(fx.el(".mc-notice")) && fx.hittable(fx.field()) && fx.hittable(fx.send())');
+				await ev('fx.el(".mc-action-status").scrollTop = 1000');
+				await check('fx.hittable(fx.el(".mc-review input")) && fx.hittable(fx.send()) && fx.send().disabled');
+			}
+		}
+		await ev('fx.keyboardAt(0)');
+		await viewport(390, 750);
 		await ev('fx.scroll().scrollTop = 0');
 		await reload();
 		await until('fx.status() === "fresh" && fx.field()?.value === "Later edit"');
 		await check('fx.scroll().scrollTop === 0 && fx.send().disabled && fx.el(".mc-submitted p").textContent === "Original submission"');
+		await viewport(740, 175);
+		await until('fx.el("#mobile-app").clientHeight === 175');
 		await ev('fx.el(".mc-jump").click()');
 		await check('fx.atLatest() && fx.el(".mc-jump").hidden');
+		await ev('fx.el(".mc-action-status").scrollTop = 1000');
+		await check('fx.hittable(fx.el(".mc-review input")) && fx.send().disabled');
 		await ev('fx.sendMode = "real"; fx.el(".mc-review input").click()');
-		await check('!fx.send().disabled && fx.writes.length === 0');
+		await check('fx.hittable(fx.send()) && !fx.send().disabled && fx.writes.length === 0');
 		await ev('fx.send().click()');
 		await until('fx.field().value === "" && fx.el(".mc-messages").textContent.includes("Later edit")');
 		await check('fx.atLatest()');
 		assert.deepEqual(JSON.parse(await ev("JSON.stringify(fx.writes)")), [{ cardId: threadId, text: "Later edit" }]);
+		await viewport(390, 750);
 
 		await ev('fx.sendMode = "hold"; fx.edit("Pending at sign out"); fx.send().click(); fx.edit("Draft at sign out")');
 		await until('!!fx.heldSignal && fx.drafts()?.includes("Pending at sign out")');
 		await ev('sessionStorage.setItem("pi-studio.mobile.conversation.v1:000000", "Fixture draft in another workspace")');
+		await check('fx.status() === "fresh" && fx.streams.length === 1 && !fx.streams[0].closed');
 		assert.equal(await ev('fetch("/logout", { method: "POST" }).then(r => r.status)'), 200);
-		await ev('fx.disconnect()');
-		await until('fx.status() === "signed-out"');
+		await until('fx.status() === "signed-out" && fx.streams[0].closed');
 		await check('!fx.el("#mobile-unlock").hidden && new URL(fx.el("#mobile-unlock").href).searchParams.get("next") === location.pathname + location.search');
 		await check('fx.heldSignal.aborted && fx.drafts() === null && fx.field().value === "" && fx.field().readOnly');
 		await check('sessionStorage.getItem("pi-studio.mobile.conversation.v1:000000") === null');
@@ -254,10 +273,12 @@ export async function exerciseMobile({ base, token, dir, env, workspace, threadI
 		await ev('fx.allowDiscard = true; fx.discard()');
 		await check('fx.drafts() === null && fx.el(".mc-recovery").hidden');
 
+		assert.deepEqual(errors, []);
 		await navigate(`${base}/w/000000?view=mobile&token=${token}`);
 		await until('fx.status() === "unavailable" && fx.el("#mobile-status").textContent === "no such workspace"');
 		await check('!fx.field() && !fx.el("#mobile-workspaces").hidden && fx.el("#mobile-unlock").hidden');
-		assert.deepEqual(errors, []);
+		const missingStreamError = `Firefox can’t establish a connection to the server at ${base}/events?workspace=000000.`;
+		assert.deepEqual(errors.filter((error) => error !== missingStreamError), []);
 	} finally {
 		ws?.close();
 		for (const signal of ["SIGTERM", "SIGKILL"]) {

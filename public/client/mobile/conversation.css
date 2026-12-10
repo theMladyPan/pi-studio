@@ -220,3 +220,22 @@
 }
 .mc-review { display: flex; align-items: center; gap: var(--studio-space-s); min-height: 36px; }
 .mc-review input { accent-color: var(--studio-color-accent); }
+
+/* The app follows the visual viewport, even when the keyboard leaves only a short strip. */
+.mobile-app:has(#mobile-conversation:not([hidden]) .mc-composer:not([hidden])) { container: mc-layout / size; }
+@container mc-layout (max-height: 220px) and (orientation: landscape) {
+  .mobile-bar { padding-block: env(safe-area-inset-top, 0px) 0; }
+  .mobile-tabs { padding-block: 0 var(--mobile-safe-bottom); }
+  .mobile-tab { grid-auto-flow: column; align-items: center; min-height: 44px; }
+  .mobile-connection[data-status="fresh"] { display: none; }
+  .mc-composer { padding-block: var(--studio-space-xs); }
+  .mc-composer textarea { height: 48px; }
+  /* Keep the scrollable review beside the input so rereading it cannot scroll Send away. */
+  .mc-composer:has(.mc-action-status:not([hidden])) {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+    align-items: end;
+  }
+  .mc-composer .mc-action-status { max-height: 48px; }
+  .mc-composer .mc-voice { grid-column: 1 / -1; }
+}
