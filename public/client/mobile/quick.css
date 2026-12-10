@@ -102,11 +102,11 @@
 
 .mobile-quick-sheet {
 	position: fixed;
-	inset: auto 0 0;
+	inset: auto 0 var(--mobile-viewport-bottom, 0px);
 	box-sizing: border-box;
 	width: min(100%, 460px);
 	max-width: 100%;
-	max-height: min(80dvh, 640px);
+	max-height: min(calc(.8 * var(--mobile-viewport-height, 100dvh)), 640px);
 	margin: 0 auto;
 	padding: var(--studio-space-l) max(var(--studio-space-l), env(safe-area-inset-right))
 		calc(var(--studio-space-l) + env(safe-area-inset-bottom)) max(var(--studio-space-l), env(safe-area-inset-left));
@@ -118,6 +118,12 @@
 	overscroll-behavior: contain;
 	overflow: auto;
 }
+
+.keyboard-open .mobile-quick-sheet {
+	max-height: min(var(--mobile-viewport-height, 100dvh), 640px);
+	padding-block: var(--studio-space-s);
+}
+.keyboard-open .mobile-quick-header { margin-bottom: var(--studio-space-s); }
 
 .mobile-quick-sheet::backdrop {
 	background: var(--studio-color-scrim);
@@ -286,8 +292,8 @@
 }
 
 @media (min-width: 550px) and (min-height: 540px) {
-	.mobile-quick-sheet {
-		bottom: var(--studio-space-l);
+	:root:not(.keyboard-open) .mobile-quick-sheet {
+		bottom: calc(var(--mobile-viewport-bottom, 0px) + var(--studio-space-l));
 		border-radius: var(--studio-space-xl);
 	}
 }

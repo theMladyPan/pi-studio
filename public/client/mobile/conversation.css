@@ -4,12 +4,14 @@
   flex-direction: column;
   min-width: 0;
   min-height: 0;
-  height: 100%;
+  container-type: size;
   color: var(--studio-color-text);
 }
 .mc-screen [hidden] { display: none; }
 .mc-screen :is(h1, h2, p) { margin: 0; }
-.mc-scroll { padding: var(--studio-space-xl) clamp(13px, 4vw, 18px); }
+.mc-scroll { padding-inline: clamp(13px, 4vw, 18px); }
+/* Keep the block spacing inside the scrollable area so it cannot push the composer into the tabs. */
+.mc-scroll::before, .mc-scroll::after { content: ""; display: block; height: var(--studio-space-xl); }
 .mc-mast { margin-bottom: var(--studio-space-l); }
 .mc-mast h1 {
   margin: var(--studio-space-xs) 0 var(--studio-space-s);
@@ -157,15 +159,27 @@
 }
 .mc-screen .mc-speaker { margin-bottom: var(--studio-space-xs); color: var(--studio-color-accent); }
 .mc-bubble :is(button, .mc-voice:not(:empty)) { margin-top: var(--studio-space-s); }
+.mc-thread-controls { position: relative; flex: none; }
+.mc-jump {
+  position: absolute;
+  bottom: calc(100% + var(--studio-space-s));
+  inset-inline-end: var(--studio-space-m);
+  box-shadow: var(--studio-shadow-card);
+}
+.mc-recovery { display: grid; justify-items: start; gap: var(--studio-space-s); margin: var(--studio-space-m) 0; }
+.mc-recovery .mc-prose { max-height: 8rem; overflow: auto; }
 .mc-composer {
   flex: none;
-  display: grid;
+  display: flex;
+  flex-direction: column;
   gap: var(--studio-space-xs);
   padding: var(--studio-space-s) clamp(9px, 3vw, 14px);
+  max-height: 100cqh;
+  overflow: auto;
   border-top: var(--studio-border-width) solid var(--studio-color-divider);
   background: var(--studio-color-page);
 }
-.mc-composer-row { display: flex; align-items: end; gap: var(--studio-space-xs); }
+.mc-composer-row { flex: none; display: flex; align-items: end; gap: var(--studio-space-xs); }
 .mc-composer textarea {
   flex: 1;
   min-width: 0;
@@ -196,7 +210,7 @@
 }
 .mc-voice, .mc-notice, .mc-submitted, .mc-review { font-size: .76rem; line-height: 1.4; overflow-wrap: anywhere; }
 .mc-action-status { display: grid; gap: var(--studio-space-xs); }
-.mc-composer .mc-action-status { max-height: min(7rem, 24dvh); overflow: auto; }
+.mc-composer :is(.mc-action-status, .mc-voice) { max-height: min(7rem, 24cqh); overflow: auto; overscroll-behavior: contain; }
 .mc-notice, .mc-submitted, .mc-review { color: var(--studio-color-text-muted); }
 .mc-submitted .mc-prose {
   max-height: 6rem;

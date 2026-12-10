@@ -46,7 +46,6 @@ function fallbackBack(route) {
 }
 
 const get = id => document.getElementById(id);
-const app = get("mobile-app");
 const bar = get("mobile-bar");
 const screen = get("mobile-screen");
 const backButton = get("mobile-back");
@@ -75,7 +74,7 @@ classic.href = classicHref;
 const sessionKey = `pi-studio.mobile-board.screen.${workspace}`;
 let saved;
 try { saved = JSON.parse(sessionStorage.getItem(sessionKey)); } catch {}
-const offsets = new Map(Object.entries(saved?.offsets ?? {}).filter(([, offset]) => Number.isFinite(offset) && offset > 0));
+const offsets = new Map(Object.entries(saved?.offsets ?? {}).filter(([, offset]) => Number.isFinite(offset) && offset >= 0));
 let route = routeOf(location.hash || saved?.fragment || "") ?? { kind: "threads" };
 let fragment = fragmentOf(route);
 let activeRoot;
@@ -92,9 +91,9 @@ function scroller() {
 }
 
 function rememberScreen() {
-  const offset = scrollRestore?.offset ?? scroller()?.scrollTop ?? 0;
+  const offset = route.kind === "thread" ? conversation.readingOffset() : scrollRestore?.offset ?? (scroller()?.scrollTop || undefined);
   offsets.delete(fragment);
-  if (offset > 0) offsets.set(fragment, offset);
+  if (offset !== undefined) offsets.set(fragment, offset);
   if (offsets.size > 64) offsets.delete(offsets.keys().next().value);
   try { sessionStorage.setItem(sessionKey, JSON.stringify({ fragment, offsets: Object.fromEntries(offsets) })); } catch {}
 }
@@ -114,7 +113,7 @@ function applyScrollRestore() {
 function restoreScreen() {
   cancelScrollRestore();
   const offset = offsets.get(fragment) ?? 0;
-  if (!activeRoot) return;
+  if (!activeRoot || route.kind === "thread") return;
   if (!offset) {
     if (scroller()) scroller().scrollTop = 0;
     return;
@@ -213,8 +212,7 @@ function render(board) {
   renderStatus(board);
 
   if (board.status === "fresh") sawSnapshot = true;
-  const target = board.cards.get(route.id);
-  const missing = sawSnapshot && (route.kind === "thread" ? target?.type !== "sticky" : route.kind === "card" && !target);
+  const missing = sawSnapshot && route.kind === "card" && !board.cards.has(route.id);
   const nextRoot = missing ? missingRoot : section === "git" ? gitRoot : conversationRoot;
   const changedRoot = activeRoot !== nextRoot;
   const previousScroller = scroller();
@@ -223,13 +221,13 @@ function render(board) {
   conversationRoot.hidden = nextRoot !== conversationRoot;
   gitRoot.hidden = nextRoot !== gitRoot;
   missingRoot.hidden = !missing;
-  if (missing) missingTitle.textContent = route.kind === "thread" ? "Thread not found" : "Card not found";
+  if (missing) missingTitle.textContent = "Card not found";
 
-  conversation.update(route, board);
+  conversation.update(route, board, offsets.get(fragment));
   quick.update({ ...route, type: route.kind }, board);
   git.update(route, board);
   if (scrollRestore) applyScrollRestore();
-  else if (!changedRoot && scroller() !== previousScroller && scroller()) scroller().scrollTop = previousOffset;
+  else if (route.kind !== "thread" && !changedRoot && scroller() !== previousScroller && scroller()) scroller().scrollTop = previousOffset;
 }
 
 function bindTab(tab, kind) {
@@ -279,9 +277,12 @@ const viewport = window.visualViewport;
 function fitViewport() {
   // Pinch zoom should magnify the board, not relayout it around the zoomed viewport.
   const fit = viewport && Math.abs(viewport.scale - 1) < 0.02;
-  app.style.setProperty("--mobile-viewport-height", fit ? `${viewport.height}px` : "100dvh");
-  app.style.setProperty("--mobile-viewport-top", fit ? `${viewport.offsetTop}px` : "0px");
-  app.classList.toggle("keyboard-open", Boolean(fit && document.documentElement.clientHeight - viewport.height > 100));
+  const root = document.documentElement;
+  const covered = fit ? Math.max(0, root.clientHeight - viewport.height) : 0;
+  root.style.setProperty("--mobile-viewport-height", fit ? `${viewport.height}px` : "100dvh");
+  root.style.setProperty("--mobile-viewport-top", fit ? `${viewport.offsetTop}px` : "0px");
+  root.style.setProperty("--mobile-viewport-bottom", fit ? `${Math.max(0, covered - viewport.offsetTop)}px` : "0px");
+  root.classList.toggle("keyboard-open", covered > 100);
 }
 viewport?.addEventListener("resize", fitViewport);
 viewport?.addEventListener("scroll", fitViewport);

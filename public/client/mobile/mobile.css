@@ -71,7 +71,7 @@ h1, h2, p { margin: 0; }
   background: var(--studio-color-page);
   overflow: hidden;
 }
-.mobile-app.keyboard-open { --mobile-safe-bottom: 0px; }
+.keyboard-open .mobile-app { --mobile-safe-bottom: 0px; }
 
 .mobile-bar {
   display: flex;
@@ -143,6 +143,7 @@ h1, h2, p { margin: 0; }
   min-height: 0;
   min-width: 0;
 }
+.mobile-screen, #mobile-conversation { overflow: hidden; }
 .mobile-surface {
   overflow: auto;
   overscroll-behavior: contain;
@@ -230,7 +231,7 @@ h1, h2, p { margin: 0; }
 .mobile-noscript { padding: var(--studio-space-l); color: var(--studio-color-text-muted); }
 
 @media (min-width: 550px) and (min-height: 540px) {
-  .mobile-app {
+  :root:not(.keyboard-open) .mobile-app {
     height: min(820px, calc(var(--mobile-height) - 28px));
     top: calc(var(--mobile-viewport-top, 0px) + max(14px, (var(--mobile-height) - 820px) / 2));
     border: var(--studio-border-width) solid var(--studio-color-divider);
