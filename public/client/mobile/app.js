@@ -65,7 +65,7 @@ const missingTitle = get("mobile-missing-title");
 
 const workspace = /^\/w\/([a-f0-9]{6,64})\/?$/.exec(location.pathname)[1];
 const classicUrl = new URL(location.href);
-classicUrl.searchParams.delete("view");
+classicUrl.searchParams.set("view", "classic");
 classicUrl.searchParams.delete("token");
 classicUrl.hash = "";
 const classicHref = classicUrl.pathname + classicUrl.search;

@@ -11,6 +11,7 @@
 - feat: Quick shows tools for the current mobile screen. Press and hold a file, folder, branch, or commit to see read-only actions for that item [t-0d5e16a0].
 - feat: Read formatted Markdown in Mobile conversations, notes, and questions. Workspace file links download the file, and diagrams and other rich blocks stay readable as code [t-5223b607]. [t-0d5e16a0]
 - feat: Switch local branches, merge, rebase, and create branches and tags from Mobile Git. Stage, unstage, and commit local files in the selected worktree under Changes [t-815ed9ad].
+- feat: Open Mobile Board by default on recognized mobile browsers. Use the Classic link to switch back; desktop browsers still open Classic [t-815ed9ad].
 
 ## [0.13.0] - 2026-12-08
 

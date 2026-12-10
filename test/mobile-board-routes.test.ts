@@ -105,17 +105,31 @@ async function firstSnapshot(response: Response) {
 	}
 }
 
-test("Classic stays the default; exact Mobile opt-in and token bootstrap keep the same board and auth", async (t) => {
+test("Mobile defaults on handheld browsers; explicit views and bootstrap preserve the same board and auth", async (t) => {
 	const { base, token, workspace, get, post } = await fixture(t);
 	const path = `/w/${workspace}`;
 	const [classic, mobile] = await Promise.all(["index.html", "mobile-board.html"].map((file) => readFile(join(repo, "public", file), "utf8")));
-	for (const [suffix, expected] of [["", classic], ["/", classic], ["?view=Mobile", classic], ["?view=classic", classic],
-		["?other=mobile", classic], ["?view=mobile", mobile], ["/?view=mobile", mobile]]) {
-		const page = await get(path + suffix, { headers: { "user-agent": "Mozilla/5.0 (Android 15; Mobile)" } });
+	const desktop = { "user-agent": "Mozilla/5.0 (X11; Linux x86_64)" };
+	const android = { "user-agent": "Mozilla/5.0 (Linux; Android 15; Mobile)" };
+	const safari = { "user-agent": "Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X)" };
+	const tablet = { "user-agent": "Mozilla/5.0 (iPad; CPU OS 18_0 like Mac OS X)" };
+	async function expectView(suffix: string, expected: string, headers: Record<string, string>) {
+		const page = await get(path + suffix, { headers });
 		assert.equal(page.status, 200, suffix);
 		assert.match(page.headers.get("content-type") ?? "", /^text\/html\b/);
+		assert.equal(page.headers.get("vary"), "User-Agent, Sec-CH-UA-Mobile");
 		assert.equal((await page.text()) === expected, true, `wrong document for ${suffix || "the default route"}`);
 	}
+	await expectView("", classic, desktop);
+	await expectView("?view=Mobile", classic, desktop);
+	await expectView("/?view=mobile", mobile, desktop);
+	await expectView("", mobile, android);
+	await expectView("?other=mobile", mobile, safari);
+	await expectView("", mobile, tablet);
+	await expectView("", mobile, { ...desktop, "sec-ch-ua-mobile": "?1" });
+	await expectView("", classic, { ...desktop, "sec-ch-ua-mobile": "?0" });
+	await expectView("?view=classic", classic, android);
+	await expectView("?view=classic", classic, { ...desktop, "sec-ch-ua-mobile": "?1" });
 
 	const wrong = await get(`${path}?view=mobile&token=not-a-session`, { redirect: "manual" });
 	assert.equal(wrong.status, 200);

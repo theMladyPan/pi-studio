@@ -470,13 +470,16 @@ function requestHandler(req, res) {
 				serveStatic(res, url.pathname.slice(1), "text/css; charset=utf-8");
 				return;
 			}
-			// A workspace uses Classic unless its link explicitly names the mobile view.
+			// Use the browser's mobile signals only for links without an explicit view.
 			if (/^\/w\/[0-9a-f]{6,64}\/?$/.test(url.pathname)) {
-				if (url.searchParams.get("view") === "mobile") {
-					serveStatic(res, "mobile-board.html", "text/html; charset=utf-8", { "Referrer-Policy": "no-referrer" });
-					return;
-				}
-				serveStatic(res, "index.html", "text/html; charset=utf-8");
+				const view = url.searchParams.get("view");
+				const mobileBrowser = req.headers["sec-ch-ua-mobile"] === "?1" ||
+					/\b(?:Android|iPhone|iPad|iPod|Mobile)\b/i.test(req.headers["user-agent"] ?? "");
+				const mobile = view === "mobile" || (view !== "classic" && mobileBrowser);
+				serveStatic(res, mobile ? "mobile-board.html" : "index.html", "text/html; charset=utf-8", {
+					Vary: "User-Agent, Sec-CH-UA-Mobile",
+					...(mobile ? { "Referrer-Policy": "no-referrer" } : {}),
+				});
 				return;
 			}
 			// The Git Graph page and its own client modules are here rather than behind the caller check for one

@@ -155,7 +155,7 @@ export async function exerciseMobile({ base, token, dir, env, workspace, threadI
 		await navigate(`${base}${path}?view=mobile&token=${token}&keep=1`);
 		await until('fx.status() === "fresh" && !!fx.el(".mc-row")');
 		assert.equal(await ev("location.pathname + location.search"), `${path}?view=mobile&keep=1`);
-		assert.equal(await ev('fx.el("#mobile-classic").getAttribute("href")'), `${path}?keep=1`);
+		assert.equal(await ev('fx.el("#mobile-classic").getAttribute("href")'), `${path}?view=classic&keep=1`);
 		await check('fx.el("h1").textContent === "Threads" && fx.streams.length === 1 && fx.sockets.length === 0');
 		await ev('fx.el(".mc-row").click()');
 		await until("!!fx.listen()");
