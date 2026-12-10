@@ -19,6 +19,7 @@
 
 - feat: Set **UI Scale** in Mobile Board Settings to resize the entire interface from 50% to 200%. The choice applies to every Mobile Board open in the same browser and is remembered for later visits [t-89595461].
 - feat: Open interactive HTML cards directly in Mobile Board to try mockups without switching to Classic [t-be70a006].
+- feat: Press and hold a thread or note heading to add or remove any mix of eight reminder stickers. The stickers stay with the card across reloads in Classic and Mobile [t-05244e69].
 
 ## [0.13.0] - 2026-12-08
 

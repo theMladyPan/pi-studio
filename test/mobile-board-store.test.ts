@@ -53,7 +53,11 @@ test("only a valid snapshot from the current SSE stream makes the mobile board f
 	first.receive({ type: "update", card: { id: "first", title: "Changed" } });
 	first.receive({ type: "card", card: { id: "temporary" } });
 	first.receive({ type: "remove", id: "temporary" });
-	assert.deepEqual([...store.get().cards.values()], [{ id: "first", title: "Changed" }]);
+	first.receive({ type: "stickers", id: "temporary", stickers: ["merge"] });
+	first.receive({ type: "stickers", id: "first", stickers: ["star", "test"] });
+	assert.deepEqual([...store.get().cards.values()], [{ id: "first", title: "Changed", stickers: ["star", "test"] }]);
+	first.receive({ type: "stickers", id: "first", stickers: [] });
+	assert.deepEqual(store.get().cards.get("first")?.stickers, []);
 	first.fail();
 	first.fail();
 	assert.equal(first.closed, true);

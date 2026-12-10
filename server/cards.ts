@@ -99,6 +99,7 @@ export function cardFor(thread, board = null): ThreadCard {
 	};
 	if (thread.rect) card.rect = thread.rect;
 	if (thread.mini) card.mini = true;
+	if (thread.stickers?.length) card.stickers = thread.stickers;
 	// The client cascades a card under the one its reply was asked on, and a note can be that one.
 	if (thread.threadRoot) card.threadRoot = thread.threadRoot;
 	// Where this card sits in the work: the threads and cards a spawning thread named as its
@@ -177,6 +178,7 @@ export function plainCardFor(card, board = null) {
 	if (Array.isArray(card.after) && card.after.length) shown.after = card.after;
 	if (typeof card.size === "string") shown.size = card.size;
 	if (card.pinned) shown.pinned = true;
+	if (card.type === "note" && card.stickers?.length) shown.stickers = card.stickers;
 	if (card.threadRoot) shown.threadRoot = card.threadRoot;
 	if (card.ownerThread) shown.ownerThread = card.ownerThread;
 	// The card carries the runtime of whoever answers it, so the composer's pickers can name and change

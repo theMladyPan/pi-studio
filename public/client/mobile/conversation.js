@@ -1,6 +1,7 @@
 import { copyText } from "../clipboard.js";
 import { createDictation } from "../dictation.js";
 import { htmlFrame } from "../html-card-frame.js";
+import { mountCardStickers } from "../card-stickers.js";
 import { paintMarkdown } from "./markdown.js";
 import { createPlayback } from "./playback.js";
 
@@ -66,7 +67,7 @@ function mast(host, kicker, heading, description = "") {
   const sub = el("p", "mc-muted", description);
   node.append(label, title, sub);
   host.append(node);
-  return { label, title, sub };
+  return { node, label, title, sub };
 }
 
 // Move or change only affected nodes. Snapshot replay must not remount editors or settled replies.
@@ -129,6 +130,30 @@ export function mountConversation({ root, workspace, request, navigate, classicH
   const uploads = new Map();
   let view = null;
   let board = null;
+  const stickers = mountCardStickers({
+    root,
+    stickersFor: id => {
+      const card = record(id);
+      return card && (isThread(card) || card.type === "note") ? card.stickers ?? [] : null;
+    },
+    async save(cardId, sticker, enabled) {
+      if (view?.stickerError) text(view.stickerError, "");
+      const result = await request("/card/sticker", { method: "POST", body: { cardId, sticker, enabled } });
+      if (result.outcome !== "ok") throw new Error(result.error || "Could not save the sticker.");
+    },
+    notify: message => { if (view?.stickerError) text(view.stickerError, message); },
+  });
+
+  function paintStickers(v, card) {
+    if (!card || !(isThread(card) || card.type === "note")) return;
+    if (!v.stickerError) {
+      const strip = el("div", "card-stickers");
+      v.stickerError = el("p", "card-sticker-error");
+      v.head.node.append(strip, v.stickerError);
+      stickers.bind(card.id, v.head.node, strip);
+    }
+    stickers.paint(v.head.node);
+  }
   let sawSnapshot = false;
   let destroyed = false;
   let acceptedExit = false;
@@ -853,6 +878,7 @@ export function mountConversation({ root, workspace, request, navigate, classicH
     if (!card) v.dots.hidden = true;
     if (card) {
       text(v.head.title, titleOf(card));
+      paintStickers(v, card);
       text(v.head.sub, [card.provider && card.model ? `${card.provider}/${card.model}` : "No model assigned", card.role || card.mode].filter(Boolean).join(" · "));
       text(v.badge, threadState(card));
       paintMessages(v, card);
@@ -891,6 +917,7 @@ export function mountConversation({ root, workspace, request, navigate, classicH
     const waiting = needsAnswer(card);
     const { slot } = v;
     text(v.head.title, titleOf(card));
+    paintStickers(v, card);
     text(v.head.label, owner ? `${kindOf(card)} / ${titleOf(owner)}` : kindOf(card));
     text(v.head.sub, isQuestion ? ({ open: "Needs a reply", answered: "Answered", expired: "Expired" })[card.status] ?? "" : "");
     const content = isQuestion ? card.question || card.questions?.map(({ question }) => question).join("\n\n") || "" : card.markdown ?? "";
@@ -1082,6 +1109,7 @@ export function mountConversation({ root, workspace, request, navigate, classicH
       board = nextBoard;
       if (fresh()) sawSnapshot = true;
       if (changedRoute || signedOut) {
+        stickers.dismiss();
         stopVoice();
         view?.resize?.disconnect();
         view = ROUTES.has(route?.kind) ? mount(route, restoreOffset) : null;
@@ -1092,6 +1120,7 @@ export function mountConversation({ root, workspace, request, navigate, classicH
     destroy() {
       if (destroyed) return;
       destroyed = true;
+      stickers.destroy();
       stopVoice();
       view?.resize?.disconnect();
       abortPending();

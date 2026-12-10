@@ -7,6 +7,7 @@ import { join } from "node:path";
 import { STATE_VERSION, boardFile, isScratchFolder, readJsonFile, workspaceId, writeJsonFile } from "./paths.ts";
 import { card, diskRow } from "./bus.ts";
 import { retainedCardLinks } from "./card-links.ts";
+import { savedStickers } from "./card-stickers.ts";
 import { ownedCards } from "./routes/board/message.ts";
 import { activeConfig, homeDefaults, workspaceById } from "./workspaces.ts";
 import { answer, fail } from "./http.ts";
@@ -147,6 +148,7 @@ export function saveBoard(board) {
 			at: thread.at,
 			turns: thread.turns.map(savedTurn),
 			...(thread.rect ? { rect: thread.rect } : {}),
+			...savedStickers(thread.stickers),
 			...(thread.namedBy ? { namedBy: thread.namedBy } : {}),
 			...(thread.mini ? { mini: true } : {}),
 			...(thread.threadRoot ? { threadRoot: thread.threadRoot } : {}),
@@ -195,6 +197,7 @@ export function saveBoard(board) {
 			...(card.ownerThread ? { ownerThread: card.ownerThread } : {}),
 			...(card.turns?.length ? { turns: card.turns.map(savedTurn) } : {}),
 			...(card.rect ? { rect: card.rect } : {}),
+			...savedStickers(card.stickers),
 			...(card.mini ? { mini: true } : {}),
 			...(Array.isArray(card.after) && card.after.length ? { after: card.after } : {}),
 			...(typeof card.size === "string" ? { size: card.size } : {}),
@@ -303,6 +306,7 @@ export function restoredThread(raw, folder) {
 		turns,
 		queued: [],
 		...(rect ? { rect } : {}),
+		...savedStickers(raw.stickers),
 		...(typeof raw.namedBy === "string" && raw.namedBy ? { namedBy: raw.namedBy } : {}),
 		...(raw.mini ? { mini: true } : {}),
 		...(typeof raw.threadRoot === "string" && raw.threadRoot ? { threadRoot: raw.threadRoot } : {}),
@@ -416,6 +420,7 @@ export function restoredPlainCard(raw) {
 			return turns.length ? { turns } : {};
 		})(),
 		...(rect ? { rect } : {}),
+		...savedStickers(type === "note" ? raw.stickers : undefined),
 		...(raw.mini ? { mini: true } : {}),
 		...(Array.isArray(raw.after) ? { after: raw.after.filter((id) => typeof id === "string") } : {}),
 		...(CARD_SIZES.includes(raw.size) ? { size: raw.size } : {}),

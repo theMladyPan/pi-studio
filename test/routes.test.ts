@@ -1389,6 +1389,51 @@ describe("routes", { concurrency: 8 }, () => {
 		}
 	});
 
+	test("threads and notes keep independent sticker sets without changing their layout", async () => {
+		const folder = mkdtempSync(join(tmpdir(), "pi-studio-stickers-"));
+		let daemon = await boot(folder);
+		try {
+			const board = JSON.parse((await post(daemon, "/workspace", { folder })).body).board;
+			const note = JSON.parse((await postTo(daemon, board.id, "/card/note", { markdown: "Remember me" })).body).cardId;
+			const created = await postTo(daemon, board.id, "/thread", { title: "Follow up" });
+			assert.equal(created.status, 200, created.body);
+			const { threadId: thread } = JSON.parse(created.body);
+			const setSticker = (cardId: string, sticker: string, enabled: boolean) =>
+				postTo(daemon, board.id, "/card/sticker", { cardId, sticker, enabled });
+			const state = async () => JSON.parse((await get(daemon, `/state?token=${daemon.token}&workspace=${board.id}`)).body).cards as any[];
+			const rect = { x: 7, y: 8, w: 340, h: 220 };
+			assert.equal((await postTo(daemon, board.id, "/layout", { cardId: note, rect })).status, 200);
+			assert.deepEqual(JSON.parse((await setSticker(note, "test", true)).body).stickers, ["test"]);
+			assert.deepEqual(JSON.parse((await setSticker(note, "star", true)).body).stickers, ["test", "star"]);
+			assert.deepEqual(JSON.parse((await setSticker(note, "test", true)).body).stickers, ["test", "star"]);
+			assert.equal((await setSticker(note, "unknown", true)).status, 400);
+			assert.equal((await setSticker("missing", "merge", true)).status, 404);
+			assert.equal((await setSticker(thread, "merge", true)).status, 200);
+			assert.deepEqual((await state()).find(card => card.id === note).rect, rect);
+			const file = join(folder, ".pi-studio", "board.json");
+			let saved;
+			for (let tries = 0; tries < 60 && !saved?.threads?.find((card: any) => card.id === thread)?.stickers; tries++) {
+				if (existsSync(file)) saved = JSON.parse(readFileSync(file, "utf8"));
+				if (!saved?.threads?.find((card: any) => card.id === thread)?.stickers) await new Promise(done => setTimeout(done, 50));
+			}
+			assert.deepEqual(saved?.threads?.find((card: any) => card.id === thread)?.stickers, ["merge"]);
+			assert.deepEqual(saved?.cards?.find((card: any) => card.id === note)?.stickers, ["test", "star"]);
+			const stopped = new Promise(done => daemon.child.once("close", done));
+			daemon.child.kill();
+			await stopped;
+			daemon = await boot(folder);
+			const restored = await state();
+			assert.deepEqual(restored.find(card => card.id === note).stickers, ["test", "star"]);
+			assert.deepEqual(restored.find(card => card.id === thread).stickers, ["merge"]);
+			assert.deepEqual(JSON.parse((await setSticker(note, "test", false)).body).stickers, ["star"]);
+			assert.deepEqual(JSON.parse((await setSticker(note, "star", false)).body).stickers, []);
+			assert.equal((await state()).find(card => card.id === note).stickers, undefined);
+		} finally {
+			daemon.child.kill();
+			await removeTree(folder);
+		}
+	});
+
 	test("a note whose chart fence is not JSON answers with a report naming the fault", async () => {
 		const folder = mkdtempSync(join(tmpdir(), "pi-studio-note-report-"));
 		const daemon = await boot(folder);
