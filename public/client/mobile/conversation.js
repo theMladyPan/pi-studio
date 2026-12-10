@@ -1,5 +1,6 @@
 import { copyText } from "../clipboard.js";
 import { createDictation } from "../dictation.js";
+import { paintMarkdown } from "./markdown.js";
 import { createPlayback } from "./playback.js";
 
 const ROUTES = new Set(["threads", "cards", "new-thread", "thread", "card"]);
@@ -112,6 +113,7 @@ function replyParts(card) {
 /** Mount the conversation surfaces. Board projection and route history belong to the shell. */
 export function mountConversation({ root, workspace, request, navigate, classicHref }) {
   const storageKey = STORAGE_PREFIX + workspace;
+  const hostname = location.hostname;
   const slots = new Map();
   const writes = new Map();
   let view = null;
@@ -509,21 +511,22 @@ export function mountConversation({ root, workspace, request, navigate, classicH
   function paintMessages(v, card) {
     const parts = replyParts(card);
     for (const row of v.messages.children) {
-      if (playback.owns(row) && !parts.some((part) => part.key === row.dataset.key && part.listen && part.body === row.body.textContent)) playback.stop();
+      if (playback.owns(row) && !parts.some((part) => part.key === row.dataset.key && part.listen && part.body === row.source)) playback.stop();
     }
     keyed(v.messages, parts, (part) => {
       const row = el("article", `mc-bubble ${part.speaker.startsWith("You") ? "mc-you" : "mc-pi"}`);
-      row.body = el("p", "mc-prose");
+      row.body = el("div", "mc-markdown");
       row.hint = el("p", "mc-muted mc-turn-state");
       row.voice = el("p", "mc-muted mc-voice");
       row.voice.setAttribute("role", "status");
       row.listen = button("Listen", () => {
-        if (view === v && !document.hidden && !dictation.owns(v) && !row.listen.hidden) playback.toggle(row, row.body.textContent);
+        if (view === v && !document.hidden && !dictation.owns(v) && !row.listen.hidden) playback.toggle(row, row.source);
       });
       row.append(el("p", "mc-speaker", part.speaker), row.body, row.hint, row.listen, row.voice);
       return row;
     }, (row, part) => {
-      text(row.body, part.body);
+      row.source = part.body;
+      paintMarkdown(row.body, part.body, workspace, hostname);
       text(row.hint, part.hint);
       row.listen.hidden = !part.listen;
       row.listen.disabled = dictation.owns(v);
@@ -643,7 +646,10 @@ export function mountConversation({ root, workspace, request, navigate, classicH
     text(v.head.title, titleOf(card));
     text(v.head.label, owner ? `${kindOf(card)} / ${titleOf(owner)}` : kindOf(card));
     text(v.head.sub, isQuestion ? ({ open: "Needs a reply", answered: "Answered", expired: "Expired" })[card.status] ?? "" : "");
-    text(v.content, isQuestion ? card.question || card.questions?.map(({ question }) => question).join("\n\n") || "" : card.markdown ?? "");
+    const content = isQuestion ? card.question || card.questions?.map(({ question }) => question).join("\n\n") || "" : card.markdown ?? "";
+    const html = card.type === "html";
+    text(v.content, html ? content : "");
+    paintMarkdown(v.markdown, html ? "" : content, workspace, hostname);
     text(v.answer, isQuestion && card.answer ? `Answer: ${card.answer}` : "");
     const show = waiting && Boolean(options.length);
     v.classic.hidden = card.type === "note" || (isQuestion && options.length > 0 && !(show && card.allowFreeText));
@@ -660,7 +666,7 @@ export function mountConversation({ root, workspace, request, navigate, classicH
     v.actionPanel.hidden = !show;
     v.actionStatus(slot.pending ? "Sending answer…" : slot.answered ? "Answer accepted. Waiting for the board to update." :
       !fresh() ? "Waiting for a fresh board connection." : "");
-    paintMessages(v, card.type === "html" ? {} : card);
+    paintMessages(v, html ? {} : card);
     paintGroups(v.groups, [{ key: "owner", label: "Related thread", rows: owner ? [rowFor(owner, threadState(owner))] : [] }]);
   }
 
@@ -785,13 +791,14 @@ export function mountConversation({ root, workspace, request, navigate, classicH
       } else {
         const body = el("div", "mc-body");
         v.content = el("p", "mc-prose");
+        v.markdown = el("div", "mc-markdown");
         v.answer = el("p", "mc-prose");
         v.classic = el("a", "mc-control studio-focus", "Open in Classic");
         v.classic.href = classicHref;
         v.choices = el("div", "mc-choices");
         v.actionPanel = el("div", "");
         v.actionStatus = addActionStatus(v.actionPanel, v, ANSWER_UNKNOWN, "I checked the question and want to try again.", true);
-        body.append(v.content, v.answer, v.classic, v.choices, v.actionPanel);
+        body.append(v.markdown, v.content, v.answer, v.classic, v.choices, v.actionPanel);
         v.detail.append(body);
       }
       v.messages = el("div", "mc-messages");
