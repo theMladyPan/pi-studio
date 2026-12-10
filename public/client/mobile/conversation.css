@@ -59,8 +59,8 @@
   background: var(--studio-color-accent);
   color: var(--studio-color-on-solid);
 }
-.mc-new, .mc-search { margin-bottom: var(--studio-space-l); }
-.mc-search {
+.mc-new, .mc-thread-name { margin-bottom: var(--studio-space-l); }
+.mc-thread-name {
   display: block;
   box-sizing: border-box;
   width: 100%;

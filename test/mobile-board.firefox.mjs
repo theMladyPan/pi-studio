@@ -187,7 +187,8 @@ export async function exerciseMobile({ base, token, dir, env, workspace, threadI
 		await until('fx.status() === "fresh" && !!fx.el(".mc-row")');
 		assert.equal(await ev("location.pathname + location.search"), `${path}?view=mobile&keep=1`);
 		assert.equal(await ev('fx.el("#mobile-classic").getAttribute("href")'), `${path}?view=classic&keep=1`);
-		await check('fx.el("h1").textContent === "Threads" && fx.streams.length === 1 && fx.sockets.length === 0');
+		await check('!fx.el(".mc-mast") && fx.hittable(fx.el(".mc-new")) && fx.el("#mobile-threads").getAttribute("aria-current") === "page"');
+		await check('fx.streams.length === 1 && fx.sockets.length === 0');
 		await ev('fx.el("#quick-launch").click()');
 		await check('fx.el(\'[data-tool="attach"]\').hidden');
 		await ev('fx.el("#quick-launch").click(); fx.el(".mc-row").click()');
@@ -238,7 +239,8 @@ export async function exerciseMobile({ base, token, dir, env, workspace, threadI
 		await check('fx.writes.length === 2 && fx.send().disabled && !fx.el(".mc-review").hidden');
 
 		await ev('fx.listen().click(); fx.el("#mobile-cards").click()');
-		await check('fx.cancelled === 2 && fx.el("h1").textContent === "Cards"');
+		await check('fx.cancelled === 2 && !fx.el(".mc-mast, input[type=search], .mc-new") && fx.el("#mobile-cards").getAttribute("aria-current") === "page"');
+		await check('fx.scroll().textContent.includes("No cards yet.")');
 		await ev('history.back()');
 		await until('fx.field()?.value === "Later edit" && fx.scroll().scrollTop === 90');
 		await check('fx.send().disabled && fx.el(".mc-action-status .mc-submitted p").textContent === "Original submission" && fx.writes.length === 2 && fx.streams.length === 2');
