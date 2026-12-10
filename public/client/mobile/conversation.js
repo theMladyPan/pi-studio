@@ -486,7 +486,6 @@ export function mountConversation({ root, workspace, request, navigate, classicH
     const running = target?.status === "sent";
     if (!running && slot.stopRequested === "sent") slot.stopRequested = null;
     const working = fresh() && running;
-    v.composer.dataset.working = String(working);
     v.submit.type = running ? "button" : "submit";
     v.submit.disabled = running ? !working || Boolean(slot.stopRequested) : Boolean(blocked || (!isNew && (!model || !(slot.text?.trim() || slot.attachments?.length))));
     text(v.submit, running ? (slot.stopRequested ? "Stopping…" : "Stop") : slot.pending ? (isNew ? "Creating…" : "Sending…") : isNew ? "Create" : "Send");
@@ -764,12 +763,17 @@ export function mountConversation({ root, workspace, request, navigate, classicH
     v.threadReady = Boolean(card);
     paintMissing(v, !card);
     v.controls.hidden = !card;
+    if (!card) v.dots.hidden = true;
     if (card) {
       text(v.head.title, titleOf(card));
       text(v.head.sub, [card.provider && card.model ? `${card.provider}/${card.model}` : "No model assigned", card.role || card.mode].filter(Boolean).join(" · "));
       text(v.badge, threadState(card));
       paintMessages(v, card);
-      v.empty.hidden = Boolean(v.messages.childElementCount);
+      // A sent turn can still be waiting on the provider. Only live work in this thread gets dots.
+      const active = fresh() && card.status === "sent" && [...(board.activity?.values() ?? [])].some((row) =>
+        row.thread?.id === card.id && row.status === "running" && (row.kind === "thinking" || row.kind === "tool"));
+      v.dots.hidden = !active;
+      v.empty.hidden = active || Boolean(v.messages.childElementCount);
       paintGroups(v.groups, [{ key: "related", label: "Thread cards", rows: cards.filter((item) => !isThread(item) && ownerOf(item)?.id === card.id).map(cardRow) }]);
     }
     paintComposer(v);
@@ -934,6 +938,14 @@ export function mountConversation({ root, workspace, request, navigate, classicH
       v.messages = el("div", "mc-messages");
       v.groups = el("div", "mc-related");
       v.detail.append(...(inThread ? [v.groups, v.messages] : [v.messages, v.groups]));
+      if (inThread) {
+        v.dots = el("div", "mc-bubble mc-pi mc-typing-dots");
+        v.dots.hidden = true;
+        v.dots.setAttribute("role", "img");
+        v.dots.setAttribute("aria-label", "Pi is working");
+        v.dots.append(...Array.from({ length: 3 }, () => el("span", "")));
+        v.detail.append(v.dots);
+      }
     }
     root.replaceChildren(node);
     return v;

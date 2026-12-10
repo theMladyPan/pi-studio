@@ -83,8 +83,8 @@ function fixture(t: TestContext) {
 	t.after(() => { try { view.destroy(); } finally { restore.forEach(fn => fn()); } });
 	return {
 		synth, request,
-		show(kind: "thread" | "card", card: Record<string, unknown>) {
-			view.update({ kind, id: "record" }, { status: "fresh", meta: {}, cards: new Map([["record", { id: "record", ...card }]]) });
+		show(kind: "thread" | "card", card: Record<string, unknown>, rows: Record<string, unknown>[] = [], status = "fresh") {
+			view.update({ kind, id: "record" }, { status, meta: {}, activity: new Map(rows.map((row, i) => [i, row])), cards: new Map([["record", { id: "record", ...card }]]) });
 		},
 		tags: (tag: string) => root.all(node => node.tag === tag),
 	};
@@ -171,4 +171,27 @@ test("Mobile Markdown creates only validated links and never loads images or ric
 		'<svg onload="noop"/>', "graph LR; A-->B", '{"type":"pie"}', "<script>noop</script>\n[in unfinished code](https://example.test/)",
 	]);
 	assert.equal(request.mock.callCount(), 0);
+});
+
+
+test("Mobile typing dots follow live thinking and tools for the open thread only", t => {
+	const { show, tags } = fixture(t);
+	const card = { type: "sticky", status: "sent", turns: [] };
+	const thinking = { kind: "thinking", status: "running", thread: { id: "record" } };
+	const tool = { ...thinking, kind: "tool" };
+	show("thread", card);
+	const dots = tags("div").find(node => node.className.includes("mc-typing-dots"));
+	assert.ok(dots);
+	assert.equal(dots.children.length, 3);
+	assert.equal(dots.hidden, true, "waiting for the first event is not activity");
+	show("thread", card, [thinking]);
+	assert.equal(dots.hidden, false);
+	show("thread", card, [tool]);
+	assert.equal(dots.hidden, false);
+	show("thread", card, [{ ...tool, thread: { id: "other" } }, { ...thinking, status: "ok" }]);
+	assert.equal(dots.hidden, true);
+	show("thread", card, [thinking], "stale");
+	assert.equal(dots.hidden, true);
+	show("thread", { ...card, status: "answered" }, [tool]);
+	assert.equal(dots.hidden, true);
 });

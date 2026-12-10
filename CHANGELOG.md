@@ -13,7 +13,7 @@
 - feat: Switch local branches, merge, rebase, and create branches and tags from Mobile Git. History and Changes open at the top without a large heading. Use **Merge…** in a commit’s radial menu to review and merge that commit into the current branch. Under Changes, stage, unstage, and commit local files in the selected worktree [t-815ed9ad] [t-143742b9].
 - feat: Open Mobile Board by default on recognized mobile browsers. Use the Classic link to switch back; desktop browsers still open Classic [t-815ed9ad].
 - feat: Open **Quick → Attach files** in a Mobile thread to pick files from your phone. Studio keeps temporary copies and adds them to the draft for you to review before sending [t-0e0fb45f].
-- feat: On Mobile, the message field pulses while a thread works and Send becomes Stop for that thread. The connection banner stays hidden when the board is connected [t-815ed9ad].
+- feat: On Mobile, three dots in the chat show when Pi is thinking or using a tool. Send becomes Stop while that thread is running. The connection banner stays hidden when the board is connected [t-815ed9ad].
 - feat: Compact an idle thread from Mobile Quick → Context and see a thin context usage meter below the message field [t-815ed9ad].
 - fix: Show the Mobile Threads and Cards lists without duplicate headings or intro text. Cards opens directly to the list, without a search box [t-0e0fb45f].
 
