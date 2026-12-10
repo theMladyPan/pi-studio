@@ -1,0 +1,169 @@
+import assert from "node:assert/strict";
+import { spawn } from "node:child_process";
+import { once } from "node:events";
+import { mkdir, mkdtemp, readFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { test } from "node:test";
+import type { TestContext } from "node:test";
+import { fileURLToPath } from "node:url";
+import { waitForListeningLine } from "../test-support/daemon.ts";
+import { writeManagedPi } from "../test-support/pi-stub.ts";
+import { removeTree } from "../test-support/temp.ts";
+
+// The gate hashes these dependencies too: the daemon is spawned and serves the HTML as files.
+// import "../server.ts";
+// import "../public/index.html";
+// import "../public/mobile-board.html";
+const repo = fileURLToPath(new URL("../", import.meta.url));
+const model = { provider: "fixture-provider", model: "fixture-model" };
+const reply = "Reply from the isolated Pi stub.";
+const stub = `
+if (process.argv.includes("--list-models")) {
+	console.log("provider  model  context  max-out  thinking  images");
+	console.log("${model.provider}  ${model.model}  128K  16K  yes  no");
+} else if (process.env.PI_STUDIO_TOKEN) {
+	const say = (frame) => console.log(JSON.stringify(frame));
+	require("node:readline").createInterface({ input: process.stdin }).on("line", (line) => {
+		const { type, id } = JSON.parse(line);
+		if (type === "get_state") {
+			say({ type: "response", id, command: type, success: true, data: { sessionId: "fixture-session" } });
+		} else if (type === "get_session_stats") {
+			say({ type: "response", id, command: type, success: true, data: {} });
+		} else if (type === "prompt") {
+			say({ type: "turn_end", message: { role: "assistant", content: [{ type: "text", text: ${JSON.stringify(reply)} }] } });
+			say({ type: "agent_settled" });
+		}
+	});
+}
+`;
+
+async function fixture(t: TestContext) {
+	const dir = await mkdtemp(join(tmpdir(), "pi-studio-mobile-"));
+	const home = join(dir, "home");
+	const folder = join(dir, "fixture-workspace");
+	let child: ReturnType<typeof spawn> | undefined;
+	t.after(async () => {
+		try {
+			if (child?.pid && child.exitCode === null && child.signalCode === null) {
+				for (const signal of ["SIGTERM", "SIGKILL"] as const) {
+					const exit = once(child, "exit", { signal: AbortSignal.timeout(2_000) });
+					child.kill(signal);
+					try { await exit; break; }
+					catch (error) { if ((error as Error).name !== "AbortError" || signal === "SIGKILL") throw error; }
+				}
+			}
+		} finally {
+			await removeTree(dir);
+		}
+	});
+	await Promise.all([mkdir(home), mkdir(folder)]);
+	const pi = writeManagedPi(join(dir, "pi-install"), stub);
+	// Use an allowlist: no inherited provider keys, Studio state, or Pi profile.
+	const env = {
+		PATH: "/usr/bin:/bin", HOME: home, TMPDIR: dir, XDG_CONFIG_HOME: join(home, ".config"),
+		PI_MANAGED_INSTALL_ROOT: pi.root, PI_CODING_AGENT_DIR: join(home, "agent"),
+		PI_STUDIO_STATE: join(dir, "state"), PI_STUDIO_HOST: "127.0.0.1", PI_STUDIO_PORT: "", PI_STUDIO_TLS: "0",
+	};
+	child = spawn(process.execPath, [join(repo, "server.ts"), "--no-open"], { cwd: repo, env, stdio: ["ignore", "pipe", "pipe"] });
+	const noise: string[] = [];
+	child.stderr?.on("data", (chunk) => noise.push(String(chunk)));
+	const url = new URL(await waitForListeningLine(child, noise));
+	child.stdout?.resume();
+	const base = url.origin;
+	const token = url.searchParams.get("token")!;
+	const get = (path: string, init?: RequestInit) => fetch(base + path, { signal: AbortSignal.timeout(5_000), ...init });
+	const post = (path: string, body: unknown, headers: Record<string, string> = {}) => get(path, {
+		method: "POST", headers: { "content-type": "application/json", ...headers }, body: JSON.stringify(body),
+	});
+	const opened = await post(`/workspace?token=${token}`, { folder });
+	assert.equal(opened.status, 200);
+	const { board: { id: workspace } } = await opened.json() as { board: { id: string } };
+	assert.match(workspace, /^[a-f0-9]{6,64}$/);
+	return { base, token, dir, env, workspace, get, post };
+}
+
+async function firstSnapshot(response: Response) {
+	assert.equal(response.status, 200);
+	assert.match(response.headers.get("content-type") ?? "", /^text\/event-stream\b/);
+	assert.ok(response.body);
+	const reader = response.body.getReader();
+	try {
+		const decoder = new TextDecoder();
+		let buffered = "";
+		while (!buffered.includes("\n\n")) {
+			const { value, done } = await reader.read();
+			assert.equal(done, false, "SSE ended before the first event");
+			buffered += decoder.decode(value, { stream: true });
+		}
+		const data = buffered.split("\n\n")[0].split("\n").find((line) => line.startsWith("data: "));
+		assert.ok(data);
+		return JSON.parse(data.slice("data: ".length));
+	} finally {
+		await reader.cancel();
+	}
+}
+
+test("Classic stays the default; exact Mobile opt-in and token bootstrap keep the same board and auth", async (t) => {
+	const { base, token, workspace, get, post } = await fixture(t);
+	const path = `/w/${workspace}`;
+	const [classic, mobile] = await Promise.all(["index.html", "mobile-board.html"].map((file) => readFile(join(repo, "public", file), "utf8")));
+	for (const [suffix, expected] of [["", classic], ["/", classic], ["?view=Mobile", classic], ["?view=classic", classic],
+		["?other=mobile", classic], ["?view=mobile", mobile], ["/?view=mobile", mobile]]) {
+		const page = await get(path + suffix, { headers: { "user-agent": "Mozilla/5.0 (Android 15; Mobile)" } });
+		assert.equal(page.status, 200, suffix);
+		assert.match(page.headers.get("content-type") ?? "", /^text\/html\b/);
+		assert.equal((await page.text()) === expected, true, `wrong document for ${suffix || "the default route"}`);
+	}
+
+	const wrong = await get(`${path}?view=mobile&token=not-a-session`, { redirect: "manual" });
+	assert.equal(wrong.status, 200);
+	assert.equal(wrong.headers.get("set-cookie"), null);
+	await wrong.body?.cancel();
+	const boot = await get(`${path}?view=mobile&token=${token}&keep=1`, { redirect: "manual" });
+	assert.equal(boot.status, 303);
+	assert.equal(boot.headers.get("location"), `${path}?view=mobile&keep=1`);
+	assert.equal(boot.headers.get("referrer-policy"), "no-referrer");
+	const session = boot.headers.get("set-cookie");
+	assert.ok(session);
+	for (const attribute of ["HttpOnly", "SameSite=Strict", "Path=/"]) assert.ok(session.includes(attribute));
+	const cookie = session.split(";")[0];
+	const landing = await get(boot.headers.get("location")!, { headers: { cookie } });
+	assert.equal(landing.headers.get("referrer-policy"), "no-referrer");
+	assert.equal((await landing.text()) === mobile, true, "the cookie redirect must still land on Mobile");
+
+	const events = `/events?workspace=${workspace}`;
+	const state = `/state?workspace=${workspace}`;
+	const thread = `/thread?workspace=${workspace}`;
+	assert.equal((await get(events)).status, 403);
+	assert.equal((await get(state)).status, 403);
+	const refused = await post(thread, { title: "Cross-site" }, { cookie, origin: "https://elsewhere.test" });
+	assert.equal(refused.status, 403);
+	assert.equal(await refused.text(), "cross-site request");
+	const missing = await get("/state?workspace=000000", { headers: { cookie } });
+	assert.equal(missing.status, 409);
+	assert.equal(await missing.text(), "no such workspace");
+	const seed = await post(thread, { title: "Fixture thread" }, { cookie, origin: base });
+	assert.equal(seed.status, 200);
+	const { threadId } = await seed.json() as { threadId: string };
+	const initial = await firstSnapshot(await get(events, { headers: { cookie } }));
+	assert.equal(initial.type, "snapshot");
+	assert.equal(initial.meta.workspace.id, workspace);
+	assert.deepEqual(initial.cards.map(({ id }: { id: string }) => id), [threadId]);
+	assert.equal((await post("/logout", {}, { cookie, origin: base })).status, 200);
+	assert.equal((await get(events, { headers: { cookie } })).status, 403);
+	assert.equal((await get(state, { headers: { cookie } })).status, 403);
+});
+
+test("Firefox exercises the served mobile shell and conversation on an isolated daemon", {
+	skip: process.env.PI_STUDIO_MOBILE_FIREFOX_TEST !== "1" && "opt in with PI_STUDIO_MOBILE_FIREFOX_TEST=1",
+	timeout: 50_000,
+}, async (t) => {
+	const fx = await fixture(t);
+	const made = await fx.post(`/thread?workspace=${fx.workspace}&token=${fx.token}`, { title: "Fixture thread", ...model });
+	assert.equal(made.status, 200, await made.clone().text());
+	const { threadId } = await made.json() as { threadId: string };
+	// @ts-expect-error The optional Firefox runner is plain JavaScript.
+	const { exerciseMobile } = await import("./mobile-board.firefox.mjs");
+	await exerciseMobile({ ...fx, threadId, reply });
+});
