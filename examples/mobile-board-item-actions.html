@@ -12,7 +12,7 @@ button { font: inherit; color: inherit; cursor: pointer; }
 button:focus-visible { outline: 2px solid #65adff; outline-offset: -3px; }
 [hidden] { display: none !important; }
 .demo { width: min(100%, 430px); margin: auto; }
-.demo-bar, .app-bar, .board-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.demo-bar, .app-bar { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
 .demo-bar { min-height: 48px; padding: 0 12px; color: #a7b2bf; font-size: .79rem; }
 .text-button { min-height: 44px; padding: 0 8px; border: 0; background: none; color: #79b8ff; font-weight: 650; }
 .app { display: flex; flex-direction: column; min-height: max(320px, calc(100dvh - 48px)); background: #0e1319; border: 1px solid #303842; }
@@ -33,8 +33,13 @@ h1 { margin: 1px 0 12px; font: bold 1.8rem Georgia, serif; }
 .fold { border-right: 1px solid #343c45; color: #79b8ff; }
 .fold span { display: inline-block; }
 .fold[aria-expanded="false"] span { transform: rotate(-90deg); }
-.more { border-left: 1px solid #343c45; font-size: 1.25rem; }
+[data-item-wheel] { touch-action: manipulation; user-select: none; -webkit-touch-callout: none; }
 .row-button:hover, .text-button:hover { background: #222b35; }
+.guide { margin: 12px 0 0; color: #adb7c3; font-size: .79rem; }
+.wheel { position: fixed; inset: 0; z-index: 1; background: #000a; touch-action: none; user-select: none; }
+.wheel::before { content: ''; position: absolute; left: var(--wheel-x); top: var(--wheel-y); width: var(--wheel-size); height: var(--wheel-size); transform: translate(-50%, -50%); border: 1px dashed #596a7b; border-radius: 50%; pointer-events: none; }
+.wheel-choice { position: absolute; transform: translate(-50%, -50%); width: 84px; min-height: 44px; padding: 5px 7px; border: 1px solid #465666; border-radius: 12px; background: #202a35; font-size: .75rem; font-weight: 700; }
+.wheel-choice.is-target { background: #79b8ff; color: #0e1319; }
 .child { position: relative; margin: 4px 0 0 20px; padding-left: 12px; border-left: 1px solid #343c45; }
 .child::before { content: ''; position: absolute; left: 0; top: 50%; width: 12px; border-top: 1px solid #343c45; }
 .child.orphan { margin-left: 0; padding-left: 0; border-left: 0; }
@@ -49,9 +54,6 @@ dialog { inset: auto 0 0; margin: 0 auto; width: min(100%, 430px); max-width: 10
 dialog::backdrop { background: #000a; }
 .sheet-title { margin-bottom: 5px; font-size: 1.16rem; }
 .sheet-label { margin-bottom: 12px; color: #adb7c3; font-size: .84rem; }
-.action { display: block; width: 100%; min-height: 48px; padding: 9px 10px; margin-top: 7px; border: 1px solid #39444f; border-radius: 10px; background: #202a35; text-align: left; font-weight: 650; }
-.action small { display: block; margin-top: 3px; color: #b6c1cd; font-weight: 400; }
-.action:hover { background: #293646; }
 .danger { color: #ffb0ac; }
 .warning { font-weight: 650; }
 .impact { margin: 10px 0; padding-left: 22px; font-size: .87rem; line-height: 1.5; }
@@ -74,15 +76,14 @@ summary { min-height: 44px; padding: 11px 0; cursor: pointer; color: #79b8ff; fo
       <h1 id="board-title" tabindex="-1">Board</h1>
       <div id="thread" class="row">
         <button type="button" class="row-button fold" aria-label="Toggle thread cards" aria-controls="card" aria-expanded="true"><span>⌄</span></button>
-        <div class="row-info"><div><span class="row-title">release notes review</span><span class="meta"><span class="badge">✓ Finished</span><span id="card-count">1 card</span></span></div><span class="chevron" aria-hidden="true">›</span></div>
-        <button type="button" class="row-button more" id="thread-actions" aria-label="Thread actions for release notes review" aria-haspopup="dialog">⋯</button>
+        <div class="row-info" data-item-wheel="thread" tabindex="0"><div><span class="row-title">release notes review</span><span class="meta"><span class="badge">✓ Finished</span><span id="card-count">1 card</span></span></div><span class="chevron" aria-hidden="true">›</span></div>
       </div>
       <div class="child" id="card">
         <div class="row">
-          <div class="row-info"><div><span class="row-title">v0.14.0 release notes · review draft</span><span class="meta" id="card-meta">Note</span></div><span class="chevron" aria-hidden="true">›</span></div>
-          <button type="button" class="row-button more" id="card-actions" aria-label="Card actions for v0.14.0 release notes review draft" aria-haspopup="dialog">⋯</button>
+          <div class="row-info" data-item-wheel="card" tabindex="0"><div><span class="row-title">v0.14.0 release notes · review draft</span><span class="meta" id="card-meta">Note</span></div><span class="chevron" aria-hidden="true">›</span></div>
         </div>
       </div>
+      <p class="guide" id="guide">Tap and hold a row for actions.</p>
       <p class="empty" id="empty" hidden>No open threads or cards.</p>
       <noscript><p class="empty">Enable JavaScript to try the controls.</p></noscript>
     </main>
@@ -90,13 +91,10 @@ summary { min-height: 44px; padding: 11px 0; cursor: pointer; color: #79b8ff; fo
     <div class="tabs" aria-hidden="true"><span class="current"><b>▣</b>Board</span><span><b>⊕</b>Quick</span><span><b>☷</b>Settings</span></div>
   </div>
 </div>
-<dialog id="actions" aria-labelledby="actions-title">
-  <h2 class="sheet-title" id="actions-title"></h2>
-  <p class="sheet-label" id="item-title"></p>
-  <button type="button" class="action" id="close-item" autofocus><span id="close-label"></span><small id="close-hint"></small></button>
-  <button type="button" class="action danger" id="preview">Delete thread…<small>Review what will be deleted.</small></button>
-  <form method="dialog" class="footer"><button type="submit" class="text-button">Cancel</button></form>
-</dialog>
+<div class="wheel" id="wheel" role="group" aria-label="Item actions" hidden>
+  <button type="button" class="wheel-choice" id="close-item"></button>
+  <button type="button" class="wheel-choice danger" id="preview">Delete thread…</button>
+</div>
 <dialog id="confirm-delete" aria-labelledby="delete-title">
   <h2 class="sheet-title" id="delete-title">Delete thread permanently?</h2>
   <p class="sheet-label">release notes review</p>
@@ -115,7 +113,14 @@ summary { min-height: 44px; padding: 11px 0; cursor: pointer; color: #79b8ff; fo
 <script>
 'use strict';
 const byId = id => document.getElementById(id);
-const actions = byId('actions');
+const wheel = byId('wheel');
+const closeChoice = byId('close-item');
+const previewChoice = byId('preview');
+const rowFor = kind => document.querySelector(`[data-item-wheel="${kind}"]`);
+const holdDelay = 420;
+const holdSlop = 10;
+let press;
+let suppressClick = false;
 const confirmDelete = byId('confirm-delete');
 const fold = document.querySelector('.fold');
 let threadOpen = true;
@@ -130,6 +135,7 @@ function render() {
   byId('card').hidden = !cardOpen || (threadOpen && !expanded);
   byId('card').classList.toggle('orphan', !threadOpen);
   byId('empty').hidden = threadOpen || cardOpen;
+  byId('guide').hidden = !threadOpen && !cardOpen;
   byId('card-count').textContent = cardOpen ? '1 card' : '0 cards';
   byId('card-meta').textContent = threadOpen ? 'Note' : 'Note · Thread closed';
   fold.setAttribute('aria-expanded', expanded);
@@ -141,25 +147,115 @@ function notify(message, undoable = false) {
   byId('status').textContent = message;
 }
 
-function openActions(kind, trigger) {
-  item = kind;
-  opener = trigger;
-  const thread = kind === 'thread';
-  byId('actions-title').textContent = thread ? 'Thread actions' : 'Card actions';
-  byId('item-title').textContent = thread ? 'release notes review' : 'v0.14.0 release notes · review draft';
-  byId('close-label').textContent = thread ? 'Close thread card' : 'Close card';
-  byId('close-hint').textContent = thread && cardOpen ? 'Hide the thread row. Its note stays on the board.' : 'Remove from the board. You can undo this.';
-  byId('preview').hidden = !thread;
-  actions.showModal();
+function openWheel(row, x, y) {
+  opener = row;
+  item = row.dataset.itemWheel;
+  const thread = item === 'thread';
+  closeChoice.textContent = thread ? 'Close thread card' : 'Close card';
+  previewChoice.hidden = !thread;
+  wheel.hidden = false;
+  const radius = Math.max(0, Math.min(92, (wheel.clientWidth - 100) / 2, (wheel.clientHeight - 80) / 2));
+  const clamp = (point, extent, inset) => Math.max(inset + radius, Math.min(point, extent - inset - radius));
+  const cx = clamp(x, wheel.clientWidth, 50);
+  const cy = clamp(y, wheel.clientHeight, 40);
+  wheel.style.setProperty('--wheel-x', `${cx}px`);
+  wheel.style.setProperty('--wheel-y', `${cy}px`);
+  wheel.style.setProperty('--wheel-size', `${2 * radius}px`);
+  closeChoice.style.left = `${cx + (thread ? radius : 0)}px`;
+  closeChoice.style.top = `${cy - (thread ? 0 : radius)}px`;
+  previewChoice.style.left = `${cx - radius}px`;
+  previewChoice.style.top = `${cy}px`;
+}
+
+function endPress() {
+  if (!press) return;
+  const { row, id, timer } = press;
+  press = null;
+  clearTimeout(timer);
+  if (row.hasPointerCapture(id)) row.releasePointerCapture(id);
+}
+
+function dismissWheel() {
+  endPress();
+  closeChoice.classList.remove('is-target');
+  previewChoice.classList.remove('is-target');
+  if (wheel.hidden) return;
+  wheel.hidden = true;
+  opener.focus({ preventScroll: true });
+}
+
+function point(event) {
+  if (Math.hypot(event.clientX - press.x, event.clientY - press.y) > holdSlop) press.moved = true;
+  press.target = press.moved && document.elementFromPoint(event.clientX, event.clientY)?.closest('.wheel-choice');
+  closeChoice.classList.toggle('is-target', press.target === closeChoice);
+  previewChoice.classList.toggle('is-target', press.target === previewChoice);
 }
 
 fold.addEventListener('click', () => { expanded = !expanded; render(); });
-for (const kind of ['thread', 'card']) {
-  const trigger = byId(`${kind}-actions`);
-  trigger.addEventListener('click', () => openActions(kind, trigger));
+for (const row of document.querySelectorAll('[data-item-wheel]')) {
+  row.addEventListener('pointerdown', event => {
+    if (!event.isPrimary || event.button !== 0 || !wheel.hidden || press) return;
+    press = { row, id: event.pointerId, x: event.clientX, y: event.clientY, moved: false };
+    press.timer = setTimeout(() => {
+      openWheel(row, press.x, press.y);
+      suppressClick = true;
+      row.setPointerCapture(press.id);
+    }, holdDelay);
+  });
+  row.addEventListener('contextmenu', event => event.preventDefault());
+  row.addEventListener('touchmove', event => {
+    if (press && !wheel.hidden && event.cancelable) event.preventDefault();
+  }, { passive: false });
+  row.addEventListener('keydown', event => {
+    if (event.key !== 'ContextMenu' && !(event.shiftKey && event.key === 'F10')) return;
+    event.preventDefault();
+    const { left, top, width, height } = row.getBoundingClientRect();
+    openWheel(row, left + width / 2, top + height / 2);
+    closeChoice.focus();
+  });
 }
-byId('close-item').addEventListener('click', () => {
-  actions.close();
+
+document.addEventListener('pointerdown', event => {
+  if (event.isPrimary) suppressClick = false;
+  else if (press) dismissWheel();
+}, true);
+document.addEventListener('pointermove', event => {
+  if (event.pointerId !== press?.id) return;
+  if (!wheel.hidden) point(event);
+  else if (Math.hypot(event.clientX - press.x, event.clientY - press.y) > holdSlop) endPress();
+});
+document.addEventListener('pointerup', event => {
+  if (event.pointerId !== press?.id) return;
+  if (!wheel.hidden) point(event);
+  const { target, moved } = press;
+  endPress();
+  if (wheel.hidden) return;
+  if (target) target.click();
+  else if (moved) dismissWheel();
+  else closeChoice.focus({ preventScroll: true });
+});
+for (const type of ['pointercancel', 'lostpointercapture']) {
+  document.addEventListener(type, event => { if (event.pointerId === press?.id) dismissWheel(); });
+}
+document.addEventListener('click', event => {
+  if (!suppressClick || (event.detail === 0 && !(event.pointerId >= 0))) return;
+  suppressClick = false;
+  event.preventDefault();
+  event.stopImmediatePropagation();
+}, true);
+document.addEventListener('keydown', event => {
+  if (wheel.hidden) return;
+  if (event.key === 'Escape') { event.preventDefault(); dismissWheel(); }
+  if (event.key === 'Tab') {
+    event.preventDefault();
+    (previewChoice.hidden || document.activeElement === previewChoice ? closeChoice : previewChoice).focus();
+  }
+});
+window.addEventListener('resize', dismissWheel);
+window.addEventListener('blur', dismissWheel);
+wheel.addEventListener('click', event => { if (event.target === wheel) dismissWheel(); });
+closeChoice.addEventListener('click', () => {
+  dismissWheel();
   lastClosed = item;
   if (item === 'thread') threadOpen = false;
   else cardOpen = false;
@@ -175,10 +271,10 @@ byId('undo').addEventListener('click', () => {
   lastClosed = null;
   render();
   notify(restored === 'thread' ? 'Thread card restored.' : 'Card restored.');
-  byId(`${restored}-actions`).focus();
+  rowFor(restored).focus();
 });
-byId('preview').addEventListener('click', () => {
-  actions.close();
+previewChoice.addEventListener('click', () => {
+  dismissWheel();
   byId('card-impact').textContent = `Conversation and ${cardOpen || lastClosed === 'card' ? '1 owned card' : 'no owned cards'}`;
   confirmDelete.querySelector('details').open = false;
   confirmDelete.returnValue = '';

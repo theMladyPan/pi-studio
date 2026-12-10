@@ -2,7 +2,7 @@
 
 ## [Unreleased]
 
-- fix: Document proposed Mobile Board controls for closing cards, undoing a close, and reviewing what permanent thread deletion would remove. The standalone mockup uses sample data. [t-ab27f0b2]
+- fix: Document the tap and hold radial menu as the Mobile View default. The standalone mockup shows how it could close cards and preview permanent thread deletion. [t-ab27f0b2]
 
 ## [0.14.0] - 2026-12-10
 

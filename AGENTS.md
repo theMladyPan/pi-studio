@@ -120,6 +120,10 @@ The human step-by-step for cutting and publishing a release lives in `docs/relea
   sizes and zoom levels; `npm run check` alone is not visual parity evidence. See
   [ADR 003](docs/adr/003-share-app-visual-tokens.md) for the scope and rationale.
 
+## Mobile view interactions
+
+- Use a tap and hold radial menu by default for contextual actions in Mobile View. Reuse the shared item wheel and keep the normal tap for the item's primary action. Avoid adding a separate overflow button to each row.
+
 ## Rules and notes
 - Studio owns the disposable directories it assigns to agent processes. See
   [ADR 005](docs/adr/005-manage-agent-scratch.md) for the scratch layout and retention rules.
