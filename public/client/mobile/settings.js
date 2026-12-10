@@ -1,15 +1,6 @@
 import { dictationLanguageField, readDictationLanguage, subscribeToDictationLanguage, writeDictationLanguage } from "../dictation-preference.js";
 
-const scaleKey = "pi-studio.mobile-board.ui-scale";
-const scaleOptions = ["50", "66", "75", "100", "125", "150", "200"];
-
-function readUiScale() {
-  try {
-    const value = localStorage.getItem(scaleKey);
-    if (scaleOptions.includes(value)) return value;
-  } catch {}
-  return "100";
-}
+import { addUiScaleOptions, readUiScale, watchUiScale, writeUiScale } from "../ui-scale.js";
 
 function mountUiScale(root) {
   const section = document.createElement("section");
@@ -22,7 +13,7 @@ function mountUiScale(root) {
   const select = document.createElement("select");
   select.id = label.htmlFor;
   select.className = "studio-control";
-  scaleOptions.forEach(value => select.add(new Option(`${value}%`, value)));
+  addUiScaleOptions(select);
   const status = document.createElement("p");
   status.className = "mobile-settings-error";
   status.setAttribute("role", "status");
@@ -31,27 +22,16 @@ function mountUiScale(root) {
   section.append(heading, label, select, status);
   root.append(section);
 
-  function apply() {
-    select.value = readUiScale();
-    const style = document.documentElement.style;
-    const scale = String(Number(select.value) / 100);
-    if (scale === style.getPropertyValue("--mobile-ui-scale")) return;
-    style.setProperty("--mobile-ui-scale", scale);
-    window.dispatchEvent(new Event("mobile-ui-scale-change"));
-  }
   select.addEventListener("change", () => {
-    if (!scaleOptions.includes(select.value)) return apply();
-    try {
-      localStorage.setItem(scaleKey, select.value);
-      status.hidden = true;
-    } catch { status.hidden = false; }
-    apply();
+    status.hidden = writeUiScale("mobile", select.value);
+    if (!status.hidden) select.value = readUiScale("mobile");
   });
-  window.addEventListener("storage", event => {
-    if (event.storageArea === localStorage && (event.key === scaleKey || event.key === null)) apply();
+  watchUiScale("mobile", value => {
+    select.value = value;
+    status.hidden = true;
+    document.documentElement.style.setProperty("--mobile-ui-scale", String(Number(value) / 100));
+    window.dispatchEvent(new Event("mobile-ui-scale-change"));
   });
-  window.addEventListener("pageshow", apply);
-  apply();
 }
 
 export function mountMobileSettings({ root }) {

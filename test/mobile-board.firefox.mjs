@@ -583,7 +583,57 @@ export async function exerciseMobile({ base, token, dir, env, workspace, threadI
 		await pointer([{ type: "pointerMove", ...point }, { type: "pointerDown", button: 0 },
 			{ type: "pointerMove", x: point.x + 45, y: point.y + 20 }, { type: "pointerUp", button: 0 }]);
 		await check(`fx.el(${JSON.stringify(selector)}).parentElement.style.left !== ${JSON.stringify(left)} && !fx.el(".mobile-item-wheel-multiple")`);
-		await viewport(320, 680);
+
+		await viewport(1440, 900);
+		const openScale = `fx.el("#configBtn").click()`;
+		const desktopSelect = 'select[data-ui-scale="desktop"]';
+		const mobileSelect = 'select[data-ui-scale="mobile"]';
+		const setScale = (surface, value) => `(() => {
+			const select = document.querySelector(${JSON.stringify(surface)});
+			select.value = ${JSON.stringify(value)};
+			select.dispatchEvent(new Event("change"));
+		})()`;
+		await ev(openScale);
+		await until(`!!fx.el(${JSON.stringify(desktopSelect)})`);
+		await ev(`const scale = fx.el(${JSON.stringify(desktopSelect)}).closest("details"); scale.open = scale.parentElement.closest("details").open = true;`);
+		await check(`fx.el(${JSON.stringify(desktopSelect)}).closest("details").open && fx.el(${JSON.stringify(desktopSelect)}).value === "100" && Array.from(fx.el(${JSON.stringify(desktopSelect)}).options, o => o.value).join() === "50,66,75,100,125,150,200"`);
+		const { context: mobileTab } = await call("browsingContext.create", { type: "tab", background: true });
+		await call("browsingContext.navigate", { context: mobileTab, url: settingsUrl, wait: "complete" });
+		await ev(setScale(mobileSelect, "75"));
+		await waitFor(() => ev('document.querySelector("#mobile-ui-scale")?.value === "75"', mobileTab), () => "Mobile scale from Classic Settings");
+		await ev(setScale("#mobile-ui-scale", "100"), mobileTab);
+		await until(`fx.el(${JSON.stringify(mobileSelect)}).value === "100"`);
+		await call("browsingContext.navigate", { context: mobileTab, url: `${base}${path}?view=classic&token=${token}`, wait: "complete" });
+		const cameraZoom = await ev('fx.el("#world").style.zoom');
+		for (const value of ["125", "200"]) {
+			const title = JSON.stringify(selector);
+			const factor = Number(value) / 100;
+			await ev(setScale(desktopSelect, value));
+			await check(`Math.abs(fx.el("header").getBoundingClientRect().height - 44 * ${factor}) <= 1 && fx.el("#world").style.zoom === ${JSON.stringify(cameraZoom)}`);
+			await waitFor(() => ev(`Number(getComputedStyle(document.body).zoom) === ${factor}`, mobileTab), () => "Desktop scale in the other tab");
+			await ev(openScale);
+			await ev('fx.el("#viewBtn").click()');
+			await check('fx.hittable(fx.el("#viewMenu button")) && Math.abs(fx.el("#viewMenu").getBoundingClientRect().left - fx.el("#viewBtn").getBoundingClientRect().left) < 15');
+			await ev('fx.el("#viewBtn").click()');
+			const start = await headPoint(selector);
+			const before = await ev(`fx.el(${title}).getBoundingClientRect().left`);
+			await pointer([{ type: "pointerMove", ...start }, { type: "pointerDown", button: 1 },
+				{ type: "pointerMove", x: start.x + 36, y: start.y }, { type: "pointerUp", button: 1 }]);
+			await check(`Math.abs(fx.el(${title}).getBoundingClientRect().left - ${before} - 36) < 2`);
+			const cardPoint = await headPoint(selector);
+			const cardBefore = await ev(`fx.el(${title}).getBoundingClientRect().left`);
+			await pointer([{ type: "pointerMove", ...cardPoint }, { type: "pointerDown", button: 0 },
+				{ type: "pointerMove", x: cardPoint.x + 36, y: cardPoint.y }, { type: "pointerUp", button: 0 }]);
+			await check(`Math.abs(fx.el(${title}).getBoundingClientRect().left - ${cardBefore} - 36) < 2`);
+			await ev(openScale);
+			await until(`fx.el(${JSON.stringify(desktopSelect)})?.value === ${JSON.stringify(value)}`);
+		}
+		await call("browsingContext.close", { context: mobileTab });
+		await reload();
+		await until('Number(getComputedStyle(document.body).zoom) === 2');
+		await ev(openScale);
+		await until(`!!fx.el(${JSON.stringify(desktopSelect)})`);
+		await ev(setScale(desktopSelect, "100"));
 
 		// HTML cards run local interaction in a sandbox and keep their state on board updates.
 		const html = `<button id="preview" onclick="this.textContent = 'Clicked'">Try mock</button>
@@ -594,8 +644,9 @@ export async function exerciseMobile({ base, token, dir, env, workspace, threadI
 		const added = await putPreview("Interactive fixture", html);
 		assert.equal(added.status, 200);
 		const { cardId: previewId } = await added.json();
-		await navigate(`${base}${path}?view=mobile&token=${token}#card/${previewId}`);
-		await until('!!fx.el(".mc-html-frame")');
+		await ev(`location.assign(${JSON.stringify(`${base}${path}?view=mobile&token=${token}#card/${previewId}`)})`);
+		await until('!!document.querySelector(".mc-html-frame")');
+		await viewport(320, 680);
 		await check('fx.el(".mc-html-frame").getAttribute("sandbox") === "allow-scripts" && fx.el(".mc-html-frame + .mc-body a").textContent === "Open in Classic" && !fx.el(".mc-html-frame + .mc-body a").hidden');
 		await check('fx.el(".mc-html-frame").getBoundingClientRect().right <= innerWidth && !fx.el("#mobile-pager").hidden');
 		const childContext = async () => (await call("browsingContext.getTree", { root: context })).contexts[0].children?.[0]?.context;

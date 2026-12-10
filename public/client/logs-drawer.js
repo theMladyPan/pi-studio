@@ -16,6 +16,7 @@
 
 /** The roll itself is the shared sliding drawer: the class, the button and the focus return. */
 import { bindDragHeight, createSlidingDrawer } from "./drawer-common.js";
+import { uiPx, uiWidth } from "./ui-coordinates.js";
 
 /** How much of a message the shut row shows before the expansion is the only way to read the rest. */
 const SHUT_CHARS = 120;
@@ -74,12 +75,12 @@ export function createLogsDrawer() {
   // The width is furniture, like the rail's: a reload opens at the width it was left.
   try {
     const saved = Number(localStorage.getItem(WIDTH_KEY)) || 0;
-    if (saved >= 320) drawer.style.width = `${Math.min(Math.round(saved), Math.floor(window.innerWidth * 0.85))}px`;
+    if (saved >= 320) drawer.style.width = `${Math.min(Math.round(saved), Math.floor(uiWidth() * 0.85))}px`;
   } catch {}
   bindDragHeight(grip, {
     bodyClass: "rail-resizing",
     resolvePx: (event) => {
-      const width = Math.max(320, Math.min(Math.floor(window.innerWidth * 0.85), Math.floor(window.innerWidth - event.clientX)));
+      const width = Math.max(320, Math.min(Math.floor(uiWidth() * 0.85), Math.floor(uiWidth() - uiPx(event.clientX))));
       drawer.style.width = `${width}px`;
       try { localStorage.setItem(WIDTH_KEY, String(width)); } catch {}
     },
