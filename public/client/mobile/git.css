@@ -276,7 +276,7 @@
   box-sizing: border-box;
   margin: 0;
   max-inline-size: 100%;
-  max-block-size: min(60dvh, 36rem);
+  max-block-size: min(calc(.6 * var(--mobile-height)), 36rem);
   overflow: auto;
   overscroll-behavior-x: contain;
   font: var(--studio-type-dense)/var(--studio-leading-code) var(--studio-font-mono);
@@ -322,8 +322,8 @@
 .mg-commit-form, .mg-confirm-form { display: grid; gap: .5rem; margin-block: .75rem; }
 .mg-commit-form textarea, .mg-confirm-form input { width: 100%; min-width: 0; font: inherit; color: inherit; padding: .65rem; border: 1px solid var(--studio-color-control-border); background: var(--studio-color-panel); border-radius: var(--studio-radius-control); }
 .mg-write-status:empty { display: none; }
-.mg-write-dialog { width: min(96vw, 29rem); max-height: min(85dvh, var(--mobile-viewport-height, 85dvh)); padding: 1rem; border: 1px solid var(--studio-color-control-border); border-radius: var(--studio-radius-panel); color: var(--studio-color-text); background: var(--studio-color-panel); overflow: auto; overflow-wrap: anywhere; }
+.mg-write-dialog { width: min(calc(96vw / var(--mobile-ui-scale)), 29rem); max-height: min(calc(85dvh / var(--mobile-ui-scale)), var(--mobile-height)); padding: 1rem; border: 1px solid var(--studio-color-control-border); border-radius: var(--studio-radius-panel); color: var(--studio-color-text); background: var(--studio-color-panel); overflow: auto; overflow-wrap: anywhere; }
 .mg-write-dialog::backdrop { background: rgb(0 0 0 / 55%); }
-.keyboard-open .mg-write-dialog { inset-block: var(--mobile-viewport-top, 0px) var(--mobile-viewport-bottom, 0px); max-height: calc(var(--mobile-viewport-height, 85dvh) - 1rem); }
+.keyboard-open .mg-write-dialog { inset-block: var(--mobile-top) var(--mobile-bottom); max-height: calc(var(--mobile-height) - 1rem); }
 
 .mg-write-dialog:not([open]) { display: none; }

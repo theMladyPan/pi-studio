@@ -13,20 +13,21 @@ function siblingFor(element, selector, attribute, value) {
 
 function place(layer, choices, x, y, viewport) {
 	const bounds = layer.getBoundingClientRect();
-	const width = viewport?.width ?? bounds.width;
-	const height = viewport?.height ?? bounds.height;
-	const left = (viewport?.offsetLeft ?? 0) - bounds.left;
-	const top = (viewport?.offsetTop ?? 0) - bounds.top;
+	const zoom = Number(getComputedStyle(layer).getPropertyValue("--mobile-ui-scale")) || 1;
+	const width = (viewport?.width ?? bounds.width) / zoom;
+	const height = (viewport?.height ?? bounds.height) / zoom;
+	const left = ((viewport?.offsetLeft ?? 0) - bounds.left) / zoom;
+	const top = ((viewport?.offsetTop ?? 0) - bounds.top) / zoom;
 	const sizes = choices.map((choice) => choice.getBoundingClientRect());
-	const halfWidth = Math.max(...sizes.map((size) => size.width)) / 2;
-	const halfHeight = Math.max(...sizes.map((size) => size.height)) / 2;
+	const halfWidth = Math.max(...sizes.map((size) => size.width)) / (2 * zoom);
+	const halfHeight = Math.max(...sizes.map((size) => size.height)) / (2 * zoom);
 	const layout = (point, start, extent, half) => {
 		const inset = Math.min(extent / 2, half + EDGE);
 		const radius = Math.max(0, Math.min(RADIUS, extent / 2 - inset));
 		return [Math.max(start + inset + radius, Math.min(point, start + extent - inset - radius)), radius];
 	};
-	const [cx, rx] = layout(x - bounds.left, left, width, halfWidth);
-	const [cy, ry] = layout(y - bounds.top, top, height, halfHeight);
+	const [cx, rx] = layout((x - bounds.left) / zoom, left, width, halfWidth);
+	const [cy, ry] = layout((y - bounds.top) / zoom, top, height, halfHeight);
 	layer.style.setProperty("--item-wheel-x", `${cx}px`);
 	layer.style.setProperty("--item-wheel-y", `${cy}px`);
 	layer.style.setProperty("--item-wheel-width", `${2 * rx}px`);
@@ -223,6 +224,7 @@ export function mountItemWheel({ root, actionsFor, notify }) {
 	doc.addEventListener("visibilitychange", () => { if (doc.hidden) dismiss(); }, { signal });
 	view.addEventListener("blur", dismiss, { signal });
 	view.addEventListener("resize", dismiss, { signal });
+	view.addEventListener("mobile-ui-scale-change", dismiss, { signal });
 	view.visualViewport?.addEventListener("resize", dismiss, { signal });
 
 	return {

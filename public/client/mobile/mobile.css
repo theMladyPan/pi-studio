@@ -1,4 +1,14 @@
 :root {
+  --mobile-ui-scale: 1;
+  /* Viewport and safe area measurements are physical CSS pixels; the UI lays out in scaled units. */
+  --mobile-height: calc(var(--mobile-viewport-height, 100dvh) / var(--mobile-ui-scale));
+  --mobile-top: calc(var(--mobile-viewport-top, 0px) / var(--mobile-ui-scale));
+  --mobile-bottom: calc(var(--mobile-viewport-bottom, 0px) / var(--mobile-ui-scale));
+  --mobile-safe-top: calc(env(safe-area-inset-top, 0px) / var(--mobile-ui-scale));
+  --mobile-safe-left: calc(env(safe-area-inset-left, 0px) / var(--mobile-ui-scale));
+  --mobile-safe-right: calc(env(safe-area-inset-right, 0px) / var(--mobile-ui-scale));
+  --mobile-safe-bottom: calc(env(safe-area-inset-bottom, 0px) / var(--mobile-ui-scale));
+  --mobile-frame-width: calc(460px / var(--mobile-ui-scale));
   color-scheme: dark;
   color: var(--studio-color-text);
   background: var(--studio-color-page);
@@ -32,7 +42,7 @@
 
 *, *::before, *::after { box-sizing: border-box; }
 [hidden] { display: none !important; }
-body { margin: 0; overflow: hidden; }
+body { margin: 0; overflow: hidden; zoom: var(--mobile-ui-scale); }
 button, input, select, textarea { font: inherit; color: inherit; }
 input:not([type="checkbox"]):not([type="radio"]), textarea, select { font-size: 1rem; }
 button:not(:disabled) { cursor: pointer; }
@@ -56,14 +66,11 @@ h1, h2, p { margin: 0; }
 }
 
 .mobile-app {
-  --mobile-safe-left: env(safe-area-inset-left, 0px);
-  --mobile-safe-right: env(safe-area-inset-right, 0px);
-  --mobile-safe-bottom: env(safe-area-inset-bottom, 0px);
-  --mobile-height: var(--mobile-viewport-height, 100dvh);
   --mobile-gutter: var(--studio-space-l);
+  container: mobile-layout / inline-size;
   position: fixed;
-  inset: var(--mobile-viewport-top, 0px) 0 auto;
-  width: min(100%, 460px);
+  inset: var(--mobile-top) 0 auto;
+  width: min(100%, var(--mobile-frame-width));
   height: var(--mobile-height);
   display: grid;
   grid-template-rows: auto minmax(0, 1fr) auto;
@@ -78,7 +85,7 @@ h1, h2, p { margin: 0; }
   align-items: center;
   gap: var(--studio-space-s);
   min-width: 0;
-  padding: calc(env(safe-area-inset-top, 0px) + var(--studio-space-xs))
+  padding: calc(var(--mobile-safe-top) + var(--studio-space-xs))
     calc(var(--mobile-gutter) + var(--mobile-safe-right)) var(--studio-space-xs)
     calc(var(--mobile-gutter) + var(--mobile-safe-left));
   border-bottom: var(--studio-border-width) solid var(--studio-color-divider);
@@ -157,12 +164,12 @@ h1, h2, p { margin: 0; }
     var(--studio-space-l) calc(var(--mobile-gutter) + var(--mobile-safe-left));
 }
 #mobile-settings { gap: var(--studio-space-m); }
-.mobile-settings-audio { display: grid; gap: var(--studio-space-s); padding: var(--studio-space-m); }
-.mobile-settings-audio h2 { font-size: var(--studio-type-ui); }
-.mobile-settings-audio label::first-letter { text-transform: uppercase; }
-.mobile-settings-audio select { min-width: 0; min-height: 44px; padding-inline: var(--studio-space-s); }
-.mobile-settings-audio p { color: var(--studio-color-text-muted); font-size: var(--studio-type-label); }
-.mobile-settings-audio .mobile-settings-error { color: var(--studio-color-danger-text); }
+.mobile-settings-section { flex: none; display: grid; gap: var(--studio-space-s); padding: var(--studio-space-m); }
+.mobile-settings-section h2 { font-size: var(--studio-type-ui); }
+.mobile-settings-section label::first-letter { text-transform: uppercase; }
+.mobile-settings-section select { min-width: 0; min-height: 44px; padding-inline: var(--studio-space-s); }
+.mobile-settings-section p { color: var(--studio-color-text-muted); font-size: var(--studio-type-label); }
+.mobile-settings-section .mobile-settings-error { color: var(--studio-color-danger-text); }
 .mobile-connection {
   display: flex;
   flex-wrap: wrap;
@@ -231,12 +238,22 @@ h1, h2, p { margin: 0; }
 
 @media (min-width: 550px) and (min-height: 540px) {
   :root:not(.keyboard-open) .mobile-app {
-    height: min(820px, calc(var(--mobile-height) - 28px));
-    top: calc(var(--mobile-viewport-top, 0px) + max(14px, (var(--mobile-height) - 820px) / 2));
+    --mobile-frame-height: calc(820px / var(--mobile-ui-scale));
+    --mobile-frame-margin: calc(14px / var(--mobile-ui-scale));
+    height: min(var(--mobile-frame-height), calc(var(--mobile-height) - 2 * var(--mobile-frame-margin)));
+    top: calc(var(--mobile-top) + max(var(--mobile-frame-margin), (var(--mobile-height) - var(--mobile-frame-height)) / 2));
     border: var(--studio-border-width) solid var(--studio-color-divider);
     border-radius: calc(2 * var(--studio-radius-panel));
     box-shadow: var(--studio-shadow-card);
   }
 }
 @media (max-width: 390px) { .mobile-app { --mobile-gutter: var(--studio-space-m); } }
+@container mobile-layout (max-width: 250px) {
+  .mobile-bar, .mobile-tabs { --mobile-gutter: var(--studio-space-xs); }
+  .mobile-bar { flex-wrap: wrap; gap: var(--studio-space-xs); }
+  .mobile-scope { flex: 1; }
+  .mobile-classic { padding-inline: var(--studio-space-xs); }
+  .mobile-pager { order: 1; flex-basis: 100%; justify-content: center; }
+  .mobile-tab-icon { padding-inline: var(--studio-space-xs); }
+}
 EOF
