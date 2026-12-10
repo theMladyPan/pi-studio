@@ -5,7 +5,7 @@
 import { answer, fail, readJson } from "../../http.ts";
 import { randomUUID } from "node:crypto";
 import { MAX_TITLE_CHARS, SPAWN_REPLY_CHARS, SPAWN_TIMEOUT_MS } from "../../limits.ts";
-import { whenFinished } from "../../waiters.ts";
+import { holdThreadWait, whenFinished } from "../../waiters.ts";
 import { WORK_TYPES } from "../../worktrees/make.ts";
 import { runtimeDefaults } from "../../workspaces.ts";
 import { card, update } from "../../bus.ts";
@@ -190,6 +190,16 @@ export async function threadOnBoard(board, body, caller = { human: true }) {
 
 
 
+function publishThreadWait(board, caller, target) {
+	const thread = caller.human ? undefined : caller.thread;
+	if (thread?.status !== "running") return () => {};
+	const release = holdThreadWait(thread, target);
+	update(board, thread);
+	return () => {
+		if (release()) update(board, thread);
+	};
+}
+
 /**
  * Create a thread and run it to the end in the same request. This is what the `board_thread` tool
  * calls: a child that only judged something answers here, and its answer is the tool's result.
@@ -223,28 +233,31 @@ export async function onThreadSpawn(req, res, board, caller = { human: true }) {
 		}
 	}, 30_000);
 	keep.unref?.();
-	let gone = false;
+	const release = publishThreadWait(board, caller, thread);
 	res.on("close", () => {
 		if (res.writableFinished) return;
-		gone = true;
-		// The master stopped waiting — a stop button, a killed parent — so the child it started has no
-		// reader left. It is ended here rather than left to spend its timeout.
+		release();
+		clearInterval(keep);
+		// No reader remains for this child, so end it instead of leaving it to spend its timeout.
 		killChild(board, thread);
 	});
-	const result = await runSpawn(
-		board,
-		thread,
-		task,
-		{
-			timeoutMs: Number.isFinite(seconds) && seconds > 0 ? Math.min(seconds, 3600) * 1000 : SPAWN_TIMEOUT_MS,
-			maxTurns: Number(body.maxTurns) > 0 ? Number(body.maxTurns) : 0,
-			maxCostUsd: Number(body.maxCostUsd) > 0 ? Number(body.maxCostUsd) : 0,
-		},
-		killChild,
-	);
-	clearInterval(keep);
-	if (gone || res.writableEnded) return;
-	res.end(JSON.stringify(result));
+	try {
+		const result = await runSpawn(
+			board,
+			thread,
+			task,
+			{
+				timeoutMs: Number.isFinite(seconds) && seconds > 0 ? Math.min(seconds, 3600) * 1000 : SPAWN_TIMEOUT_MS,
+				maxTurns: Number(body.maxTurns) > 0 ? Number(body.maxTurns) : 0,
+				maxCostUsd: Number(body.maxCostUsd) > 0 ? Number(body.maxCostUsd) : 0,
+			},
+			killChild,
+		);
+		if (!res.destroyed && !res.writableEnded) res.end(JSON.stringify(result));
+	} finally {
+		clearInterval(keep);
+		release();
+	}
 }
 
 
@@ -328,25 +341,27 @@ export async function onThreadWait(req, res, board, caller = { human: true }) {
 		}
 	}, 30_000);
 	keep.unref?.();
-	let gone = false;
-	res.on("close", () => {
-		if (res.writableFinished) return;
-		gone = true;
-		// The waiter left: the thread it waited on keeps running, and nobody is left to tell.
-	});
-	// The waiter registers before the first await, so a settle sailing past between the status check
-	// and the wait cannot be missed: between the two no other code runs.
-	const ended = whenFinished(thread);
+	const observer = new AbortController();
+	res.on("close", () => observer.abort());
+	// Register before yielding so a settle between the status check and the wait cannot be missed.
+	const ended = whenFinished(thread, observer.signal);
+	const release = publishThreadWait(board, caller, thread);
 	let timer;
-	const lapsed = new Promise((resolve) => {
-		timer = setTimeout(() => resolve(true), timeoutMs);
-		timer.unref?.();
-	});
-	const timedOut = await Promise.race([ended.then(() => false), lapsed]);
-	clearTimeout(timer);
-	clearInterval(keep);
-	if (gone || res.writableEnded || res.destroyed) return;
-	res.end(JSON.stringify(waitOutcome(thread, timedOut, Date.now() - started)));
+	try {
+		const lapsed = new Promise((resolve) => {
+			timer = setTimeout(() => resolve(true), timeoutMs);
+			timer.unref?.();
+		});
+		const timedOut = await Promise.race([ended.then(() => false), lapsed]);
+		if (!res.destroyed && !res.writableEnded) {
+			res.end(JSON.stringify(waitOutcome(thread, timedOut, Date.now() - started)));
+		}
+	} finally {
+		observer.abort();
+		clearTimeout(timer);
+		clearInterval(keep);
+		release();
+	}
 }
 
 

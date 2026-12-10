@@ -88,6 +88,30 @@
 .mc-tree-group .mc-row { min-height: 46px; gap: var(--studio-space-s); padding: var(--studio-space-xs) var(--studio-space-m); }
 .mc-tree-group .mc-row-title { font-weight: 700; }
 .mc-tree-group .mc-muted { font-size: .8125rem; line-height: 1.25; }
+.mc-tree-meta { display: flex; flex-wrap: wrap; align-items: center; gap: var(--studio-space-xs) var(--studio-space-s); }
+.mc-thread-badge {
+  display: inline-flex;
+  align-items: baseline;
+  gap: var(--studio-space-xs);
+  max-inline-size: 100%;
+  overflow-wrap: anywhere;
+  padding: 0 var(--studio-space-xs);
+  border-radius: var(--studio-radius-pill);
+  background: var(--studio-color-surface-hover);
+  color: var(--studio-color-text-muted);
+  font-size: .8125rem;
+  font-weight: 650;
+}
+.mc-thread-badge[data-state="running"] {
+  color: var(--studio-color-success);
+  background: color-mix(in srgb, currentColor 12%, transparent);
+}
+.mc-thread-badge[data-state="waiting"] {
+  color: var(--studio-color-warning);
+  background: var(--studio-color-warning-subtle);
+}
+.mc-thread-badge[data-state="failed"] { color: var(--studio-color-danger-text); }
+.mc-wait-reason { overflow-wrap: anywhere; }
 .mc-screen .mc-tree-group .mc-chevron { color: var(--studio-color-accent); }
 .mc-screen .mc-tree-label { margin-bottom: var(--studio-space-xs); font-size: var(--studio-type-ui); }
 .mc-tree-toggle {
@@ -110,7 +134,9 @@
   border-inline-start: var(--studio-border-width) solid var(--studio-color-divider);
 }
 .mc-tree-group .mc-tree-cards > .mc-row { position: relative; border-radius: var(--studio-radius-panel); }
-.mc-tree-cards > .mc-row::before {
+.mc-tree-cards > .mc-tree-group { margin: 0; }
+.mc-tree-cards > .mc-tree-group > .mc-tree-head { position: relative; }
+.mc-tree-cards > .mc-row::before, .mc-tree-cards > .mc-tree-group > .mc-tree-head::before {
   content: "";
   position: absolute;
   inset-inline-end: 100%;
@@ -119,6 +145,13 @@
   border-block-start: var(--studio-border-width) solid var(--studio-color-divider);
 }
 .mc-tree-loose .mc-row + .mc-row { border-block-start: var(--studio-border-width) solid var(--studio-color-divider); }
+@container mobile-layout (max-width: 220px) {
+  .mc-tree-group .mc-row { padding-inline: var(--studio-space-xs); }
+  .mc-tree-cards { margin-inline-start: var(--studio-space-s); padding-inline-start: var(--studio-space-s); }
+  .mc-tree-cards > .mc-row::before, .mc-tree-cards > .mc-tree-group > .mc-tree-head::before {
+    inline-size: var(--studio-space-s);
+  }
+}
 .mc-stack, .mc-body {
   border: var(--studio-border-width) solid var(--studio-color-divider);
   border-radius: calc(var(--studio-radius-panel) + var(--studio-radius-control));

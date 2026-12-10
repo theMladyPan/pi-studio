@@ -20,6 +20,7 @@
 - feat: Use **Settings → Canvas → Scale** in Classic to set independent Desktop and Mobile interface sizes from 50% to 200%. The browser remembers both choices and updates open boards immediately. Mobile Board Settings also lets you change the Mobile size [t-89595461].
 - feat: Open interactive HTML cards directly in Mobile Board to try mockups without switching to Classic [t-be70a006].
 - feat: Press and hold a thread or note heading to add or remove any mix of eight reminder stickers. The stickers stay with the card across reloads in Classic and Mobile [t-05244e69].
+- feat: See which threads are running, waiting, or finished directly on the Mobile Board. A waiting row names the threads it is waiting for, and you can expand the parent to see its child threads [t-6532842a].
 
 ## [0.13.0] - 2026-12-08
 
