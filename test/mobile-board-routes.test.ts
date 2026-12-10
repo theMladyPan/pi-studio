@@ -229,9 +229,11 @@ test("Mobile Git writes apply only to the reviewed checkout and staged files", a
 	await ok(await write("checkoutBranch", { branch: "topic" }));
 	assert.equal(git("branch", "--show-current"), "topic");
 	assert.equal((await write("mergeBranch", { branch: "topic" }, initial)).status, 409);
+	assert.equal((await write("mergeCommit", { hash: initial.head }, initial)).status, 409);
 	await writeFile(join(root, "only-staged.txt"), "included\n");
 	await writeFile(join(root, "later.txt"), "excluded\n");
 	assert.equal((await write("checkoutBranch", { branch: "main" })).status, 409);
+	assert.match(await (await write("mergeCommit", { hash: initial.head })).text(), /set aside local changes/);
 	let current = await status();
 	await ok(await write("stage", { paths: ["only-staged.txt"], snapshot: current.changesSnapshot }, current));
 	current = await status();
@@ -255,8 +257,19 @@ test("Mobile Git writes apply only to the reviewed checkout and staged files", a
 	await ok(await write("rebaseCurrentBranch", { branch: "main" }));
 	assert.equal(git("rev-parse", "HEAD^"), main);
 	await ok(await write("checkoutBranch", { branch: "main" }));
+	const topic = git("rev-parse", "topic");
+	for (const hash of ["--no-verify", topic.slice(0, 7), main]) {
+		assert.equal((await write("mergeCommit", { hash })).status, 409);
+	}
+	git("switch", "--detach");
+	assert.match(await (await write("mergeCommit", { hash: topic })).text(), /Check out a local branch/);
+	git("switch", "main");
 	await ok(await write("mergeBranch", { branch: "topic" }));
-	assert.equal(git("rev-parse", "HEAD"), git("rev-parse", "topic"));
+	assert.equal(git("rev-parse", "HEAD"), topic);
+	git("switch", "-c", "merge-target", main);
+	await ok(await write("mergeCommit", { hash: topic }));
+	assert.equal(git("rev-parse", "HEAD"), topic);
+	assert.equal(git("branch", "--show-current"), "merge-target");
 });
 
 test("Firefox exercises the served mobile shell and conversation on an isolated daemon", {
@@ -269,17 +282,21 @@ test("Firefox exercises the served mobile shell and conversation on an isolated 
 	await writeFile(join(fx.folder, "topic.txt"), "topic\n");
 	git("add", "topic.txt");
 	git("commit", "-m", "Topic commit");
+	const selectedCommit = git("rev-parse", "HEAD");
+	await writeFile(join(fx.folder, "topic-latest.txt"), "later on topic\n");
+	git("add", "topic-latest.txt");
+	git("commit", "-m", "Later topic commit");
 	git("switch", "main");
-	git("update-ref", "refs/remotes/origin/remote-only", "HEAD");
 	await writeFile(join(fx.folder, "phone.txt"), "from the phone\n");
 	const made = await fx.post(`/thread?workspace=${fx.workspace}&token=${fx.token}`, { title: "Fixture thread", ...model });
 	assert.equal(made.status, 200, await made.clone().text());
 	const { threadId } = await made.json() as { threadId: string };
 	// @ts-expect-error The optional Firefox runner is plain JavaScript.
 	const { exerciseMobile } = await import("./mobile-board.firefox.mjs");
-	await exerciseMobile({ ...fx, threadId, reply });
+	await exerciseMobile({ ...fx, threadId, reply, selectedCommit });
 	assert.equal(git("branch", "--show-current"), "main");
-	assert.equal(git("rev-parse", "HEAD^2"), git("rev-parse", "topic"));
+	assert.equal(git("rev-parse", "HEAD^2"), selectedCommit);
+	assert.notEqual(git("rev-parse", "topic"), selectedCommit);
 });
 
 
