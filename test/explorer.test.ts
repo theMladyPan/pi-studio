@@ -249,7 +249,9 @@ test("the file menu downloads one file and omits the action for folders or multi
 	const { open, run, buttons } = new Function("ports", `
 		const { explorerCore, exEntry, exRawUrl, saveDownload } = ports;
 		const exState = { clip: explorerCore.clipboard(), menu: null };
-		const window = { innerWidth: 1000, innerHeight: 800 };
+		const uiPx = value => value;
+		const uiRect = element => element.getBoundingClientRect();
+		const uiWidth = () => 1000, uiHeight = () => 800;
 		const exMenuEl = {
 			buttons: [], style: {},
 			replaceChildren(...items) { this.buttons = items.filter(item => item.tag === "button"); },

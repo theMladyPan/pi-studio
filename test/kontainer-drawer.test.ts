@@ -119,7 +119,7 @@ test("the inspector is dragged wide from its left edge, and its width survives a
 	assert.match(kontainerSource, /store\.set\("kontainer\.inspectorWidth", String\(inspWidth\)\);/, "the width is remembered");
 	assert.match(kontainerSource, /setInspectorWidth\(Number\(store\.get\("kontainer\.inspectorWidth", ""\)\) \|\| inspWidth\);/, "and read back at load");
 	// The drag is the shared grip furniture; the wires are drawn against the stage, so they follow it.
-	assert.match(kontainerSource, /bindDragHeight\(grip, \{ bodyClass: "kontainer-inspecting", resolvePx: \(event\) => setInspectorWidth\(inspector\.getBoundingClientRect\(\)\.right - event\.clientX\) \}\);/, "the press, the capture and the release are the shared ones");
+	assert.match(kontainerSource, /bindDragHeight\(grip, \{ bodyClass: "kontainer-inspecting", resolvePx: \(event\) => setInspectorWidth\(uiPx\(inspector\.getBoundingClientRect\(\)\.right - event\.clientX\)\) \}\);/, "the shared grip converts the drag to unscaled pixels");
 	assert.match(kontainerSource, /function setInspectorWidth\(px\) \{[\s\S]{0,400}?scheduleWires\(\);/, "a resize redraws the wires rather than leaving them detached");
 	assert.match(kontainerCss, /body\.kontainer-inspecting \{ cursor:col-resize; user-select:none; \}/, "the drag takes the pointer and the text selection out of it");
 	// Arrow keys move the edge too, so the width is not a mouse-only setting.
@@ -157,7 +157,7 @@ test("a long engine error wraps inside a rounded bubble", () => {
 	assert.match(kontainerCss, /#kontainerDrawer \.k-toast \{[^}]*white-space:normal/, "its text wraps to a second line");
 	assert.match(kontainerCss, /#kontainerDrawer \.k-toast \{[^}]*overflow-wrap:anywhere/, "and a container id with no space in it breaks");
 	assert.match(kontainerCss, /#kontainerDrawer \.k-toast \{[^}]*font:12px\/1\.45 var\(--k-mono\)/, "its lines are spaced for reading");
-	assert.match(kontainerCss, /#kontainerDrawer \.k-toast \{[^}]*max-width:min\(560px,90vw\)/, "it stops short of the screen edge");
+	assert.match(kontainerCss, /#kontainerDrawer \.k-toast \{[^}]*max-width:min\(560px,calc\(\.9 \* var\(--board-view-width\)\)\)/, "it stops short of the screen edge at any interface scale");
 });
 
 test("docker actions pop as blue running tasks, then green or red", () => {
@@ -226,9 +226,9 @@ test("a right press on a card opens the node menu its kind answers to", () => {
 	}
 	assert.match(kontainerSource, /const CTX_MENUS = \{ image: imageCtx, container: containerCtx, port: portCtx, network: networkCtx, volume: volumeCtx, source: sourceCtx \};/, "the kind of a node picks its table");
 	// Placed where the press was, pulled back inside the window by the box the menu really drew.
-	assert.match(kontainerSource, /const box = ctxMenu\.getBoundingClientRect\(\);/, "the menu is measured before it is placed");
-	assert.match(kontainerSource, /Math\.max\(4, Math\.min\(at\.x, window\.innerWidth - box\.width - 4\)\)/, "the left edge stays on the window");
-	assert.match(kontainerSource, /Math\.max\(4, Math\.min\(at\.y, window\.innerHeight - box\.height - 4\)\)/, "and so does the top");
+	assert.match(kontainerSource, /const box = uiRect\(ctxMenu\);/, "the menu is measured in unscaled pixels before it is placed");
+	assert.match(kontainerSource, /Math\.max\(4, Math\.min\(at\.x, uiWidth\(\) - box\.width - 4\)\)/, "the left edge stays on the window");
+	assert.match(kontainerSource, /Math\.max\(4, Math\.min\(at\.y, uiHeight\(\) - box\.height - 4\)\)/, "and so does the top");
 	assert.match(kontainerSource, /ctxMenu\.querySelector\("button:not\(:disabled\)"\)\?\.focus\(\);/, "the first item that can act takes the keyboard");
 });
 
