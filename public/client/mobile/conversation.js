@@ -1,7 +1,10 @@
+import { copyText } from "../clipboard.js";
 import { createDictation } from "../dictation.js";
 import { createPlayback } from "./playback.js";
 
 const ROUTES = new Set(["threads", "cards", "new-thread", "thread", "card"]);
+const STORAGE_PREFIX = "pi-studio.mobile.conversation.v1:";
+const THREAD_SLOT = "thread:";
 const SEND_UNKNOWN = "Send not confirmed. Check the conversation before sending again.";
 const CREATE_UNKNOWN = "Creation not confirmed. Check Threads before creating another thread.";
 const ANSWER_UNKNOWN = "Answer not confirmed. Check the question before answering again.";
@@ -108,11 +111,12 @@ function replyParts(card) {
 
 /** Mount the conversation surfaces. Board projection and route history belong to the shell. */
 export function mountConversation({ root, workspace, request, navigate, classicHref }) {
-  const storageKey = `pi-studio.mobile.conversation.v1:${workspace}`;
+  const storageKey = STORAGE_PREFIX + workspace;
   const slots = new Map();
-  const writes = new Set();
+  const writes = new Map();
   let view = null;
   let board = null;
+  let sawSnapshot = false;
   let query = "";
   let destroyed = false;
   let acceptedExit = false;
@@ -155,6 +159,20 @@ export function mountConversation({ root, workspace, request, navigate, classicH
       if (kept.length) sessionStorage.setItem(storageKey, JSON.stringify(Object.fromEntries(kept)));
       else sessionStorage.removeItem(storageKey);
     } catch { /* Keep the in-memory draft if storage is blocked or full. */ }
+  }
+
+  function clearDrafts() {
+    for (const controller of writes.values()) controller.abort();
+    writes.clear();
+    slots.clear();
+    persist();
+    // The session covers all workspaces in this tab.
+    try {
+      for (let i = sessionStorage.length - 1; i >= 0; i--) {
+        const key = sessionStorage.key(i);
+        if (key?.startsWith(STORAGE_PREFIX)) sessionStorage.removeItem(key);
+      }
+    } catch { /* No storage access. */ }
   }
 
   function classicExit(event) {
@@ -230,7 +248,7 @@ export function mountConversation({ root, workspace, request, navigate, classicH
     const { slot } = owner;
     const prior = slot.uncertain;
     const controller = new AbortController();
-    writes.add(controller);
+    writes.set(slot, controller);
     slot.pending = submitted;
     slot.notice = "";
     slot.reviewed = false;
@@ -242,10 +260,10 @@ export function mountConversation({ root, workspace, request, navigate, classicH
       result = await request(path, { method: "POST", body, signal: controller.signal, mutation: true });
     } catch {
       result = { outcome: "unknown" };
-    } finally {
-      writes.delete(controller);
     }
-    if (destroyed) return;
+    // Sign-out, discard and teardown detach writes before their callbacks can restore text.
+    if (writes.get(slot) !== controller) return;
+    writes.delete(slot);
     slot.pending = null;
     if (result?.outcome === "ok" && settle(result.data) !== false) slot.uncertain = null;
     else if (result?.outcome === "rejected" || result?.outcome === "cancelled") {
@@ -334,14 +352,14 @@ export function mountConversation({ root, workspace, request, navigate, classicH
       if (isNew) createThread(v);
       else send(v);
     });
-    v.node.append(form);
+    return form;
   }
 
   function paintComposer(v) {
     const { slot, route } = v;
     const isNew = route.kind === "new-thread";
     const target = isNew ? null : thread(route.id);
-    const writable = isNew ? !slot.created : target && target.status !== "stopped";
+    const writable = board?.status !== "signed-out" && (isNew ? !slot.created : target && target.status !== "stopped");
     const model = target?.provider && target.model;
     const recording = dictation.owns(v);
     const blocked = slot.pending || (slot.uncertain && !slot.reviewed) || !fresh() || !writable || v.composing || v.composingTitle || recording;
@@ -351,7 +369,7 @@ export function mountConversation({ root, workspace, request, navigate, classicH
     v.mic.disabled = !recording && !canDictate(v);
     v.submit.disabled = Boolean(blocked || (!isNew && (!model || !slot.text?.trim())));
     text(v.submit, slot.pending ? (isNew ? "Creating…" : "Sending…") : isNew ? "Create" : "Send");
-    v.actionStatus(!writable && !isNew ? "This thread has ended." : !fresh() ? "Waiting for a fresh board connection." :
+    v.actionStatus(target?.status === "stopped" ? "This thread has ended." : !fresh() ? "Waiting for a fresh board connection." :
       !isNew && !model ? "Choose a model in Quick before sending." : "");
   }
 
@@ -381,7 +399,7 @@ export function mountConversation({ root, workspace, request, navigate, classicH
     void write(v, "/thread", { title: title.trim() }, { text: draft || title }, (data) => {
       if (typeof data?.threadId !== "string" || !data.threadId) return false;
       slot.created = data.threadId;
-      const next = slotFor(`thread:${slot.created}`);
+      const next = slotFor(THREAD_SLOT + slot.created);
       if (!next.text && view?.slot !== next) {
         next.text = draft;
         if (slot.text === draft && slot.revision === revision && !(view?.slot === slot && view.composing)) {
@@ -446,6 +464,17 @@ export function mountConversation({ root, workspace, request, navigate, classicH
       groups[group].rows.push(rowFor(card, count ? `${count} ${count === 1 ? "question needs" : "questions need"} a reply` :
         [threadState(card), preview].filter(Boolean).join(" · "), Boolean(count)));
     }
+    if (sawSnapshot && board.status !== "signed-out") {
+      const rows = [];
+      for (const [key, slot] of slots) {
+        if (!key.startsWith(THREAD_SLOT)) continue;
+        const id = key.slice(THREAD_SLOT.length);
+        const retained = slot.text || submittedText(slot);
+        if (retained && !thread(id)) rows.push({ key: id, kind: "thread", mark: "thread",
+          title: "Unavailable thread", sub: retained.replace(/\s+/g, " ").trim().slice(0, 110) });
+      }
+      groups.push({ key: "recovery", label: "Draft recovery", rows });
+    }
     paintGroups(v.groups, groups);
     text(v.empty, listEmpty("No threads yet."));
     v.empty.hidden = groups.some(({ rows }) => rows.length);
@@ -502,18 +531,94 @@ export function mountConversation({ root, workspace, request, navigate, classicH
     });
   }
 
+  function submittedText(slot) { return slot.pending?.text ?? slot.uncertain?.text ?? ""; }
+
+  function addRecovery(v) {
+    const recovery = v.recovery = el("section", "mc-recovery");
+    const notice = v.recoveryNotice = el("p", "mc-muted", "A previous send may have reached Pi.");
+    const status = el("p", "mc-muted");
+    status.setAttribute("role", "status");
+    function copy(label) {
+      const value = el("p", "mc-prose");
+      const control = button(label, async () => {
+        try {
+          await copyText(value.textContent);
+          text(status, "Copied.");
+        } catch { text(status, "Copy failed. Select the text to copy it manually."); }
+      });
+      return { value, control };
+    }
+    v.recoveryDraft = copy("Copy draft");
+    v.recoverySubmitted = copy("Copy submitted text");
+    recovery.append(el("h2", "mc-kicker", "Draft recovery"), v.recoveryDraft.value, v.recoveryDraft.control,
+      notice, v.recoverySubmitted.value, v.recoverySubmitted.control, button("Discard recovery", () => {
+        if (!window.confirm("Discard the retained text for this thread?")) return;
+        const key = THREAD_SLOT + v.route.id;
+        writes.get(v.slot)?.abort();
+        writes.delete(v.slot);
+        slots.delete(key);
+        v.slot = slotFor(key);
+        v.field.value = "";
+        text(status, "");
+        persist();
+        paint();
+      }), status);
+    v.missing.append(recovery);
+  }
+
   function paintMissing(v, missing) {
     v.detail.hidden = missing;
     v.missing.hidden = !missing;
     if (!missing) return;
-    text(v.missingTitle, fresh() ? (v.route.kind === "thread" ? "Thread not on this board" : "Card not on this board") : listEmpty("Waiting for the board…"));
-    text(v.recovered, v.slot?.text ?? "");
-    v.recovered.parentElement.hidden = !v.recovered.textContent;
+    const confirmed = sawSnapshot && board.status !== "signed-out";
+    text(v.missingTitle, confirmed ? (v.route.kind === "thread" ? "Thread not found" : "Card not on this board") : listEmpty("Waiting for the board…"));
+    if (!v.recovery) return;
+    const draft = v.slot.text ?? "";
+    const submitted = submittedText(v.slot);
+    v.missingNote.hidden = !confirmed;
+    v.recovery.hidden = !confirmed || !(draft || submitted);
+    v.recoveryNotice.hidden = !submitted;
+    text(v.recoveryDraft.value, draft);
+    text(v.recoverySubmitted.value, submitted === draft ? "" : submitted);
+    v.recoveryDraft.control.hidden = !draft;
+    v.recoverySubmitted.control.hidden = !v.recoverySubmitted.value.textContent;
+  }
+
+  function distanceFromLatest(v) {
+    return v.scroll.scrollHeight - v.scroll.clientHeight - v.scroll.scrollTop;
+  }
+
+  function readPosition(v) {
+    // A scroll we already applied while following the tail or restoring a route is not reader intent.
+    if (v.threadReady && v.scroll.scrollTop !== v.scrollTop) {
+      v.reading = distanceFromLatest(v) > 1;
+      v.scrollTop = v.scroll.scrollTop;
+    }
+  }
+
+  function syncLatest(v) {
+    if (!v.threadReady) return;
+    if (v.restoreOffset !== undefined) {
+      v.scroll.scrollTop = v.restoreOffset;
+      v.restoreOffset = undefined;
+    } else if (!v.reading) v.scroll.scrollTop = v.scroll.scrollHeight;
+    v.scrollTop = v.scroll.scrollTop;
+    v.jump.hidden = !v.reading || distanceFromLatest(v) <= 1;
+  }
+
+  function readingOffset() {
+    if (view?.route.kind !== "thread") return;
+    readPosition(view);
+    if (view.reading) return view.restoreOffset ?? view.scrollTop;
   }
 
   function paintThread(v, cards) {
     const card = thread(v.route.id);
+    readPosition(v);
+    if (!card && v.threadReady && v.reading) v.restoreOffset = v.scrollTop;
+    v.threadReady = Boolean(card);
     paintMissing(v, !card);
+    v.controls.hidden = !card;
     if (card) {
       text(v.head.title, titleOf(card));
       text(v.head.sub, [card.provider && card.model ? `${card.provider}/${card.model}` : "No model assigned", card.role || card.mode].filter(Boolean).join(" · "));
@@ -523,6 +628,7 @@ export function mountConversation({ root, workspace, request, navigate, classicH
       paintGroups(v.groups, [{ key: "related", label: "Thread cards", rows: cards.filter((item) => !isThread(item) && ownerOf(item)?.id === card.id).map(cardRow) }]);
     }
     paintComposer(v);
+    syncLatest(v);
   }
 
   function paintCard(v) {
@@ -588,16 +694,16 @@ export function mountConversation({ root, workspace, request, navigate, classicH
     text(v.created, created ? (thread(created) ? "Thread created." : "Thread created. Waiting for it to appear on the board.") : "");
     v.open.hidden = !created || !thread(created);
     v.another.hidden = !created;
-    v.name.readOnly = Boolean(created) && !v.composingTitle;
+    v.name.readOnly = (board.status === "signed-out" || Boolean(created)) && !v.composingTitle;
     paintComposer(v);
   }
 
-  function mount(route) {
+  function mount(route, restoreOffset) {
     const node = el("section", "mc-screen");
     const scroll = el("div", "mc-scroll mobile-scroll");
     scroll.dataset.mobileScroll = "";
     node.append(scroll);
-    const v = { node, route };
+    const v = { route, scroll };
     if (route.kind === "threads" || route.kind === "cards") {
       const threads = route.kind === "threads";
       mast(scroll, "Workspace", threads ? "Threads" : "Cards", threads ? "Check what needs you and pick up where you left off." :
@@ -641,16 +747,19 @@ export function mountConversation({ root, workspace, request, navigate, classicH
       v.open = button("Open thread", () => openThread(v));
       v.another = button("Start another thread", () => { v.slot.created = ""; v.openCreated = false; persist(); paint(); });
       scroll.append(label, v.created, v.open, v.another);
-      addComposer(v);
+      node.append(addComposer(v));
     } else {
       const inThread = route.kind === "thread";
       v.slot = slotFor(`${route.kind}:${route.id}`);
       v.missing = el("div", "mc-mast");
       v.missingTitle = el("h1", "");
-      const recovery = el("details", "mc-submitted");
-      v.recovered = el("p", "mc-prose");
-      recovery.append(el("summary", "", "Your retained draft"), v.recovered);
-      v.missing.append(v.missingTitle, recovery, button(inThread ? "Back to Threads" : "Back to Cards",
+      v.missing.append(v.missingTitle);
+      if (inThread) {
+        v.missingNote = el("p", "mc-muted", "It may have been closed or removed from this workspace.");
+        v.missing.append(v.missingNote);
+        addRecovery(v);
+      }
+      v.missing.append(button(inThread ? "Back to Threads" : "Back to Cards",
         () => navigate({ kind: inThread ? "threads" : "cards" })));
       v.detail = el("div", "mc-detail");
       scroll.append(v.missing, v.detail);
@@ -662,7 +771,17 @@ export function mountConversation({ root, workspace, request, navigate, classicH
       if (inThread) {
         v.empty = el("p", "mc-muted", "No messages yet.");
         v.detail.append(v.empty);
-        addComposer(v);
+        v.controls = el("div", "mc-thread-controls");
+        v.reading = restoreOffset !== undefined;
+        v.restoreOffset = restoreOffset;
+        v.jump = button("Jump to latest", () => { v.reading = false; syncLatest(v); }, "mc-control mc-jump");
+        v.jump.hidden = true;
+        v.controls.append(v.jump, addComposer(v));
+        node.append(v.controls);
+        const reconcile = () => { readPosition(v); syncLatest(v); };
+        scroll.addEventListener("scroll", reconcile);
+        v.resize = new ResizeObserver(reconcile);
+        v.resize.observe(scroll);
       } else {
         const body = el("div", "mc-body");
         v.content = el("p", "mc-prose");
@@ -677,7 +796,7 @@ export function mountConversation({ root, workspace, request, navigate, classicH
       }
       v.messages = el("div", "mc-messages");
       v.groups = el("div", "mc-related");
-      v.detail.append(v.messages, v.groups);
+      v.detail.append(...(inThread ? [v.groups, v.messages] : [v.messages, v.groups]));
     }
     root.replaceChildren(node);
     return v;
@@ -699,12 +818,21 @@ export function mountConversation({ root, workspace, request, navigate, classicH
   }
 
   return {
-    update(route, nextBoard) {
+    readingOffset,
+    update(route, nextBoard, restoreOffset) {
       if (destroyed) return;
+      const signedOut = nextBoard.status === "signed-out" && board?.status !== "signed-out";
+      const changedRoute = view?.route.kind !== route?.kind || view?.route.id !== route?.id;
+      if (signedOut) {
+        if (!changedRoute) restoreOffset = readingOffset();
+        clearDrafts();
+      }
       board = nextBoard;
-      if (view?.route.kind !== route?.kind || view?.route.id !== route?.id) {
+      if (fresh()) sawSnapshot = true;
+      if (changedRoute || signedOut) {
         stopVoice();
-        view = ROUTES.has(route?.kind) ? mount(route) : null;
+        view?.resize?.disconnect();
+        view = ROUTES.has(route?.kind) ? mount(route, restoreOffset) : null;
         if (!view) root.replaceChildren();
       }
       paint();
@@ -713,7 +841,9 @@ export function mountConversation({ root, workspace, request, navigate, classicH
       if (destroyed) return;
       destroyed = true;
       stopVoice();
-      for (const controller of writes) controller.abort();
+      view?.resize?.disconnect();
+      for (const controller of writes.values()) controller.abort();
+      writes.clear();
       clearTimeout(exitTimer);
       document.removeEventListener("visibilitychange", visibility);
       document.removeEventListener("click", classicExit, true);
