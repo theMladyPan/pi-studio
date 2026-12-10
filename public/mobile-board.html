@@ -20,7 +20,7 @@
   <header class="mobile-bar" id="mobile-bar">
     <span class="mobile-brand" aria-hidden="true">π</span>
     <button class="mobile-icon-button studio-focus" id="mobile-back" type="button" aria-label="Back" hidden>
-      <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m14 6-6 6 6 6" /></svg>
+      <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M19 12H5m7-7-7 7 7 7" /></svg>
     </button>
     <div class="mobile-scope"><span id="mobile-workspace">Pi Studio</span><small id="mobile-page-position" hidden></small></div>
     <span class="mobile-pager" id="mobile-pager" hidden>
@@ -31,11 +31,14 @@
         <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m10 6 6 6-6 6" /></svg>
       </button>
     </span>
+    <button class="mobile-icon-button studio-focus" id="mobile-new-thread" type="button" title="New thread" aria-label="New thread" hidden>
+      <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14" /></svg>
+    </button>
     <button class="mobile-icon-button studio-focus" id="mobile-theme" type="button" aria-label="Theme: System" title="Theme: System">
       <svg class="icon mobile-theme-moon" viewBox="0 0 24 24" aria-hidden="true"><path d="M20.5 15A8.7 8.7 0 0 1 9 3.5a8.8 8.8 0 1 0 11.5 11.5Z" /></svg>
       <svg class="icon mobile-theme-sun" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="4" /><path d="M12 2v2m0 16v2M2 12h2m16 0h2M5 5l1.5 1.5m11 11L19 19M5 19l1.5-1.5m11-11L19 5" /></svg>
     </button>
-    <a class="mobile-classic studio-focus" id="mobile-classic" href="?" aria-label="Open board in Classic" title="Open board in Classic"><span class="mobile-classic-text">Classic</span><svg class="icon mobile-classic-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M14 4h6v6M20 4L11 13M17 11v7H4V7h7" /></svg></a>
+    <a class="mobile-classic studio-focus" id="mobile-classic" href="?" aria-label="Open board in Classic" title="Open board in Classic">Classic</a>
   </header>
   <main class="mobile-screen" id="mobile-screen">
     <div class="mobile-connection" id="mobile-connection" data-status="loading">
@@ -56,7 +59,7 @@
   </main>
   <nav class="mobile-tabs" aria-label="Board sections">
     <a class="mobile-tab studio-focus" id="mobile-board" href="#threads" aria-current="page">
-      <span class="mobile-tab-icon"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M20 11.5a7.5 7.5 0 0 1-7.5 7.5H5l1.5-3A7.5 7.5 0 1 1 20 11.5Z M9 10h6m-6 4h4" /></svg></span>
+      <span class="mobile-tab-icon"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2" /><path d="M3 9h18m-12 0v11" /></svg></span>
       Board
     </a>
     <button class="mobile-tab quick-launch studio-focus" id="quick-launch" type="button" aria-controls="quick-wheel" aria-expanded="false">

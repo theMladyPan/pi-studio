@@ -15,7 +15,7 @@
 - feat: Open **Quick → Attach files** in a Mobile thread to pick files from your phone. Studio keeps temporary copies and adds them to the draft for you to review before sending [t-0e0fb45f].
 - feat: On Mobile, three dots in the chat show when Pi is thinking or using a tool. Send becomes Stop while that thread is running. The connection banner stays hidden when the board is connected [t-815ed9ad].
 - feat: Compact an idle thread from Mobile Quick → Context and see a thin context usage meter below the message field [t-815ed9ad].
-- feat: Open threads and their cards from one Mobile Board tree. Use the header arrows to move between a chat and its cards, and choose a dictation language in Settings → Audio without taking space from the composer [t-0e0fb45f] [t-be70a006].
+- feat: Open threads and their cards from one Mobile Board tree with card counts and indented branches. Use the header arrows to move between a chat and its cards; they stay visible when a thread has no cards. Choose a dictation language in Settings → Audio without taking space from the composer [t-0e0fb45f] [t-be70a006].
 
 - feat: Set **UI Scale** in Mobile Board Settings to resize the entire interface from 50% to 200%. The choice applies to every Mobile Board open in the same browser and is remembered for later visits [t-89595461].
 

@@ -236,7 +236,6 @@ export function mountConversation({ root, workspace, request, navigate, classicH
     if (!owner) return null;
     const sequence = [{ kind: "thread", id: owner.id },
       ...cards.filter((card) => !isThread(card) && ownerOf(card, source)?.id === owner.id).map((card) => ({ kind: "card", id: card.id }))];
-    if (sequence.length <= 1) return null;
     const at = sequence.findIndex((item) => item.kind === route.kind && item.id === route.id);
     if (at < 0) return null;
     return { prev: sequence[at - 1] ?? null, next: sequence[at + 1] ?? null, title: titleOf(owner),
@@ -585,19 +584,22 @@ export function mountConversation({ root, workspace, request, navigate, classicH
     });
   }
 
-  function makeRow(item) {
+  function makeRow(item, tree = false) {
     const row = button("", () => navigate({ kind: item.kind, id: item.key }), "mc-row");
-    const mark = el("span", "mc-mark");
-    mark.append(icon(item.mark === "thread" ? "M20 11a8 8 0 0 1-8 8H5l1-3a8 8 0 1 1 14-5ZM9 10h6m-6 4h4" :
-      item.mark === "question" ? "M21 12a9 9 0 1 1-18 0 9 9 0 0 1 18 0Zm-11.5-2a2.5 2.5 0 1 1 4.3 1.6c-1.1 1.2-1.8 1.4-1.8 2.7m0 2.5h.01" :
-        "M6 5h12v15H6zm3 5h6m-6 4h6"));
+    if (!tree) {
+      const mark = el("span", "mc-mark");
+      mark.append(icon(item.mark === "thread" ? "M20 11a8 8 0 0 1-8 8H5l1-3a8 8 0 1 1 14-5ZM9 10h6m-6 4h4" :
+        item.mark === "question" ? "M21 12a9 9 0 1 1-18 0 9 9 0 0 1 18 0Zm-11.5-2a2.5 2.5 0 1 1 4.3 1.6c-1.1 1.2-1.8 1.4-1.8 2.7m0 2.5h.01" :
+          "M6 5h12v15H6zm3 5h6m-6 4h6"));
+      row.append(mark);
+    }
     const copy = el("span", "mc-row-copy");
     row.caption = el("span", "mc-row-title");
     row.sub = el("span", "mc-muted");
     copy.append(row.caption, row.sub);
     const chevron = icon("m9 6 6 6-6 6");
     chevron.classList.add("mc-chevron");
-    row.append(mark, copy, chevron);
+    row.append(copy, chevron);
     return row;
   }
 
@@ -620,15 +622,14 @@ export function mountConversation({ root, workspace, request, navigate, classicH
     keyed(host, groups, (item) => {
       if (!item.kind) return group();
       const node = el("section", "mc-tree-group");
-      const head = node.head = el("div", "mc-tree-head");
-      if (item.kind === "thread") {
-        node.threadRow = makeRow({ key: item.thread.id, kind: "thread", mark: "thread", title: item.title, sub: item.sub, warm: item.warm });
-        node.threadRow.classList.add("mc-tree-thread");
-        head.append(node.threadRow);
-      } else {
-        node.label = el("h2", "mc-tree-label mc-kicker", item.label);
-        head.append(node.label);
+      if (item.kind === "board") {
+        node.append(el("h2", "mc-tree-label", item.label));
+        node.cardsHost = el("div", "mc-tree-loose");
+        node.append(node.cardsHost);
+        return node;
       }
+      const head = el("div", "mc-tree-head");
+      node.threadRow = makeRow({ key: item.thread.id, kind: "thread" }, true);
       node.toggle = button("", null, "mc-tree-toggle");
       node.toggle.type = "button";
       const chevron = icon("m9 6 6 6-6 6");
@@ -640,7 +641,7 @@ export function mountConversation({ root, workspace, request, navigate, classicH
         node.cardsHost.hidden = wasOpen;
         node.toggle.setAttribute("aria-expanded", String(!wasOpen));
       });
-      head.append(node.toggle);
+      head.append(node.toggle, node.threadRow);
       node.cardsHost = el("div", "mc-tree-cards");
       node.cardsHost.id = `mc-tree-cards-${++treeCounter}`;
       node.append(head, node.cardsHost);
@@ -660,14 +661,15 @@ export function mountConversation({ root, workspace, request, navigate, classicH
         text(node.threadRow.sub, item.sub);
         node.threadRow.classList.toggle("mc-warm", item.warm);
       }
-      const open = item.rows.length ? (expandedMapFor(routeKind).get(item.key) ?? (routeKind === "cards" || item.kind === "board")) : false;
-      node.cardsHost.hidden = !open;
-      node.toggle.setAttribute("aria-expanded", String(open));
-      node.toggle.setAttribute("aria-controls", node.cardsHost.id);
-      node.toggle.disabled = !item.rows.length;
-      node.toggle.setAttribute("aria-label",
-        item.kind === "thread" ? `Cards for ${item.title}` : item.label);
-      keyed(node.cardsHost, item.rows, makeRow, (row, info) => {
+      if (node.toggle) {
+        const open = Boolean(item.rows.length && (expandedMapFor(routeKind).get(item.key) ?? (routeKind === "cards" || item.initiallyOpen)));
+        node.cardsHost.hidden = !open;
+        node.toggle.setAttribute("aria-expanded", String(open));
+        node.toggle.setAttribute("aria-controls", node.cardsHost.id);
+        node.toggle.disabled = !item.rows.length;
+        node.toggle.setAttribute("aria-label", `Cards for ${item.title}`);
+      }
+      keyed(node.cardsHost, item.rows, (info) => makeRow(info, true), (row, info) => {
         text(row.caption, info.title);
         text(row.sub, info.sub);
         row.classList.toggle("mc-warm", info.warm);
@@ -700,14 +702,12 @@ export function mountConversation({ root, workspace, request, navigate, classicH
     const threads = cards.filter(isThread).sort((a, b) => rank(a) - rank(b) || recentFirst(a, b));
     const groups = [];
     if (needs.length) groups.push({ key: "needs", label: "Needs you", rows: needs });
+    const firstWithCards = threads.find((card) => children.has(card.id));
     for (const card of threads) {
       const rows = children.get(card.id) ?? [];
-      const count = waiting.get(card.id) ?? 0;
-      const last = turnsOf(card).at(-1);
-      const preview = (last?.text ?? "").replace(/\s+/g, " ").trim().slice(0, 110);
       groups.push({ key: `thread:${card.id}`, kind: "thread", thread: card, rows, title: titleOf(card),
-        sub: count ? `${count} ${count === 1 ? "question needs" : "questions need"} a reply` :
-          [threadState(card), preview].filter(Boolean).join(" · "), warm: Boolean(count) });
+        sub: `${rows.length} ${rows.length === 1 ? "card" : "cards"}`, initiallyOpen: card === firstWithCards,
+        warm: waiting.has(card.id) });
     }
     if (boardRows.length) groups.push({ key: "board", kind: "board", label: "Board cards", rows: boardRows });
     let recoveryRows = [];
@@ -943,7 +943,8 @@ export function mountConversation({ root, workspace, request, navigate, classicH
     node.append(scroll);
     const v = { route, scroll };
     if (route.kind === "threads" || route.kind === "cards") {
-      if (route.kind === "threads") scroll.append(button("＋ New thread", () => navigate({ kind: "new-thread" }), "mc-control mc-primary mc-new"));
+      scroll.classList.add("mc-board-scroll");
+      scroll.append(el("h1", "mc-board-title", "Board"));
       v.groups = el("div", "");
       v.empty = el("p", "mc-muted");
       scroll.append(v.groups, v.empty);
