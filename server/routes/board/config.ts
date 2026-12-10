@@ -59,6 +59,7 @@ export async function onModel(req, res, board) {
 	}
 	update(board, thread);
 	refreshOwned(board, thread);
+	scheduleSave(board);
 	const home = thread.hidden ? homeCard(board, thread) : undefined;
 	answer(res, 200, { card: home ? plainCardFor(home, board) : cardFor(thread, board) });
 }
