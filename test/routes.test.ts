@@ -1264,7 +1264,11 @@ describe("routes", { concurrency: 8 }, () => {
 			const gone = JSON.parse((await get(daemon, `/state?token=${daemon.token}&workspace=${board.id}`)).body);
 			assert.equal(gone.cards.some((card: any) => card.id === id), false, "the note was not closed");
 
-			const undone = await postTo(daemon, board.id, "/undo", {});
+			assert.equal((await postTo(daemon, board.id, "/close", { cardId: base })).status, 200);
+			const undoCard = (expected: string) => get(daemon, `/undo?${new URLSearchParams({ token: daemon.token, workspace: board.id, expected })}`, { method: "POST" });
+			assert.equal((await undoCard(id)).status, 409, "a newer close must not be undone by this card's button");
+			assert.equal(JSON.parse((await undoCard(base)).body).restored, base);
+			const undone = await undoCard(id);
 			assert.equal(undone.status, 200);
 			assert.equal(JSON.parse(undone.body).restored, id);
 			const back = JSON.parse((await get(daemon, `/state?token=${daemon.token}&workspace=${board.id}`)).body);

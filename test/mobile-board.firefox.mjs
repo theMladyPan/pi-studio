@@ -148,6 +148,17 @@ export async function exerciseMobile({ base, token, dir, env, workspace, threadI
 		const { contexts: [{ context }] } = await call("browsingContext.getTree");
 		await call("script.addPreloadScript", { functionDeclaration: installFixture.toString() });
 		const viewport = (width, height) => call("browsingContext.setViewport", { context, viewport: { width, height } });
+		const headPoint = async (selector) => JSON.parse(await ev(`(() => {
+			const { left, top, height } = fx.el(${JSON.stringify(selector)}).getBoundingClientRect();
+			return JSON.stringify({ x: Math.round(left + 15), y: Math.round(top + height / 2) });
+		})()`));
+		const pointer = (actions, pointerType = "mouse") => call("input.performActions", {
+			context, actions: [{ type: "pointer", id: `mobile-${pointerType}`, parameters: { pointerType }, actions }],
+		});
+		const hold = async (selector, pointerType) => pointer([
+			{ type: "pointerMove", ...await headPoint(selector) }, { type: "pointerDown", button: 0 },
+			{ type: "pause", duration: 515 }, { type: "pointerUp", button: 0 },
+		], pointerType);
 		const navigate = (url) => call("browsingContext.navigate", { context, url, wait: "complete" });
 		const ev = async (expression, targetContext = context) => {
 			const result = await call("script.evaluate", { target: { context: targetContext }, expression, awaitPromise: true });
@@ -491,6 +502,39 @@ export async function exerciseMobile({ base, token, dir, env, workspace, threadI
 		await until('location.hash === "#cards"');
 		await check('fx.el(`[aria-label="Cards for Pager fixture"]`).getAttribute("aria-expanded") === "false"');
 
+		const looseRow = `[data-item-wheel="${JSON.parse(looseBody).cardId}"]`;
+		const pagerRow = `[data-item-wheel="${pagerId}"]`;
+		const aloneRow = `[data-item-wheel="${aloneId}"]`;
+		const exists = selector => `!!fx.el(${JSON.stringify(selector)})`;
+		const scrollTo = selector => ev(`fx.el(${JSON.stringify(selector)}).scrollIntoView({ block: "center" })`);
+		await scrollTo(looseRow);
+		await hold(looseRow, "touch");
+		await check('location.hash === "#cards" && Array.from(document.querySelectorAll(".mobile-item-wheel-choice"), n => n.textContent).join() === "Close card"');
+		await ev('fx.el(".mobile-item-wheel-choice").click()');
+		await until(`!${exists(looseRow)} && fx.el(".mc-board-notice button:not([hidden])")`);
+		await ev('fx.el(".mc-board-notice button").click()');
+		await until(exists(looseRow));
+		await scrollTo(pagerRow);
+		await hold(pagerRow, "touch");
+		await check('Array.from(document.querySelectorAll(".mobile-item-wheel-choice"), n => n.textContent).join() === "Close thread card,Delete thread…"');
+		await ev('fx.el(".mobile-item-wheel-choice").click()');
+		await until(`!${exists(pagerRow)} && fx.el(".mc-tree-loose").textContent.includes("First owned note") && fx.el(".mc-board-notice button:not([hidden])")`);
+		await ev('fx.el(".mc-board-notice button").click()');
+		await until(exists(pagerRow));
+		await scrollTo(aloneRow);
+		await hold(aloneRow, "touch");
+		await ev('fx.el(".mobile-item-wheel-choice:last-child").click()');
+		await until('fx.el(".mc-delete-sheet[open]") && !fx.el(".mc-delete-confirm").disabled');
+		await check('fx.el(".mc-delete-sheet").textContent.includes("Alone fixture") && fx.hittable(fx.el(".mc-delete-confirm"))');
+		await ev('fx.el(".mc-delete-footer button:first-child").click()');
+		await check(`!fx.el(".mc-delete-sheet[open]") && ${exists(aloneRow)}`);
+		await hold(aloneRow, "touch");
+		await ev('fx.el(".mobile-item-wheel-choice:last-child").click()');
+		await until('fx.el(".mc-delete-sheet[open]") && !fx.el(".mc-delete-confirm").disabled');
+		await ev('fx.el(".mc-delete-confirm").click()');
+		await until(`!${exists(aloneRow)} && !fx.el(".mc-delete-sheet[open]") && fx.el(".mc-board-notice").textContent.includes("Thread permanently deleted.")`);
+		await check('fx.el(".mc-board-notice button").hidden');
+
 		// Stream the same card updates the daemon sends during a wait and its completion.
 		await ev('fx.el("#mobile-board").click()');
 		await until('location.hash === "#threads"');
@@ -549,18 +593,6 @@ export async function exerciseMobile({ base, token, dir, env, workspace, threadI
 		await ev(`location.hash = ${JSON.stringify(`#thread/${pagerId}`)}`);
 		await until('!!fx.field() && !fx.el("#mobile-pager").hidden');
 		await check('fx.hittable(fx.el("#mobile-back")) && fx.hittable(fx.el("#mobile-next")) && fx.hittable(fx.send())');
-		const headPoint = async (selector) => JSON.parse(await ev(`(() => {
-			const head = fx.el(${JSON.stringify(selector)});
-			const { left, top, height } = head.getBoundingClientRect();
-			return JSON.stringify({ x: Math.round(left + 15), y: Math.round(top + height / 2) });
-		})()`));
-		const pointer = (actions, pointerType = "mouse") => call("input.performActions", {
-			context, actions: [{ type: "pointer", id: `sticker-${pointerType}`, parameters: { pointerType }, actions }],
-		});
-		const hold = async (selector, pointerType) => pointer([
-			{ type: "pointerMove", ...await headPoint(selector) }, { type: "pointerDown", button: 0 },
-			{ type: "pause", duration: 515 }, { type: "pointerUp", button: 0 },
-		], pointerType);
 		const wheelFits = '[...document.querySelectorAll(".mobile-item-wheel-choice")].length === 8 && [...document.querySelectorAll(".mobile-item-wheel-choice")].every(fx.hittable)';
 		await ev('fx.el(".card-sticker-handle").scrollIntoView({ block: "center" })');
 		await hold(".card-sticker-handle", "touch");

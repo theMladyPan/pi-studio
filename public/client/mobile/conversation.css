@@ -74,6 +74,46 @@
 .mc-group > h2 { margin: 0 var(--studio-space-xs) var(--studio-space-s); }
 .mc-board-scroll { padding-inline: var(--studio-space-m); }
 .mc-board-scroll::before { height: var(--studio-space-m); }
+.mc-board-notice {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--studio-space-s);
+  padding: var(--studio-space-s) var(--studio-space-m);
+  background: var(--studio-color-accent-subtle);
+  border-top: var(--studio-border-width) solid var(--studio-color-divider);
+  overflow-wrap: anywhere;
+}
+.mc-board-notice p { margin: 0; }
+.mc-board-notice[hidden] { display: none; }
+.mc-delete-sheet {
+  position: fixed;
+  inset: auto 0 var(--mobile-bottom, 0px);
+  width: min(100%, var(--mobile-frame-width, 460px));
+  max-width: 100%;
+  max-height: calc(var(--mobile-height, 100dvh) - var(--studio-space-l));
+  box-sizing: border-box;
+  margin: 0 auto;
+  overflow: auto;
+  padding: var(--studio-space-l) var(--studio-space-m) calc(var(--studio-space-m) + var(--mobile-safe-bottom, 0px));
+  border: var(--studio-border-width) solid var(--studio-color-divider-emphasis);
+  border-radius: var(--studio-radius-panel) var(--studio-radius-panel) 0 0;
+  background: var(--studio-color-panel);
+  color: var(--studio-color-text);
+  box-shadow: var(--studio-shadow-popover);
+  overflow-wrap: anywhere;
+}
+.mc-delete-sheet::backdrop { background: var(--studio-color-scrim); }
+.mc-delete-sheet h2 { margin: 0; font-size: var(--studio-type-title); }
+.mc-delete-sheet p { margin: var(--studio-space-xs) 0; }
+.mc-delete-body, .mc-delete-footer { margin-top: var(--studio-space-m); }
+.mc-delete-warning { font-weight: 700; }
+.mc-delete-impact, .mc-delete-work ul { margin: var(--studio-space-s) 0; padding-inline-start: var(--studio-space-xl); }
+.mc-delete-work summary { cursor: pointer; color: var(--studio-color-accent); padding-block: var(--studio-space-m); }
+.mc-delete-work pre { white-space: pre-wrap; }
+.mc-delete-footer { display: flex; justify-content: flex-end; gap: var(--studio-space-s); flex-wrap: wrap; }
+.mc-delete-sheet .mc-delete-confirm, .mc-delete-error { color: var(--studio-color-danger-text); }
+.mc-delete-sheet .mc-delete-confirm { background: var(--studio-color-danger-subtle); border-color: currentColor; }
 .mc-screen .mc-board-title { margin-bottom: var(--studio-space-m); font: 600 26px/1.1 Georgia, serif; }
 .mc-tree-group { margin-top: var(--studio-space-s); }
 .mc-tree-group:first-child { margin-top: 0; }

@@ -85,6 +85,38 @@ test("a thread goes in one order: the child, the card, the session, the tree, th
 	}
 });
 
+test("a reviewed deletion refuses a changed thread before touching its work", async () => {
+	const repo = scratchRepo();
+	try {
+		const board = scratchBoard(repo);
+		const { thread, tree } = startThread(board, "bbbb2222", "feat/bbbb-work-bbbb2222");
+		const closed = { id: "closed-note", ownerThread: thread.id };
+		board.trash.push({ kind: "card", card: closed });
+		const preview = async () => {
+			const res = scratchRes();
+			await onRemovePreview(jsonRequest({ card: thread.id }), res, board);
+			assert.equal(res.status, 200);
+			return answered(res);
+		};
+		const original = await preview();
+		assert.equal(original.closedCards, 1);
+		writeFileSync(join(tree.path, `${thread.id}.md`), "Changed after preview\n");
+		const stale = scratchRes();
+		await onRemove(jsonRequest({ card: thread.id, previewKey: original.previewKey }), stale, board);
+		assert.equal(stale.status, 409);
+		assert.ok(board.threads.has(thread.id) && existsSync(tree.path));
+		const reviewed = await preview();
+		assert.equal(reviewed.dirty, 1);
+		const accepted = scratchRes();
+		await onRemove(jsonRequest({ card: thread.id, previewKey: reviewed.previewKey }), accepted, board);
+		assert.equal(accepted.status, 200, accepted.body);
+		assert.equal(board.threads.has(thread.id), false);
+		assert.equal(board.trash.length, 0);
+	} finally {
+		rmSync(repo, { recursive: true, force: true });
+	}
+});
+
 test("a dirty room and an unmerged branch are both deleted, because the human asked", async () => {
 	const repo = scratchRepo();
 	try {

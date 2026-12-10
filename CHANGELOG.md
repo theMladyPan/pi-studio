@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+- feat: Hold a thread or card on the Mobile Board to open its radial menu. Undo a close from the board, or review the cards and work a permanent thread deletion would remove before confirming. [t-ab27f0b2]
+
 ## [0.14.0] - 2026-12-10
 
 Pick up a Studio thread from your phone. The new Mobile Board brings conversations, cards, and local Git into one view. In Classic, the **+** button gives you three ways to start, and reminder stickers make cards easier to spot in either view.

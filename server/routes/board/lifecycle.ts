@@ -10,7 +10,7 @@ import { MAX_PLAIN_CARDS, MAX_THREADS, putAwayByBoard, scheduleSave } from "../.
 import { ownedCards, refreshOwned } from "./message.ts";
 import { answer, fail, readJson } from "../../http.ts";
 import { field, refusal } from "./thread.ts";
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { cleanBoard, clearBoard, cardFor, plainCardFor, stopQueue, sweepTrees } from "../../cards.ts";
 import { existsSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
 import { finished, hasThreadInput } from "../../waiters.ts";
@@ -435,12 +435,20 @@ export async function onReopen(req, res, board) {
  */
 export async function onUndo(req, res, board) {
 	req.resume();
+	const expected = new URLSearchParams(req.url?.split("?")[1]).get("expected");
 	// An entry that is already back belongs to a second tab that got there first, so it is passed over
 	// rather than reported as the undo.
 	while (Array.isArray(board.trash) && board.trash.length) {
-		const entry = board.trash.pop();
+		const entry = board.trash.at(-1);
+		if (entry.kind === "card" && board.cards.has(entry.card.id)) {
+			board.trash.pop();
+			continue;
+		}
+		const id = entry.kind === "card" ? entry.card.id : entry.thread.id;
+		// A button that names a particular close must never restore a newer close from another tab.
+		if (expected !== null && expected !== id) return void fail(res, 409, "that item is no longer the last close");
+		board.trash.pop();
 		if (entry.kind === "card") {
-			if (board.cards.has(entry.card.id)) continue;
 			// The card keeps its id, its key and its rect, so whatever pointed at it and wherever it sat
 			// are both still true. `restored` says it is not an arrival: the tab draws it without the
 			// new-card badge and pill, because the human is looking at a card they already had.
@@ -693,13 +701,24 @@ function trashTarget(board, asked) {
 
 
 
+function threadRemovalPreview(board, thread) {
+	const ownedIds = ownedCards(board, thread.id).map((card) => card.id);
+	const closedIds = (board.trash ?? []).filter((entry) => entry.card?.ownerThread === thread.id).map((entry) => entry.card.id);
+	const details = {
+		...removePreview(board, thread), cards: ownedIds.length, closedCards: closedIds.length,
+		running: thread.status === "running" || Boolean(thread.answering || thread.queued?.length),
+	};
+	const previewKey = createHash("sha256").update(JSON.stringify([details, ownedIds, closedIds])).digest("hex");
+	return { ...details, previewKey };
+}
+
 /** What removing this card's thread would take: the branch, the folder and the work still in it. */
 export async function onRemovePreview(req, res, board) {
 	const body = await readJson(req, res);
 	if (!body) return;
 	const { thread, refusal } = trashTarget(board, field(body.card, 100));
 	if (refusal) return void fail(res, 404, refusal);
-	answer(res, 200, removePreview(board, thread));
+	answer(res, 200, threadRemovalPreview(board, thread));
 }
 
 
@@ -796,6 +815,9 @@ export async function onRemove(req, res, board) {
 	if (!body) return;
 	const { thread, refusal } = trashTarget(board, field(body.card, 100));
 	if (refusal) return void fail(res, 404, refusal);
+	if (body.previewKey !== undefined && body.previewKey !== threadRemovalPreview(board, thread).previewKey) {
+		return void fail(res, 409, "The thread changed. Open Delete thread again to review what would be removed.");
+	}
 	answer(res, 200, removeThreadWhole(board, thread, "force"));
 }
 
