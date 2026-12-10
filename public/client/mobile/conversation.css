@@ -269,7 +269,6 @@
   .mobile-bar { padding-block: env(safe-area-inset-top, 0px) 0; }
   .mobile-tabs { padding-block: 0 var(--mobile-safe-bottom); }
   .mobile-tab { grid-auto-flow: column; align-items: center; min-height: 44px; }
-  .mobile-connection[data-status="fresh"] { display: none; }
   .mc-composer { padding-block: var(--studio-space-xs); }
   .mc-composer textarea { height: 48px; }
   /* Keep the scrollable review beside the input so rereading it cannot scroll Send away. */
@@ -280,4 +279,21 @@
   }
   .mc-composer .mc-action-status { max-height: 48px; }
   .mc-composer .mc-voice { grid-column: 1 / -1; }
+}
+
+/* The outline does not move the composer or consume a row. */
+.mc-composer[data-working="true"] textarea {
+  border-color: var(--studio-color-accent);
+  box-shadow: inset 0 0 0 1px var(--studio-color-accent);
+}
+.mc-composer[data-working="true"] .mc-primary {
+  background: var(--studio-color-danger-subtle);
+  color: var(--studio-color-danger-text);
+  border-color: currentColor;
+}
+@media (prefers-reduced-motion: no-preference) {
+  .mc-composer[data-working="true"] textarea { animation: mc-work-pulse 2s ease-in-out infinite alternate; }
+  @keyframes mc-work-pulse {
+    to { box-shadow: inset 0 0 0 3px color-mix(in srgb, var(--studio-color-accent) 45%, transparent); }
+  }
 }

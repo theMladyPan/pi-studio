@@ -26,12 +26,17 @@ if (process.argv.includes("--list-models")) {
 } else if (process.env.PI_STUDIO_TOKEN) {
 	const say = (frame) => console.log(JSON.stringify(frame));
 	require("node:readline").createInterface({ input: process.stdin }).on("line", (line) => {
-		const { type, id } = JSON.parse(line);
+		const { type, id, message } = JSON.parse(line);
 		if (type === "get_state") {
 			say({ type: "response", id, command: type, success: true, data: { sessionId: "fixture-session" } });
 		} else if (type === "get_session_stats") {
 			say({ type: "response", id, command: type, success: true, data: {} });
+		} else if (type === "abort") {
+			say({ type: "response", id, command: type, success: true });
+			say({ type: "turn_end", message: { role: "assistant", content: [], stopReason: "aborted" } });
+			say({ type: "agent_settled" });
 		} else if (type === "prompt") {
+			if (typeof message === "string" && message.includes("Hold for Stop fixture")) return;
 			say({ type: "turn_end", message: { role: "assistant", content: [{ type: "text", text: ${JSON.stringify(reply)} }] } });
 			say({ type: "agent_settled" });
 		}
@@ -263,4 +268,18 @@ test("Firefox exercises the served mobile shell and conversation on an isolated 
 	// @ts-expect-error The optional Firefox runner is plain JavaScript.
 	const { exerciseMobile } = await import("./mobile-board.firefox.mjs");
 	await exerciseMobile({ ...fx, threadId, reply });
+});
+
+
+test("Firefox shows working and stops only the open mobile thread", {
+	skip: process.env.PI_STUDIO_MOBILE_FIREFOX_TEST !== "1" && "opt in with PI_STUDIO_MOBILE_FIREFOX_TEST=1",
+	timeout: 30_000,
+}, async (t) => {
+	const fx = await fixture(t);
+	const made = await fx.post(`/thread?workspace=${fx.workspace}&token=${fx.token}`, { title: "Fixture thread", ...model });
+	assert.equal(made.status, 200);
+	const { threadId } = await made.json() as { threadId: string };
+	// @ts-expect-error The optional Firefox runner is plain JavaScript.
+	const { exerciseMobile } = await import("./mobile-board.firefox.mjs");
+	await exerciseMobile({ ...fx, threadId, reply, stopOnly: true });
 });

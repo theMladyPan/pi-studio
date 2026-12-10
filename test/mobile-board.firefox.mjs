@@ -101,7 +101,7 @@ function installFixture() {
 	};
 }
 
-export async function exerciseMobile({ base, token, dir, env, workspace, threadId, reply, post }) {
+export async function exerciseMobile({ base, token, dir, env, workspace, threadId, reply, post, stopOnly = false }) {
 	const profile = join(dir, "profile");
 	await mkdir(profile);
 	const seed = await post(`/message?workspace=${workspace}&token=${token}`, {
@@ -158,6 +158,27 @@ export async function exerciseMobile({ base, token, dir, env, workspace, threadI
 		const until = (expression) => waitFor(() => ev(expression), () => `${expression}\nFirefox errors: ${JSON.stringify(errors)}`);
 		const path = `/w/${workspace}`;
 		const reload = () => call("browsingContext.reload", { context, wait: "complete" });
+		if (stopOnly) {
+			await viewport(320, 680);
+			const running = await post(`/thread?workspace=${workspace}&token=${token}`, { title: "Stop fixture", provider: "fixture-provider", model: "fixture-model" });
+			assert.equal(running.status, 200);
+			const { threadId: runningId } = await running.json();
+			await navigate(`${base}${path}?view=mobile&token=${token}#thread/${runningId}`);
+			await until('fx.status() === "fresh" && !!fx.send()');
+			await check('fx.el("#mobile-connection").hidden');
+			await ev('fx.edit("Hold for Stop fixture"); fx.send().click()');
+			await until('fx.el(".mc-composer .mc-primary").textContent === "Stop"');
+			await check('fx.el(".mc-composer").dataset.working === "true" && !fx.el(".mc-composer .mc-primary").disabled');
+			await ev('fx.edit("Keep this draft"); fx.disconnect()');
+			await check('!fx.el("#mobile-connection").hidden && fx.el(".mc-composer .mc-primary").disabled && fx.el(".mc-composer").dataset.working === "false"');
+			await until('fx.status() === "fresh" && !fx.el(".mc-composer .mc-primary").disabled');
+			await ev('fx.el(".mc-composer .mc-primary").click()');
+			await until('fx.send()?.textContent === "Send"');
+			await check('fx.field().value === "Keep this draft" && fx.el("#mobile-connection").hidden && fx.el(".mc-composer").dataset.working === "false"');
+			assert.deepEqual(errors, []);
+			return;
+		}
+
 		await viewport(390, 750);
 		await navigate(`${base}${path}?view=mobile&token=${token}&keep=1`);
 		await until('fx.status() === "fresh" && !!fx.el(".mc-row")');

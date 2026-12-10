@@ -174,17 +174,6 @@ h1, h2, p { margin: 0; }
   padding-inline: var(--studio-space-s);
   font-weight: 650;
 }
-.mobile-connection[data-status="fresh"] { background: transparent; }
-.mobile-connection[data-status="fresh"] p::before {
-  content: "";
-  display: inline-block;
-  width: 6px;
-  height: 6px;
-  margin-inline-end: var(--studio-space-xs);
-  border-radius: var(--studio-radius-pill);
-  background: var(--studio-color-success);
-  vertical-align: .1em;
-}
 .mobile-connection[data-status="stale"], .mobile-connection[data-status="signed-out"],
 .mobile-connection[data-status="unavailable"] {
   background: var(--studio-color-warning-subtle);
