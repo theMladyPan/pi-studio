@@ -6,6 +6,8 @@ import type { TestContext } from "node:test";
 import { runInNewContext } from "node:vm";
 // @ts-expect-error The served JavaScript module has no Node type declarations.
 import { createDictation } from "../public/client/dictation.js";
+// @ts-expect-error The served JavaScript module has no Node type declarations.
+import { writeDictationLanguage } from "../public/client/dictation-preference.js";
 
 // Evaluated as an AudioWorklet global rather than loaded as an ES module:
 // import "../public/client/dictation-worklet.js";
@@ -291,6 +293,30 @@ test("release before permission or relay readiness cannot commit, even if a new 
 	assert.deepEqual(statuses.map(({ owner, phase }) => [owner, phase]), [
 		["one", "starting"], ["one", "idle"], ["two", "starting"], ["two", "idle"],
 	]);
+});
+
+test("an attempt carries the browser language preference, snapshotted at its start", async (t) => {
+	const held = new Map<string, string>();
+	Object.defineProperty(globalThis, "localStorage", { configurable: true, value: {
+		getItem: (key: string) => held.get(key) ?? null,
+		setItem: (key: string, value: string) => void held.set(key, value),
+	} });
+	t.after(() => Reflect.deleteProperty(globalThis, "localStorage"));
+	const { dictation, start } = browser(t);
+	assert.equal(writeDictationLanguage("sk-en"), true);
+	const first = await start();
+	assert.equal(first.url.searchParams.get("languages"), "sk,en");
+	writeDictationLanguage("en");
+	assert.equal(first.url.searchParams.get("languages"), "sk,en", "a mid-attempt change waits for the next attempt");
+	dictation.cancel();
+	const second = await start();
+	assert.equal(second.url.searchParams.get("languages"), "en");
+	dictation.cancel();
+	writeDictationLanguage("auto");
+	const third = await start();
+	assert.equal(third.url.searchParams.get("languages"), null, "auto omits the parameter");
+	assert.equal(third.url.href, "wss://studio.example/dictation?workspace=board");
+	dictation.cancel();
 });
 
 test("stop drops the mic immediately but sends queued PCM and tail before exactly one finish", async (t) => {

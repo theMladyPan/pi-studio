@@ -8,17 +8,15 @@ const DOM = new URL("../public/client/gitgraph/dom.js", import.meta.url);
 /**
  * The shared plain-text clipboard, without a browser.
  *
- * `public/client/clipboard.js` is one module for two pages: the board's copy presses and the git
- * graph's copy menus. They differ only in the words a refusal wears, so the module takes that as an
- * option and everything else — the modern call first, the selection trick when the modern call is
- * absent, and never the other way round — is shared. The fakes below stand in for `navigator` and
- * `document` at the globals the module reads when it runs, so each case decides exactly what the
+ * The modern call comes first. The selection trick is used only when the modern call is absent.
+ * The fakes below stand in for `navigator` and `document`, so each case decides exactly what the
  * page offers: a clipboard that answers, one that refuses, or none at all.
  */
 
+type CopyOptions = string | { deniedMessage?: string; fallbackContainer?: FakeBody };
 const { copyText, selectCopy } = (await import(new URL("../public/client/clipboard.js", import.meta.url).href)) as {
-	copyText: (text: string, options?: { deniedMessage?: string }) => Promise<unknown>;
-	selectCopy: (text: string, options?: { deniedMessage?: string }) => boolean;
+	copyText: (text: string, options?: CopyOptions) => Promise<unknown>;
+	selectCopy: (text: string, options?: CopyOptions) => boolean;
 };
 
 /** One element as far as the clipboard touches it. */
@@ -147,7 +145,7 @@ test("the modern clipboard answers first, and the selection trick is not touched
 	const written: string[] = [];
 	const page = fakePage();
 	await withGlobals({ navigator: navigatorWith(async (text) => { written.push(text); }), document: page.document }, async () => {
-		await copyText("hello");
+		await copyText("hello", { fallbackContainer: new FakeBody() });
 	});
 	assert.deepEqual(written, ["hello"]);
 	assert.deepEqual(page.execCalls, [], "no execCommand when the modern call answers");
@@ -164,8 +162,27 @@ test("an absent modern clipboard falls back to a selected temporary box", async 
 	const box = page.created[0];
 	assert.equal(box.value, "src/a.ts");
 	assert.equal(box.selected, true, "the box is selected before the copy is asked");
+	assert.equal(box.parent, page.body, "the body is the default fallback container");
 	assert.equal(box.removed, true, "the box is taken off the page after");
 	assert.equal(page.body.children.size, 0, "nothing is left in the body");
+});
+
+test("the fallback copies the selection inside the supplied modal, where the body is inert", async () => {
+	const page = fakePage();
+	const dialog = new FakeBody();
+	let copied = "";
+	page.document.execCommand = (command) => {
+		assert.equal(command, "copy");
+		const selection = [...dialog.children].find((box) => box.selected);
+		copied = selection?.value ?? "";
+		// Firefox can report success even with no selection in the active dialog.
+		return true;
+	};
+	await withGlobals({ navigator: {}, document: page.document }, async () => {
+		await copyText("src/a.ts", { fallbackContainer: dialog });
+	});
+	assert.equal(copied, "src/a.ts");
+	assert.equal(dialog.children.size, 0, "nothing is left in the dialog");
 });
 
 test("a missing clipboard object is absent too, not a refusal", async () => {

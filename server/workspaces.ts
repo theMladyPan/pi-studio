@@ -15,6 +15,7 @@ import { existsSync, lstatSync, mkdirSync, readdirSync, realpathSync, rmSync, st
 import { PATH_NAMES } from "./child/modes.ts";
 import { spawnSync } from "node:child_process";
 import type { CardLink } from "./card-links.ts";
+import type { StickerKind } from "./card-stickers.ts";
 
 
 
@@ -28,11 +29,13 @@ import type { CardLink } from "./card-links.ts";
  * @property {string} [reply] the answer: the last message of the run, and nothing else
  * @property {{text: string, at: number, images?: {thumb: string, mimeType?: string}[]}[]} [steers] words steered into the run this turn answers, in the order they arrived, drawn ahead of its reply
  * @property {string[]} [interim] what the run said before it called a tool, one paragraph a message
+ * @property {{kind: "assistant", text: string, interim?: boolean}|{kind: "steer", text: string, at: number, images?: {thumb: string, mimeType?: string}[]}[]} [timeline] assistant messages and joined steers in arrival order, beside the legacy reply/interim/steers
  */
 
 /**
  * A thread is one card on a board and one child process on demand.
  * @typedef {object} Thread
+ * @property {StickerKind[]} [stickers] reminders placed by the human
  * @property {string} id
  * @property {string} title
  * @property {string|null} sessionId
@@ -88,6 +91,7 @@ import type { CardLink } from "./card-links.ts";
  * @property {"compact"|"normal"|"wide"|"tall"} [size] the form the card is drawn in, which is a
  *   shape rather than emphasis: a wide card holds a chart, a compact one a three-line answer
  * @property {boolean} [pinned] the human keeps this card in sight, so eviction passes it over
+ * @property {StickerKind[]} [stickers] reminders placed by the human
  */
 
 /**

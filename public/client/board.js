@@ -9,7 +9,10 @@ import { createGitDrawer } from "./git-drawer.js";
 // shell and the vendored terminal screen are a single subject, served by the same one rule.
 import { createTerminalDrawer } from "./terminal-drawer.js";
 import { createDictation } from "./dictation.js";
+import { htmlFrame } from "./html-card-frame.js";
 import { createCardLinkControls } from "./card-link-controls.js";
+import { mountCardStickers } from "./card-stickers.js";
+import { ITEM_WHEEL_SLOP } from "./mobile/item-wheel.js";
 // The kontainer drawer is the third of its kind: the Docker/Podman topology, the stats cadence the
 // human picked and the sheets that act on a container are one subject, behind the same one rule.
 import { createKontainerDrawer } from "./kontainer-drawer.js";
@@ -19,7 +22,8 @@ import { createLogsDrawer } from "./logs-drawer.js";
 import { sourcePicks, sourceRows } from "./source-control-model.js";
 // The tokenizer and the text surface are shared with the git graph's reader, so both pages colour a
 // file the same way: one implementation, imported by each.
-import { createTextPreview, escapeHtml, highlight } from "./text-preview.js";
+import { createTextPreview, highlight } from "./text-preview.js";
+import { renderMarkdown as renderBoardMarkdown } from "./markdown.js";
 // The diff table is the git graph viewer's, shared so both pages number and colour a diff the same way.
 import { createDiffTable } from "./diff-table.js";
 // Plain text onto the clipboard is shared with the git graph's copy menus: the modern call where
@@ -31,6 +35,8 @@ import { checkResponse } from "./request.js";
 // The settings tree's dotted path and write body are shared with the crossroads shelf, so both
 // surfaces join a nested group and fill a write template the same way.
 import { groupPath, settingsWriteBody } from "./settings-tree.js";
+import { addUiScaleOptions, readUiScale, watchUiScale, writeUiScale } from "./ui-scale.js";
+import { setCoordinateScale, uiHeight, uiPx, uiRect, uiWidth } from "./ui-coordinates.js";
 // How a canvas, SVG or terminal default reads a scoped role: the chart, diagram, minimap and
 // text-measurement paint comes through here, so a stylesheet token reaches what CSS cannot paint.
 import { rgbaOf, tokensFor } from "./styles/resolve-tokens.js";
@@ -52,6 +58,23 @@ const resetBtn = document.getElementById("reset");
 // board route has to carry it.
 const workspace = (location.pathname.match(/^\/w\/([0-9a-f]{6,64})\/?$/) || [])[1] || "";
 const auth = workspace ? `workspace=${encodeURIComponent(workspace)}` : "";
+const headerDrags = new WeakMap();
+const cardStickers = mountCardStickers({
+  root: world,
+  stickersFor: id => {
+    const data = byId.get(id)?.data;
+    return data ? data.stickers ?? [] : null;
+  },
+  async save(cardId, sticker, enabled) {
+    await checkResponse(await fetch(`/card/sticker?${auth}`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ cardId, sticker, enabled }),
+    }));
+  },
+  notify: message => footNote(message, true),
+  onOpen: head => headerDrags.get(head)?.(),
+});
 const dictation = createDictation({
   workspace,
   canStart: (inst) => dictationTarget(inst) && !inst.mic.hidden && !inst.send.disabled,
@@ -477,19 +500,33 @@ const housekeepingBtn = document.getElementById("housekeepingBtn");
 const housekeepingMenu = document.getElementById("housekeepingMenu");
 const toolboxBtn = document.getElementById("toolboxBtn");
 const toolboxMenu = document.getElementById("toolboxMenu");
+// The `+` at the board's corner opens the same menu shape, hanging upward off a button at the bottom
+// edge: `up` says so, and the shell row it can reveal keeps the first item the focused one on open.
+const newThreadBtn = document.getElementById("newThread");
+const newMenu = document.getElementById("newMenu");
+const shellBox = document.getElementById("shellBox");
+const shellInput = document.getElementById("shellInput");
+const shellRunBtn = document.getElementById("shellRun");
 const headerMenus = [
   { btn: viewBtn, menu: viewMenu },
   { btn: housekeepingBtn, menu: housekeepingMenu },
   { btn: toolboxBtn, menu: toolboxMenu },
+  { btn: newThreadBtn, menu: newMenu, up: true },
 ];
 // The `new` confirmation lives in the housekeeping menu: shutting the menu resets it, so the next
 // opening starts at `new` rather than a lingering `sure?`. Assigned where `armedPress` runs.
 let resetNewBtn = () => {};
 
-function placeHeaderMenu(menu, anchor) {
-  const rect = anchor.getBoundingClientRect();
+function placeHeaderMenu(menu, anchor, up = false) {
+  const rect = uiRect(anchor);
   const width = menu.offsetWidth || 170;
-  menu.style.left = `${Math.max(12, Math.min(rect.left, window.innerWidth - width - 12))}px`;
+  const height = menu.offsetHeight || 0;
+  menu.style.left = `${Math.max(12, Math.min(rect.left, uiWidth() - width - 12))}px`;
+  if (up) {
+    // The `+` stands at the bottom edge, so its menu grows upward off it and stays on screen.
+    menu.style.top = `${Math.max(12, rect.top - height - 4)}px`;
+    return;
+  }
   menu.style.top = `${rect.bottom + 4}px`;
 }
 
@@ -500,30 +537,42 @@ function closeHeaderMenus() {
     menu.hidden = true;
     btn.setAttribute("aria-expanded", "false");
     if (menu === housekeepingMenu) resetNewBtn();
+    if (menu === newMenu) shellBox.hidden = true;
     if (heldFocus) btn.focus();
   }
 }
 
-function toggleHeaderMenu(btn, menu) {
+function toggleHeaderMenu(btn, menu, up = false) {
   const opening = menu.hidden;
   closeHeaderMenus();
   shownConfig(false);
   closePick();
   if (!opening) return;
   menu.hidden = false;
+  if (menu === newMenu) newMenuGeneration++;
   btn.setAttribute("aria-expanded", "true");
-  placeHeaderMenu(menu, btn);
+  placeHeaderMenu(menu, btn, up);
   menu.querySelector("button")?.focus();
 }
 
 viewBtn.addEventListener("click", () => toggleHeaderMenu(viewBtn, viewMenu));
 housekeepingBtn.addEventListener("click", () => toggleHeaderMenu(housekeepingBtn, housekeepingMenu));
 toolboxBtn.addEventListener("click", () => toggleHeaderMenu(toolboxBtn, toolboxMenu));
+newThreadBtn.addEventListener("click", () => toggleHeaderMenu(newThreadBtn, newMenu, true));
+
+// The buttons a keyboard may travel to: a hidden row's press, like the shell run while its box is put
+// away, and a disabled one, are not stops on the way, or Up/Down/End would land where nothing shows.
+function focusableMenuItems(menu) {
+  return [...menu.querySelectorAll("button")].filter((item) => !item.disabled && !item.hidden && !item.closest("[hidden]"));
+}
 
 for (const { menu } of headerMenus) {
   menu.addEventListener("keydown", (event) => {
-    const items = [...menu.querySelectorAll("button")];
+    // Typing a command in the `+` menu's own field is not menu travel: the arrows stay in the words.
+    if (event.target.closest("input, textarea")) return;
+    const items = focusableMenuItems(menu);
     const at = items.indexOf(document.activeElement);
+    if (!items.length && event.key !== "Tab") return;
     if (event.key === "ArrowDown" || event.key === "ArrowUp") {
       event.preventDefault();
       const step = event.key === "ArrowDown" ? 1 : -1;
@@ -588,7 +637,7 @@ function measureCharWidths() {
     span.style.cssText = `position:absolute;left:-9999px;top:0;white-space:pre;font:${font}`;
     span.textContent = text;
     document.body.appendChild(span);
-    const perChar = span.getBoundingClientRect().width / text.length;
+    const perChar = uiRect(span).width / text.length;
     span.remove();
     return perChar;
   };
@@ -1549,7 +1598,7 @@ const ZOOM_SUPPORTED = typeof CSS !== "undefined" && typeof CSS.supports === "fu
 // Keep each wheel delta and pivot, but share one viewport measure and one DOM update per frame.
 let viewFrame = 0;
 let wheelBox = null;
-const wheelCanvas = () => (wheelBox ??= { rect: viewport.getBoundingClientRect(), height: viewport.clientHeight });
+const wheelCanvas = () => (wheelBox ??= { rect: uiRect(viewport), height: viewport.clientHeight });
 let arrowZoom;
 const applyView = () => {
   // A direct pan, fit or zoom lands now: a wheel frame still queued would only write it again.
@@ -1823,47 +1872,6 @@ function applyViewSoon() {
   addEventListener("resize", scheduleArrows);
 
 // ---------- markdown -----------------------------------------------------
-/**
- * The footnote state of one body: the notes its definitions carried, and the labels a marker has
- * pointed at, in the order the reader meets them. Numbering lives here rather than in the text, so a
- * marker can be written as `[^why]` and still read as `1`.
- */
-function footnoteState(defs) {
-  return { defs, order: [] };
-}
-
-function inlineMd(text, notes = null) {
-  let out = escapeHtml(text);
-  // Cross-references jump to another card, but a key inside inline code stays literal.
-  out = out
-    .split(/(`[^`]+`)/)
-    .map((piece) => {
-      if (piece.startsWith("`")) return piece;
-      const linked = piece.replace(/\[\[([^\]|]+)(?:\|([^\]]+))?\]\]/g, (_m, key, label) => {
-        const name = key.trim();
-        return `<a class="xref" href="#" data-key="${name}" title="jump to ${name}">${(label || name).trim()}</a>`;
-      });
-      // A marker is numbered by the order it is met, so the same note referred to twice keeps one
-      // number. A label with no definition stays as written: a typo reads better than a lost marker.
-      if (!notes) return linked;
-      return linked.replace(/\[\^([^\]\s]+)\]/g, (whole, label) => {
-        if (!notes.defs.has(label)) return whole;
-        let index = notes.order.indexOf(label);
-        if (index < 0) index = notes.order.push(label) - 1;
-        return `<sup class="fn">${index + 1}</sup>`;
-      });
-    })
-    .join("");
-  out = out.replace(/`([^`]+)`/g, "<code>$1</code>");
-  out = out.replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>");
-  out = out.replace(/(^|\W)\*([^*]+)\*/g, "$1<em>$2</em>");
-  // A file link reveals the file in the files drawer instead of leaving the board: the href is a
-  // `file:` name the daemon wrote, and the click handler below reads it back off the link.
-  out = out.replace(/\[([^\]]+)\]\(file:([^)]+)\)/g, '<a class="file-link" href="#" data-path="$2">$1</a>');
-  out = out.replace(/\[([^\]]+)\]\(([^)]+)\)/g, '<a href="$2" target="_blank" rel="noreferrer">$1</a>');
-  return out;
-}
-
 // Use the drawer's guarded raw route for files. Never insert SVG markup or load remote URLs here.
 function markdownImageSource(source) {
   if (/^data:image\/(?:svg\+xml|png|jpeg|gif|webp|avif|bmp|x-icon|vnd\.microsoft\.icon);base64,[A-Za-z0-9+/]+={0,2}$/i.test(source)) {
@@ -1882,13 +1890,10 @@ function markdownImageSource(source) {
 }
 
 /** An image on its own Markdown line; use DOM properties so the label is always just text. */
-function markdownImage(line) {
-  const match = line.trim().match(/^!\[([^\]]*)\]\((.*)\)$/);
-  if (!match) return null;
-  const [, label, source] = match;
+function markdownImage(label, source) {
   const wrap = el("p");
   const unavailable = () => { wrap.textContent = label ? `Image unavailable: ${label}` : "Image unavailable"; };
-  const src = markdownImageSource(source.trim());
+  const src = markdownImageSource(source);
   if (!src) {
     unavailable();
   } else {
@@ -2345,267 +2350,73 @@ function drawChart(holder, body) {
     .catch((error) => holder.replaceChildren(...chartProblem(String(error.message || error))));
 }
 
-/** `|---|:--:|` under a header row is what makes the block above it a table. */
-function isTableRule(line) {
-  return typeof line === "string" && line.includes("-") && /^\s*\|?[\s:|-]*-[\s:|-]*\|?\s*$/.test(line);
-}
-
-function tableCells(line) {
-  return line
-    .replace(/^\s*\|/, "")
-    .replace(/\|\s*$/, "")
-    .split("|")
-    .map((cell) => cell.trim());
-}
-
-function renderTable(headerLine, ruleLine, bodyLines, notes = null) {
-  const wrap = el("div", "table-wrap");
-  const table = el("table");
-  const align = tableCells(ruleLine).map((spec) =>
-    spec.startsWith(":") && spec.endsWith(":") ? "center" : spec.endsWith(":") ? "right" : spec.startsWith(":") ? "left" : "",
-  );
-  const head = el("thead");
-  const headRow = el("tr");
-  tableCells(headerLine).forEach((cell, column) => {
-    const th = el("th");
-    th.innerHTML = inlineMd(cell, notes);
-    if (align[column]) th.style.textAlign = align[column];
-    headRow.appendChild(th);
-  });
-  head.appendChild(headRow);
-  const body = el("tbody");
-  for (const line of bodyLines) {
-    const row = el("tr");
-    const cells = tableCells(line);
-    // Rows shorter than the header still line up, and extra cells are kept rather than lost.
-    const width = Math.max(cells.length, headRow.childElementCount);
-    for (let column = 0; column < width; column += 1) {
-      const td = el("td");
-      td.innerHTML = inlineMd(cells[column] ?? "", notes);
-      if (align[column]) td.style.textAlign = align[column];
-      row.appendChild(td);
+function markdownFence({ language, body, marker, closed, nested }) {
+  // Rich blocks stay a Classic feature. Keep the existing backtick syntax for active previews.
+  if (closed && !nested && marker[0] === "`") {
+    if (language === "svg") {
+      const wrap = el("div", "svg-wrap");
+      wrap.innerHTML = sanitizeSvg(body);
+      return wrap;
     }
-    body.appendChild(row);
+    if (language === "mermaid") {
+      const wrap = el("div", "svg-wrap diagram-wrap");
+      drawDiagram(wrap, body.trim());
+      return wrap;
+    }
+    if (language === "chart") {
+      const wrap = el("div", "svg-wrap chart-wrap");
+      drawChart(wrap, body);
+      return wrap;
+    }
   }
-  table.append(head, body);
-  wrap.appendChild(table);
+  const wrap = el("div", "code-wrap");
+  const pre = el("pre");
+  const code = el("code");
+  code.textContent = body;
+  code.dataset.lang = language;
+  pre.appendChild(code);
+  const copy = el("button", "code-copy");
+  copy.type = "button";
+  copy.textContent = "⧉";
+  copy.title = "copy this code";
+  copy.setAttribute("aria-label", "copy this code block");
+  let swap = 0;
+  copy.addEventListener("click", (event) => {
+    event.stopPropagation();
+    copyText(code.textContent)
+      .then(() => {
+        copy.textContent = "✓";
+        copy.classList.add("done");
+        clearTimeout(swap);
+        swap = setTimeout(() => {
+          copy.textContent = "⧉";
+          copy.classList.remove("done");
+        }, 1200);
+      })
+      .catch(() => footNote("the clipboard refused, so this code block was not copied", true));
+  });
+  wrap.append(pre, copy);
   return wrap;
 }
 
-function renderMarkdown(markdown) {
-  const holder = el("div");
-  const fences = [];
-  let tickIndex = 0;
-  // A fence is three or more backticks and closes on a run of the same length, so a task packet
-  // that quotes its own code block can still travel inside one fence of its own.
-  const stripped = markdown.replace(/(`{3,})([a-zA-Z0-9_-]*)\n([\s\S]*?)\1/g, (_m, _fence, lang, body) => {
-    const index = fences.push({ lang: lang.toLowerCase(), body }) - 1;
-    return `\u0000FENCE${index}\u0000`;
+function renderMarkdown(markdown, rich = true) {
+  return renderBoardMarkdown(el("div", "board-markdown"), markdown, {
+    hostname: location.hostname,
+    cardLink: key => ({ class: "xref", href: "#", "data-key": key, title: `jump to ${key}` }),
+    fileLink: path => ({ class: "file-link", href: "#", "data-path": path }),
+    ...(rich && {
+      renderFence: markdownFence,
+      renderImage: markdownImage,
+      decorateTask(box, offset) {
+        box.className = "tick";
+        box.title = "tick it";
+        box.dataset.offset = String(offset);
+      },
+    }),
   });
-
-  // A fence may follow text on the next single newline, so give every marker its own block.
-  const spaced = stripped.replace(/(\u0000FENCE\d+\u0000)/g, "\n\n$1\n\n");
-  // Footnotes: a definition is `[^label]: text` at the start of a line, and the lines indented under
-  // it belong to it. Definitions are lifted out of the body before any block is drawn, so the notes
-  // end up at the foot of the card and the body only carries the markers.
-  const notes = footnoteState(new Map());
-  const body = [];
-  let openNote = null;
-  for (const line of spaced.split("\n")) {
-    const definition = line.match(/^\[\^([^\]\s]+)\]:[ \t]*(.*)$/);
-    if (definition) {
-      openNote = { text: definition[2] };
-      notes.defs.set(definition[1], openNote);
-      continue;
-    }
-    if (openNote && /^(?: {2,}|\t)\S/.test(line)) {
-      openNote.text += ` ${line.trim()}`;
-      continue;
-    }
-    openNote = null;
-    body.push(line);
-  }
-  for (const block of body.join("\n").split(/\n{2,}/)) {
-    const fenceTag = block.match(/^\u0000FENCE(\d+)\u0000$/);
-    if (fenceTag) {
-      const { lang, body } = fences[Number(fenceTag[1])];
-      if (lang === "svg") {
-        const wrap = el("div", "svg-wrap");
-        wrap.innerHTML = sanitizeSvg(body);
-        holder.appendChild(wrap);
-      } else if (lang === "mermaid") {
-        const wrap = el("div", "svg-wrap diagram-wrap");
-        drawDiagram(wrap, body.trim());
-        holder.appendChild(wrap);
-      } else if (lang === "chart") {
-        const wrap = el("div", "svg-wrap chart-wrap");
-        drawChart(wrap, body);
-        holder.appendChild(wrap);
-      } else {
-        // A plain block carries its own copy press. The wrapper holds that press so it can sit over the
-        // block's corner instead of inside it, where a block that scrolls would carry it out of view.
-        const wrap = el("div", "code-wrap");
-        const pre = el("pre");
-        const code = el("code");
-        code.textContent = body.replace(/\n$/, "");
-        // The fence's own language stays on the code, so a later label or colouring can read it.
-        code.dataset.lang = lang;
-        pre.appendChild(code);
-        const copy = el("button", "code-copy");
-        copy.type = "button";
-        copy.textContent = "⧉";
-        copy.title = "copy this code";
-        copy.setAttribute("aria-label", "copy this code block");
-        let swap = 0;
-        copy.addEventListener("click", (event) => {
-          // The card is a drag surface, so the press must not reach it as one.
-          event.stopPropagation();
-          copyText(code.textContent)
-            .then(() => {
-              // The block answers in place: a tick where the glyph was, for a moment, then back.
-              copy.textContent = "✓";
-              copy.classList.add("done");
-              clearTimeout(swap);
-              swap = setTimeout(() => {
-                copy.textContent = "⧉";
-                copy.classList.remove("done");
-              }, 1200);
-            })
-            .catch(() => footNote("the clipboard refused, so this code block was not copied", true));
-        });
-        wrap.append(pre, copy);
-        holder.appendChild(wrap);
-      }
-      continue;
-    }
-    // Lines are walked one by one, so a list can be followed by a paragraph with no blank
-    // line between them, which is what typing under a list produces.
-    const lines = block.split("\n");
-    let list = null;
-    for (let index = 0; index < lines.length; index += 1) {
-      const line = lines[index];
-      // A table is a header row, a separator row, then body rows until something else.
-      // The separator needs a pipe of its own and must line up with the header, otherwise a
-      // paragraph that ends in a pipe and is followed by `---` would become a table.
-      if (
-        /\|/.test(line) &&
-        isTableRule(lines[index + 1]) &&
-        lines[index + 1].includes("|") &&
-        tableCells(line).length === tableCells(lines[index + 1]).length
-      ) {
-        const rows = [];
-        let cursor = index + 2;
-        while (cursor < lines.length && /\|/.test(lines[cursor])) rows.push(lines[cursor++]);
-        holder.appendChild(renderTable(line, lines[index + 1], rows, notes));
-        list = null;
-        index = cursor - 1;
-        continue;
-      }
-      const item = line.match(/^\s*[-*+]\s+(.*)$/);
-      // A number and a dot (or a bracket) is an ordered item. The number the reader types is the one
-      // the list starts at, so a card can continue a count the body began in prose.
-      const numbered = item ? null : line.match(/^\s*(\d{1,3})[.)]\s+(.*)$/);
-      if (item || numbered) {
-        const tag = item ? "ul" : "ol";
-        if (!list || list.tagName.toLowerCase() !== tag) {
-          list = el(tag);
-          if (numbered && numbered[1] !== "1") list.start = Number(numbered[1]);
-          holder.appendChild(list);
-        }
-        const li = el("li");
-        const box = item ? item[1].match(/^\[([ xX])\]\s*(.*)$/) : null;
-        li.innerHTML = box
-          ? `<span class="tick" title="tick it">${box[1].trim() ? "☑" : "☐"}</span> ${inlineMd(box[2], notes)}`
-          : inlineMd(item ? item[1] : numbered[2], notes);
-        if (box) li.dataset.tick = String(tickIndex++);
-        list.appendChild(li);
-        continue;
-      }
-      list = null;
-      if (!line.trim()) continue;
-      const image = markdownImage(line);
-      if (image) {
-        holder.appendChild(image);
-        continue;
-      }
-      const heading = line.match(/^(#{1,6})\s+(.*)$/);
-      if (heading) {
-        // The level is kept up to h3: a deeper heading is as small as a card can show it.
-        const h = el(`h${Math.min(heading[1].length, 3)}`);
-        h.innerHTML = inlineMd(heading[2], notes);
-        holder.appendChild(h);
-        continue;
-      }
-      if (/^\s*(---|\*\*\*)\s*$/.test(line)) {
-        holder.appendChild(el("hr"));
-        continue;
-      }
-      // `>` lines group into one quote; a bare `>` splits it into paragraphs.
-      const quoted = line.match(/^\s*>\s?(.*)$/);
-      if (quoted) {
-        const pieces = [];
-        let cursor = index;
-        while (cursor < lines.length) {
-          const next = lines[cursor].match(/^\s*>\s?(.*)$/);
-          if (!next) break;
-          pieces.push(next[1]);
-          cursor += 1;
-        }
-        const quote = el("blockquote");
-        const para = [];
-        const flush = () => {
-          if (!para.length) return;
-          const p = el("p");
-          p.innerHTML = inlineMd(para.join(" "), notes);
-          quote.appendChild(p);
-          para.length = 0;
-        };
-        for (const piece of pieces) {
-          if (piece.trim()) para.push(piece.trim());
-          else flush();
-        }
-        flush();
-        holder.appendChild(quote);
-        list = null;
-        index = cursor - 1;
-        continue;
-      }
-      const p = el("p");
-      p.innerHTML = inlineMd(line, notes);
-      holder.appendChild(p);
-    }
-  }
-  // The notes the body pointed at, numbered the way the markers were numbered. A definition nothing
-  // referred to is dropped with the label it was written under, because an unmarked note is text the
-  // reader has no reason to go looking for.
-  if (notes.order.length) {
-    const list = el("ol", "fn-list");
-    for (const label of notes.order) {
-      const li = el("li");
-      li.innerHTML = inlineMd(notes.defs.get(label).text);
-      list.appendChild(li);
-    }
-    holder.appendChild(list);
-  }
-  return holder;
 }
 
 // ---------- bodies -------------------------------------------------------
-/**
- * The frame a whole HTML page is drawn in — the editor's preview and an html card's body share it.
- *
- * One shape is the point: `allow-scripts` and nothing else, so the page has no origin of its own and
- * cannot read this page, carry its session or ask the daemon as it. What the page writes for itself —
- * forms, popups, storage — it gets none of, by the same token.
- */
-function htmlFrame(content, title) {
-  const frame = el("iframe");
-  frame.title = title;
-  frame.setAttribute("sandbox", "allow-scripts");
-  frame.srcdoc = content;
-  return frame;
-}
-
 /**
  * The frames an html card may ask through, by the secret each load made for itself. The secret is
  * sent only to that frame, by message, and never written into the page, so a frame a page put inside
@@ -2747,7 +2558,7 @@ function oneQuestion(data, entry) {
   const multiple = data.multiple === true;
   const holder = el("div", "q-body");
   const text = el("div", "q-text");
-  text.innerHTML = inlineMd(data.question || "");
+  text.append(renderMarkdown(data.question || "", false));
   holder.appendChild(text);
 
   // The arrival lands the keyboard here, so a focused option cannot answer on Space or Enter.
@@ -2966,7 +2777,7 @@ function tabbedQuestions(data, entry, asked) {
     panels.push(panel);
 
     const text = el("div", "q-text");
-    text.innerHTML = inlineMd(one.question || "");
+    text.append(renderMarkdown(one.question || "", false));
     panel.appendChild(text);
 
     const multiple = one.multiple === true;
@@ -3172,11 +2983,129 @@ function paintInterim(wrap, turn) {
 }
 
 /**
+ * The ordered timeline a turn carries, when it has one: assistant messages and joined steers
+ * in arrival order. A turn with none is a legacy turn, drawn from `interim`, `steers` and
+ * `reply` as it always was — its order was never recorded, so none is invented here.
+ */
+function timelineEntries(turn) {
+  if (!Array.isArray(turn.timeline)) return null;
+  const entries = turn.timeline.filter(
+    (entry) =>
+      entry &&
+      (entry.kind === "assistant" || entry.kind === "steer") &&
+      typeof entry.text === "string" &&
+      (entry.kind === "steer" || entry.text.trim()),
+  );
+  return entries.length ? entries : null;
+}
+
+/** The assistant text of the timeline, for the tick that only grows it. */
+function timelineTexts(turn) {
+  const entries = timelineEntries(turn);
+  return entries ? entries.map((entry) => (entry.kind === "assistant" ? entry.text : "")).join("\u0000") : "";
+}
+
+/**
+ * One assistant entry repainted in place: its node stays the one the tick before drew, so a
+ * growing answer costs one entry repainted, not the conversation rebuilt around it.
+ */
+function paintAssistantNode(node, entry, turn, isLastAssistant) {
+  node.dataset.text = entry.text || "";
+  const caretShown = Boolean(turn.streaming && isLastAssistant && !entry.interim);
+  node.dataset.caret = caretShown ? "1" : "";
+  node.replaceChildren();
+  if (entry.text) {
+    const body = renderMarkdown(entry.text);
+    node.appendChild(body);
+    if (caretShown) {
+      const caret = el("span", "caret");
+      caret.setAttribute("aria-hidden", "true");
+      const lastBlock = body.lastElementChild;
+      if (lastBlock && lastBlock.tagName === "P") lastBlock.append(caret);
+      else node.appendChild(caret);
+    }
+  } else if (caretShown) {
+    const caret = el("span", "caret");
+    caret.setAttribute("aria-hidden", "true");
+    node.appendChild(caret);
+  }
+}
+
+/** One timeline entry as a node: narration muted, an answer as an answer, a steer as a steer. */
+function timelineEntryNode(entry, turn, isLastAssistant) {
+  if (entry.kind === "steer") {
+    const node = steerNode(entry);
+    node.dataset.kind = "steer";
+    return node;
+  }
+  const node = el("div", entry.interim ? "turn-note note-body" : "turn-a note-body");
+  node.dataset.kind = "assistant";
+  node.dataset.interim = entry.interim ? "1" : "";
+  paintAssistantNode(node, entry, turn, isLastAssistant);
+  return node;
+}
+
+/** Every timeline entry as a node, in order. */
+function timelineNodes(turn) {
+  const entries = timelineEntries(turn) || [];
+  let lastAssistant = -1;
+  entries.forEach((entry, at) => {
+    if (entry.kind === "assistant") lastAssistant = at;
+  });
+  return entries.map((entry, at) => timelineEntryNode(entry, turn, at === lastAssistant));
+}
+
+/**
+ * The timeline repainted for a tick: only an assistant entry whose text moved is repainted,
+ * in its own node, so the steers and finished messages around it keep their nodes, their
+ * selection and the scroll. A change in the entries themselves rebuilds the container.
+ */
+function paintTimeline(wrap, turn) {
+  const container = wrap.querySelector(".turn-timeline");
+  if (!container) return;
+  const entries = timelineEntries(turn);
+  if (!entries) {
+    container.replaceChildren();
+    return;
+  }
+  let lastAssistant = -1;
+  entries.forEach((entry, at) => {
+    if (entry.kind === "assistant") lastAssistant = at;
+  });
+  const rebuilt =
+    container.children.length !== entries.length ||
+    entries.some((entry, at) => {
+      const node = container.children[at];
+      return (
+        !node ||
+        node.dataset.kind !== entry.kind ||
+        (entry.kind === "assistant" && (node.dataset.interim === "1") !== Boolean(entry.interim))
+      );
+    });
+  if (rebuilt) {
+    container.replaceChildren(...timelineNodes(turn));
+    return;
+  }
+  entries.forEach((entry, at) => {
+    if (entry.kind !== "assistant") return;
+    const node = container.children[at];
+    const caretShown = Boolean(turn.streaming && at === lastAssistant && !entry.interim);
+    if (node.dataset.text !== (entry.text || "") || node.dataset.caret !== (caretShown ? "1" : "")) {
+      paintAssistantNode(node, entry, turn, at === lastAssistant);
+    }
+  });
+}
+
+/**
  * The answer of one turn, drawn again from the text as it now reads. A run writes into this
  * element about ten times a second, so it is the one node that gets repainted on its own instead
  * of the card being rebuilt around it.
  */
 function paintAnswer(wrap, turn) {
+  if (timelineEntries(turn)) {
+    paintTimeline(wrap, turn);
+    return;
+  }
   paintInterim(wrap, turn);
   const answer = wrap.querySelector(".turn-a");
   if (!answer) return;
@@ -3184,8 +3113,7 @@ function paintAnswer(wrap, turn) {
   if (turn.reply) {
     const body = renderMarkdown(turn.reply);
     answer.appendChild(body);
-    // The caret is the only thing that says the text is still arriving: the status line says
-    // `sent` for a run that is going, which reads the same as one that has stalled.
+    // The caret is the only thing that says the text is still arriving.
     if (turn.streaming) {
       const caret = el("span", "caret");
       caret.setAttribute("aria-hidden", "true");
@@ -3199,18 +3127,6 @@ function paintAnswer(wrap, turn) {
     caret.setAttribute("aria-hidden", "true");
     answer.appendChild(caret);
   }
-}
-
-/**
- * What a turn's own line says. The two that matter read apart at a glance: a message the child has been
- * given is the one the run is working on, and a message waiting behind the run is a draft that can still
- * be changed.
- */
-function turnLabel(turn) {
-  if (turn.status === "answered") return "answered";
-  if (turn.status === "stopped") return turn.error ? `stopped · ${turn.error}` : "stopped";
-  if (turn.status === "sent") return turn.mode === "steer" ? "steered into the run" : "sent to the agent";
-  return "queued · waits for the run";
 }
 
 /**
@@ -3240,9 +3156,6 @@ function shotRow(images) {
  */
 function steerNode(steer) {
   const wrap = el("div", "turn-steer");
-  const label = el("span", "turn-steer-label");
-  label.textContent = "steered into the run";
-  wrap.appendChild(label);
   const words = el("div", "turn-steer-q");
   words.textContent = steer.text || "";
   wrap.appendChild(words);
@@ -3266,22 +3179,43 @@ function turnNode(entry, turn, index) {
     question.title = "press twice to rewrite this message";
     question.addEventListener("dblclick", () => startEditingTurn(entry, wrap, index));
   }
-  const status = el("div", `turn-status ${turn.status || "queued"}`);
-  const label = el("span", "turn-label");
-  label.textContent = turnLabel(turn);
-  status.appendChild(label);
-  if (turn.status === "queued") status.appendChild(queuedActs(entry, wrap, index));
-  // A connection error fits on this line; a longer reason is readable in full on hover.
-  if (turn.error) status.title = turn.error;
-  wrap.appendChild(status);
-  // What the run said on the way, above the answer: one block each, ruled apart, muted. It draws
-  // nothing at all on a run that answered in one message.
-  wrap.appendChild(el("div", "turn-interim"));
-  // What was steered into the run, in the order it arrived, ahead of the answer it shaped.
-  for (const steer of Array.isArray(turn.steers) ? turn.steers : []) wrap.appendChild(steerNode(steer));
-  // Always there, even before the answer has a word: an empty one draws nothing, and having it
-  // from the start means a growing answer is one element to fill, not a node to add.
-  wrap.appendChild(el("div", "turn-a note-body"));
+  // Only a stopped turn and a queued one's controls earn a row: sent and answered say nothing, because
+  // the bubble and the answer say it, and a queued turn's dim bubble says it is still the human's to change.
+  // A stopped turn's reason is the one status a reader cannot read anywhere else. Any other turn that
+  // carries an error — a `sent` turn being sent again after a provider error, say — shows that error
+  // alone: it is still going, so calling it stopped would invent an ending the run has not reached.
+  if (turn.status === "stopped" || turn.status === "queued" || turn.error) {
+    const status = el("div", `turn-status ${turn.status || "queued"}`);
+    if (turn.status === "stopped") {
+      const label = el("span", "turn-label");
+      label.textContent = turn.error ? `stopped · ${turn.error}` : "stopped";
+      status.appendChild(label);
+    } else if (turn.error) {
+      const label = el("span", "turn-label");
+      label.textContent = turn.error;
+      status.appendChild(label);
+    }
+    if (turn.status === "queued") status.appendChild(queuedActs(entry, wrap, index));
+    // A connection error fits on this line; a longer reason is readable in full on hover.
+    if (turn.error) status.title = turn.error;
+    wrap.appendChild(status);
+  }
+  if (timelineEntries(turn)) {
+    // The run's messages and what was steered into it, in the order they arrived: a steer
+    // between two messages is drawn between them, not ahead of every answer.
+    const timeline = el("div", "turn-timeline");
+    timeline.replaceChildren(...timelineNodes(turn));
+    wrap.appendChild(timeline);
+  } else {
+    // What the run said on the way, above the answer: one block each, ruled apart, muted. It draws
+    // nothing at all on a run that answered in one message.
+    wrap.appendChild(el("div", "turn-interim"));
+    // What was steered into the run, in the order it arrived, ahead of the answer it shaped.
+    for (const steer of Array.isArray(turn.steers) ? turn.steers : []) wrap.appendChild(steerNode(steer));
+    // Always there, even before the answer has a word: an empty one draws nothing, and having it
+    // from the start means a growing answer is one element to fill, not a node to add.
+    wrap.appendChild(el("div", "turn-a note-body"));
+  }
   paintAnswer(wrap, turn);
   return wrap;
 }
@@ -3437,6 +3371,7 @@ function withdrawnTurn(turn) {
 /** What a turn draws besides its answer. A turn that changes here has to be redrawn whole. */
 function turnShape(turn) {
   const notes = Array.isArray(turn.interim) ? turn.interim : [];
+  const timeline = timelineEntries(turn);
   return [
     turn.text,
     turn.status,
@@ -3448,6 +3383,15 @@ function turnShape(turn) {
     turn.error,
     notes.length,
     notes.join("\u0000"),
+    // The timeline's shape, not its words: an assistant entry growing is the tick
+    // `paintTimeline` answers, and only a new, moved or re-marked entry redraws the turn.
+    JSON.stringify(
+      timeline
+        ? timeline.map((entry) =>
+            entry.kind === "steer" ? entry : { kind: "assistant", interim: Boolean(entry.interim) },
+          )
+        : null,
+    ),
   ].join("\u0000");
 }
 
@@ -3558,39 +3502,73 @@ function paintThread(entry, data) {
   // Reading position: an answer growing under someone who is already at the bottom keeps them
   // there; someone who scrolled up to read is left where they are.
   const atBottom = entry.scroll.scrollHeight - entry.scroll.scrollTop - entry.scroll.clientHeight < 24;
-  // A reply arriving in deltas would otherwise rebuild the whole conversation ten times a second,
-  // taking the column's scroll and any selection being read with it. While nothing but an answer
-  // moves, only that answer is repainted.
-  const drawn = entry.turnNodes ?? (entry.turnNodes = []);
-  const settled =
-    drawn.length === rows.length && rows.every(({ turn }, at) => turnShape(turn) === turnShape(drawn[at].turn));
-  if (settled) {
-    // The run writes into the turn it was asked about, which is not always the last one: a message
-    // queued behind the run sits after it, and the answer under it keeps arriving while it waits.
-    const moved = rows.findIndex(({ turn }, at) => {
-      const before = drawn[at].turn;
-      return (
-        turn.reply !== before.reply ||
-        (turn.interim ?? []).join("\u0000") !== (before.interim ?? []).join("\u0000") ||
-        Boolean(turn.streaming) !== Boolean(before.streaming)
-      );
-    });
-    if (moved >= 0) {
-      paintAnswer(drawn[moved].node, rows[moved].turn);
-      drawn[moved].turn = { ...rows[moved].turn };
-    }
-  } else if (entry.thread.querySelector(".turn-edit")) {
-    // Someone is rewriting a queued message. Rebuilding the conversation under the field would take
-    // the words being typed with it, so the paint is held rather than dropped: the editor replays it when
-    // it closes, and the next broadcast draws the turn once the edit is done.
-    entry.threadHeldBack = true;
-  } else {
-    const nodes = rows.map(({ turn, index }) => turnNode(entry, turn, index));
-    entry.thread.classList.remove("defer-turn-layout");
-    entry.thread.replaceChildren(...nodes);
-    deferOldTurns(entry.thread);
-    entry.turnNodes = rows.map(({ turn }, at) => ({ turn: { ...turn }, node: nodes[at] }));
+  // One reconciliation pass, keyed by the daemon's own turn index. A withdrawn turn is filtered
+  // out of the rows above, so a row's place on screen is no longer the turn it draws: matching by
+  // that place would hand every later row the node — and the captured index its edit and withdraw
+  // acts submit — of the turn before it. A reply arriving in deltas would otherwise rebuild the
+  // whole conversation ten times a second, taking the column's scroll and any selection being
+  // read with it, so a turn whose shape did not move is repainted in place instead.
+  const reset = entry.turnNodes === undefined;
+  const drawn = reset ? [] : entry.turnNodes;
+  // An explicit reset (an editor closing, a failed save) forgets the cache so the next paint trusts
+  // nothing drawn: the old rows go first, or the fresh ones would append beside them.
+  if (reset) entry.thread.replaceChildren();
+  const byIndex = new Map();
+  for (const item of drawn) {
+    if (item && typeof item.index === "number" && !byIndex.has(item.index)) byIndex.set(item.index, item);
   }
+  let kept = false;
+  const next = [];
+  for (const { turn, index } of rows) {
+    const before = byIndex.get(index);
+    const node = before?.node;
+    if (before?.turn && node && turnShape(turn) === turnShape(before.turn)) {
+      // Nothing but the answer moved — or nothing moved at all. An answer delta is painted before
+      // the snapshot advances, or the snapshot would carry text the DOM never showed and every
+      // later delta would read as already drawn. The run writes into the turn it was asked about,
+      // which is not always the last one, so this runs for whichever row moved.
+      const answerMoved =
+        turn.reply !== before.turn.reply ||
+        (turn.interim ?? []).join("\u0000") !== (before.turn.interim ?? []).join("\u0000") ||
+        timelineTexts(turn) !== timelineTexts(before.turn) ||
+        Boolean(turn.streaming) !== Boolean(before.turn.streaming);
+      if (answerMoved) paintAnswer(node, turn);
+      next.push({ index, turn: { ...turn }, node });
+      continue;
+    }
+    if (before && node && node.querySelector?.(".turn-edit")) {
+      // Someone is rewriting this queued message. Redrawing it would take the words being typed
+      // with it, so its paint is held rather than dropped: the snapshot stays where it was, so the
+      // replay when the editor closes — and the next paint after it — still sees the change to
+      // draw. Other turns update normally in the meantime.
+      kept = true;
+      next.push({ index, turn: before.turn, node });
+      continue;
+    }
+    const fresh = turnNode(entry, turn, index);
+    if (before && node) node.replaceWith(fresh);
+    else entry.thread.appendChild(fresh);
+    next.push({ index, turn: { ...turn }, node: fresh });
+  }
+  if (kept) entry.threadHeldBack = true;
+  const keptNodes = new Set(next.map((one) => one.node));
+  for (const item of drawn) {
+    if (item?.node && !keptNodes.has(item.node)) item.node.remove?.();
+  }
+  // Surviving nodes keep their place unless the order actually moved: lifting every row to
+  // re-append it would take a reader's selection with it.
+  const desired = next.map((one) => one.node);
+  const current = entry.thread.children ? Array.from(entry.thread.children) : [];
+  if (current.length !== desired.length || current.some((one, at) => one !== desired[at])) {
+    entry.thread.replaceChildren(...desired);
+  }
+  // A conversation that gained or lost a turn re-lays its old turns so their heights are
+  // remembered again; a turn redrawn in place leaves the rest's heights standing.
+  if (rows.length !== drawn.length) {
+    entry.thread.classList.remove("defer-turn-layout");
+    deferOldTurns(entry.thread);
+  }
+  entry.turnNodes = next;
   if (!firstPaint && !fresh && !(Boolean(last?.streaming) && atBottom)) return;
   // The first paint opens the conversation at the bottom, and the pin holds it there through the
   // drawings and the fitting that land after this frame. A card created empty opens the same way when
@@ -3936,6 +3914,13 @@ function makeCard(data, quiet = false) {
     data,
   };
   byId.set(data.id, entry);
+  if (kind === "sticky" || kind === "note") {
+    const strip = el("span", "card-stickers");
+    const slot = head.querySelector(".spacer");
+    slot.classList.add("card-sticker-slot");
+    slot.append(strip);
+    cardStickers.bind(data.id, head, strip);
+  }
   // A thread's card is where its conversation is written and read, so it carries the field. A note, a
   // html and a question are read through the thread above them and never grow one.
   if (kind === "sticky") {
@@ -4091,7 +4076,7 @@ function makeCard(data, quiet = false) {
       startRenaming(entry);
       return;
     }
-    startCardDrag(card, event);
+    startCardDrag(card, event, head.matches("[data-item-wheel]") && !event.altKey ? head : null);
   });
 
   // The whole card is a handle. Dragging its text used to select the text, which made reading a
@@ -4120,12 +4105,12 @@ function makeCard(data, quiet = false) {
     const move = (ev) => {
       // Past the breakpoint the canvas is hidden: stop measuring the presentation.
       if (mobileOn()) return;
-      const width = `${Math.max(240, ow + (ev.clientX - sx) / view.k)}px`;
+      const width = `${Math.max(240, ow + uiPx(ev.clientX - sx) / view.k)}px`;
       if (card.style.width !== width) {
         entry.thread.classList.remove("defer-turn-layout");
         card.style.width = width;
       }
-      card.style.height = `${Math.max(120, oh + (ev.clientY - sy) / view.k)}px`;
+      card.style.height = `${Math.max(120, oh + uiPx(ev.clientY - sy) / view.k)}px`;
       // A size the user chose wins over growing to fit later answers.
       card.dataset.sized = "user";
       card.classList.remove("auto-height");
@@ -4334,7 +4319,7 @@ function dragGroup(card) {
 }
 
 /** Move a card by dragging it, in board units, so the card keeps up at any zoom. */
-function startCardDrag(card, event) {
+function startCardDrag(card, event, holdHandle = null) {
   // The text is not being selected, so the browser must not start selecting it.
   event.preventDefault();
   // There is no canvas to drag on at a narrow width, and a drag there would measure and save
@@ -4365,9 +4350,11 @@ function startCardDrag(card, event) {
   };
   const move = (ev) => {
     if (!samePointer(ev)) return;
-    moved = moved || Math.abs(ev.clientX - sx) > 6 || Math.abs(ev.clientY - sy) > 6;
-    const dx = (ev.clientX - sx) / view.k;
-    const dy = (ev.clientY - sy) / view.k;
+    // The wheel and the drag must agree on when this stops being a stationary press.
+    if (holdHandle && !moved && Math.hypot(ev.clientX - sx, ev.clientY - sy) <= ITEM_WHEEL_SLOP) return;
+    moved = moved || Boolean(holdHandle) || Math.abs(ev.clientX - sx) > 6 || Math.abs(ev.clientY - sy) > 6;
+    const dx = uiPx(ev.clientX - sx) / view.k;
+    const dy = uiPx(ev.clientY - sy) / view.k;
     for (const spot of from) {
       spot.card.style.left = `${spot.x + dx}px`;
       spot.card.style.top = `${spot.y + dy}px`;
@@ -4378,9 +4365,7 @@ function startCardDrag(card, event) {
   };
   const up = (ev) => {
     if (!samePointer(ev)) return;
-    removeEventListener("pointermove", move);
-    removeEventListener("pointerup", up);
-    removeEventListener("pointercancel", cancel);
+    detach();
     // The release is re-read where the pointer is now, not where the last move left the mark.
     const field = moved ? composerUnder(ev?.clientX ?? sx, ev?.clientY ?? sy) : null;
     over?.root.classList.remove("dropping");
@@ -4435,11 +4420,15 @@ function startCardDrag(card, event) {
   };
   // A press the browser cancels — a gesture, a touch scroll — must take the drag back: the cards where
   // they were and the mark off the field, so nothing is left waiting for a release that never comes.
-  const cancel = (ev) => {
-    if (!samePointer(ev)) return;
+  const detach = () => {
+    if (holdHandle && headerDrags.get(holdHandle) === cancel) headerDrags.delete(holdHandle);
     removeEventListener("pointermove", move);
     removeEventListener("pointerup", up);
     removeEventListener("pointercancel", cancel);
+  };
+  const cancel = (ev) => {
+    if (!samePointer(ev)) return;
+    detach();
     over?.root.classList.remove("dropping");
     over = null;
     for (const spot of from) {
@@ -4450,6 +4439,7 @@ function startCardDrag(card, event) {
     scheduleMap();
     scheduleArrows();
   };
+  if (holdHandle) headerDrags.set(holdHandle, cancel);
   addEventListener("pointermove", move);
   addEventListener("pointerup", up);
   addEventListener("pointercancel", cancel);
@@ -4622,6 +4612,7 @@ function paintCard(entry, data) {
     return;
   }
   entry.data = data;
+  cardStickers.paint(entry.head);
   if (entry.composer) syncDictation(entry.composer);
   // The pin is the server's word, so a reload paints the card the way the click left it.
   setPinned(entry.card, data.pinned === true);
@@ -4782,6 +4773,7 @@ function cardChanged(before, after) {
       old.status !== turn.status ||
       old.reply !== turn.reply ||
       JSON.stringify(old.images ?? null) !== JSON.stringify(turn.images ?? null) ||
+      JSON.stringify(old.timeline ?? null) !== JSON.stringify(turn.timeline ?? null) ||
       (old.interim ?? []).join("\u0000") !== (turn.interim ?? []).join("\u0000")
     );
   });
@@ -4828,12 +4820,14 @@ function applyMessage(data, quiet = false) {
         // The paint is skipped, but the record still has to be current: what answers a card is not
         // drawn on it, and a stale copy would leave the composer's pickers showing an old model.
         existing.data = data;
+        cardStickers.paint(existing.head);
         return;
       }
       if (!held) markUpdated(existing);
     }
     if (quiet && !replaying && bodySame(existing.data, data)) {
       existing.data = data;
+      cardStickers.paint(existing.head);
       paintThread(existing, data);
       refreshXrefs();
       return;
@@ -4870,6 +4864,7 @@ function applyMessage(data, quiet = false) {
 }
 
 function clearBoard() {
+  cardStickers.dismiss();
   linkControls.closeFor();
   manualLinks = [];
   dictation.cancel();
@@ -4962,6 +4957,7 @@ function dropCard(entry) {
     if (activeComposer === held) activeComposer = null;
   }
   linkControls.closeFor(record.id);
+  cardStickers.dismissFor(record.head);
   record.card.remove();
   scheduleArrows();
   // A dropped card keeps no pin: the observer would otherwise hold the dead column in memory.
@@ -5132,8 +5128,8 @@ function reveal(node) {
   if (mobileOn()) return;
   // A control touched to the header or the composer edge reads as cramped, so it keeps a margin.
   const margin = 12;
-  const box = node.getBoundingClientRect();
-  const area = viewport.getBoundingClientRect();
+  const box = uiRect(node);
+  const area = uiRect(viewport);
   const right = box.right - area.right;
   const bottom = box.bottom - area.bottom;
   if (box.left >= area.left + margin && box.top >= area.top + margin && right <= -margin && bottom <= -margin) return;
@@ -5345,7 +5341,7 @@ const mobileTiles = new Map();
  * the open card rather than covering it. Published for the mobile CSS alone.
  */
 const setMobileViewport = () => {
-  const height = Math.round(window.visualViewport?.height ?? window.innerHeight);
+  const height = Math.round(uiPx(window.visualViewport?.height ?? window.innerHeight));
   document.documentElement.style.setProperty("--mvh", `${height}px`);
 };
 window.visualViewport?.addEventListener("resize", setMobileViewport);
@@ -5445,7 +5441,7 @@ function renderMobilePicker() {
   });
   if (!sections.length) {
     const empty = el("p", "mobile-empty");
-    empty.textContent = "no cards yet — press + or t to start a thread";
+    empty.textContent = "no cards yet — press + for a thread, card, or command, or t for a thread";
     sections.push(empty);
   }
   mobileGroupsEl.replaceChildren(...sections);
@@ -5549,8 +5545,8 @@ function backMobile() {
   updateMobileCurrent();
   const held = mobileTiles.get(lastMobileId);
   if (held) {
-    const grid = mobileScrollEl.getBoundingClientRect();
-    const box = held.node.getBoundingClientRect();
+    const grid = uiRect(mobileScrollEl);
+    const box = uiRect(held.node);
     if (box.bottom < grid.top || box.top > grid.bottom) {
       held.node.scrollIntoView({ block: "nearest" });
     }
@@ -5879,16 +5875,6 @@ async function renameCard(entry, title) {
   } catch {
     // A failed rename keeps the new name on screen; the next reload shows the daemon's copy.
   }
-}
-
-/** Flip the Nth task marker, so the tick lands on the line the user clicked. */
-function flipTask(markdown, index) {
-  let seen = -1;
-  return markdown.replace(/^(\s*[-*+]\s+)\[([ xX])\]/gm, (whole, lead, state) => {
-    seen += 1;
-    if (seen !== index) return whole;
-    return `${lead}[${state.trim() ? " " : "x"}]`;
-  });
 }
 
 /** The note body becomes a textarea holding its own markdown: no rich text, no surprises. */
@@ -6393,19 +6379,17 @@ viewport.addEventListener("click", (event) => {
   if (tick) {
     const card = tick.closest(".card");
     const record = card ? byId.get(card.dataset.id) : null;
-    const item = tick.closest("li");
-    if (record && record.data.type === "note" && item && item.dataset.tick != null) {
-      void saveNote(record, flipTask(record.data.markdown || "", Number(item.dataset.tick)));
+    const offset = Number(tick.dataset.offset);
+    const source = record?.data.markdown;
+    if (record?.data.type === "note" && source && Number.isInteger(offset) && /^\[[ xX]\]$/.test(source.slice(offset - 1, offset + 2))) {
+      void saveNote(record, source.slice(0, offset) + (source[offset] === " " ? "x" : " ") + source.slice(offset + 1));
     }
     return;
   }
   const fileLink = event.target.closest(".file-link");
   if (fileLink) {
     event.preventDefault();
-    let path = String(fileLink.dataset.path ?? "");
-    try {
-      path = decodeURIComponent(path);
-    } catch {}
+    const path = fileLink.dataset.path;
     if (path) void revealFileInDrawer(path);
     return;
   }
@@ -6469,8 +6453,8 @@ viewport.addEventListener("wheel", (event) => {
       return;
     }
     event.preventDefault();
-    view.x -= wheelPixels(event, event.deltaX);
-    view.y -= wheelPixels(event, event.deltaY);
+    view.x -= event.deltaMode === 0 ? uiPx(event.deltaX) : wheelPixels(event, event.deltaX);
+    view.y -= event.deltaMode === 0 ? uiPx(event.deltaY) : wheelPixels(event, event.deltaY);
     applyViewSoon();
     return;
   }
@@ -6482,8 +6466,8 @@ viewport.addEventListener("wheel", (event) => {
   event.preventDefault();
   const canvas = wheelCanvas();
   const k = Math.min(4, Math.max(0.25, view.k * Math.exp(-wheelPixels(event, event.deltaY, canvas.height) * 0.0015)));
-  const px = event.clientX - canvas.rect.left;
-  const py = event.clientY - canvas.rect.top;
+  const px = uiPx(event.clientX) - canvas.rect.left;
+  const py = uiPx(event.clientY) - canvas.rect.top;
   view.x = px - (px - view.x) * (k / view.k);
   view.y = py - (py - view.y) * (k / view.k);
   view.k = k;
@@ -6509,8 +6493,8 @@ function beginPan(event) {
     // A release the page never heard about would otherwise leave the board sliding on hover.
     if (!ev.buttons) return up();
     if (Math.abs(ev.clientX - lastX) + Math.abs(ev.clientY - lastY) > 2) moved = true;
-    view.x += ev.clientX - lastX;
-    view.y += ev.clientY - lastY;
+    view.x += uiPx(ev.clientX - lastX);
+    view.y += uiPx(ev.clientY - lastY);
     lastX = ev.clientX;
     lastY = ev.clientY;
     applyView();
@@ -6549,8 +6533,8 @@ viewport.addEventListener("pointerdown", (event) => {
 
 /** The board point under a pointer event: the view is a pan and a zoom over one plane. */
 function boardPoint(event) {
-  const box = viewport.getBoundingClientRect();
-  return { x: (event.clientX - box.left - view.x) / view.k, y: (event.clientY - box.top - view.y) / view.k };
+  const box = uiRect(viewport);
+  return { x: (uiPx(event.clientX) - box.left - view.x) / view.k, y: (uiPx(event.clientY) - box.top - view.y) / view.k };
 }
 
 /**
@@ -6855,8 +6839,8 @@ function mapCardAt(local) {
 mapCanvas.addEventListener("pointerdown", (event) => {
   if (event.button !== 0 || !mapShown) return;
   event.preventDefault();
-  const box = mapCanvas.getBoundingClientRect();
-  const from = { x: event.clientX - box.left, y: event.clientY - box.top };
+  const box = uiRect(mapCanvas);
+  const from = { x: uiPx(event.clientX) - box.left, y: uiPx(event.clientY) - box.top };
   const hit = mapCardAt(from);
   const record = hit ? byId.get(hit.dataset.id) : null;
   if (record) centerOn(record);
@@ -6864,7 +6848,7 @@ mapCanvas.addEventListener("pointerdown", (event) => {
   mapCanvas.setPointerCapture(event.pointerId);
   let dragging = false;
   const move = (ev) => {
-    const at = { x: ev.clientX - box.left, y: ev.clientY - box.top };
+    const at = { x: uiPx(ev.clientX) - box.left, y: uiPx(ev.clientY) - box.top };
     // A press that barely moved is the click above; past that the window follows the pointer.
     if (!dragging && Math.abs(at.x - from.x) + Math.abs(at.y - from.y) < 3) return;
     dragging = true;
@@ -7125,8 +7109,8 @@ restoreDrawers();
 // owner. A strip that stands across carries one of its own on its open edge, which sizes the same shared
 // height the terminal folds to: the dock follows, its pane refits through the rail's own observers.
 // A right column is the rail's width instead, and the rail grip already sizes it, so it needs none.
-bindDragHeight(document.getElementById("dockGripBottom"), { bodyClass: "dock-resizing", resolvePx: (event) => setTermHeight(window.innerHeight - event.clientY) });
-bindDragHeight(document.getElementById("dockGripTop"), { bodyClass: "dock-resizing", resolvePx: (event) => setTermHeight(event.clientY - 44) });
+bindDragHeight(document.getElementById("dockGripBottom"), { bodyClass: "dock-resizing", resolvePx: (event) => setTermHeight(uiHeight() - uiPx(event.clientY)) });
+bindDragHeight(document.getElementById("dockGripTop"), { bodyClass: "dock-resizing", resolvePx: (event) => setTermHeight(uiPx(event.clientY) - 44) });
 
 for (const [name, door] of Object.entries({ files: filesBtn, activity: activityBtn, source: sourceBtn, search: searchBtn })) {
   door.addEventListener("click", () => {
@@ -7508,12 +7492,12 @@ function scShowMenu(items, label, x, y, anchor = null) {
   scMenuEl.setAttribute("aria-label", label);
   scMenuEl.replaceChildren(...items);
   scMenuEl.hidden = false;
-  const { width, height } = scMenuEl.getBoundingClientRect();
-  const bounds = anchor?.getBoundingClientRect();
-  const left = bounds ? bounds.right - width : x;
-  const top = bounds ? (bounds.bottom + height + 8 <= innerHeight ? bounds.bottom + 4 : bounds.top - height - 4) : y;
-  scMenuEl.style.left = `${Math.max(4, Math.min(left, innerWidth - width - 4))}px`;
-  scMenuEl.style.top = `${Math.max(4, Math.min(top, innerHeight - height - 4))}px`;
+  const { width, height } = uiRect(scMenuEl);
+  const bounds = anchor ? uiRect(anchor) : null;
+  const left = bounds ? bounds.right - width : uiPx(x);
+  const top = bounds ? (bounds.bottom + height + 8 <= uiHeight() ? bounds.bottom + 4 : bounds.top - height - 4) : uiPx(y);
+  scMenuEl.style.left = `${Math.max(4, Math.min(left, uiWidth() - width - 4))}px`;
+  scMenuEl.style.top = `${Math.max(4, Math.min(top, uiHeight() - height - 4))}px`;
   items[0].focus({ preventScroll: true });
 }
 
@@ -7997,8 +7981,8 @@ function actOpenMenu(event, rowEl) {
   actMenuEl.hidden = false;
   const width = actMenuEl.offsetWidth || 180;
   const height = actMenuEl.offsetHeight || items.length * 32 + 12;
-  const x = Math.min(event.clientX, innerWidth - width - 8);
-  const y = Math.min(event.clientY, innerHeight - height - 8);
+  const x = Math.min(uiPx(event.clientX), uiWidth() - width - 8);
+  const y = Math.min(uiPx(event.clientY), uiHeight() - height - 8);
   actMenuEl.style.left = `${Math.max(4, x)}px`;
   actMenuEl.style.top = `${Math.max(4, y)}px`;
   actMenuPrior = rowEl.querySelector(".rail-thread-head") || (document.activeElement instanceof HTMLElement ? document.activeElement : null);
@@ -8045,7 +8029,7 @@ railBody.addEventListener("contextmenu", (event) => {
     event.preventDefault();
   });
   grip.addEventListener("pointermove", (event) => {
-    if (dragging) railWidth(event.clientX);
+    if (dragging) railWidth(uiPx(event.clientX));
   });
   const stop = (event) => {
     if (!dragging) return;
@@ -10299,14 +10283,14 @@ function closePick() {
  * has gone falls back to the top left.
  */
 function placeAnchoredPanel(panel, anchor) {
-  const chip = anchor ? anchor.getBoundingClientRect() : { left: 12, top: 12, bottom: 30 };
+  const chip = anchor ? uiRect(anchor) : { left: 12, top: 12, bottom: 30 };
   const width = panel.offsetWidth;
   const height = panel.offsetHeight;
-  panel.style.left = `${Math.max(10, Math.min(window.innerWidth - width - 10, chip.left))}px`;
+  panel.style.left = `${Math.max(10, Math.min(uiWidth() - width - 10, chip.left))}px`;
   // Above the thing it hangs off, unless that would push it off the top: then below, so a panel in the
   // corner does not cover the row that opened it.
   const above = chip.top - height - 8;
-  const top = above >= 10 ? above : Math.min(window.innerHeight - height - 10, chip.bottom + 8);
+  const top = above >= 10 ? above : Math.min(uiHeight() - height - 10, chip.bottom + 8);
   panel.style.top = `${Math.max(10, top)}px`;
 }
 
@@ -10341,7 +10325,7 @@ function sizeFlowPeek() {
   const shown = peekSvg.match(/viewBox="[-\d.]+ [-\d.]+ ([\d.]+) [\d.]+"/);
   const base = Math.min(820, Math.max(460, Math.round(Number(shown?.[1] ?? 620))));
   const factor = Math.min(1.6, Math.max(0.85, view.k));
-  const width = Math.min(window.innerWidth - 20, Math.round(base * factor));
+  const width = Math.min(uiWidth() - 20, Math.round(base * factor));
   flowPeek.style.width = `${Math.max(280, width)}px`;
 }
 
@@ -11240,6 +11224,7 @@ function renderGroup(group, parentPath) {
     kids.append(leaf.row);
     mine.push(leaf);
   }
+  if (path === "canvas") kids.append(renderScaleGroup());
   for (const child of group.groups ?? []) {
     const drawn = renderGroup(child, path);
     kids.append(drawn.fold);
@@ -11249,6 +11234,37 @@ function renderGroup(group, parentPath) {
   fold.addEventListener("toggle", () => foldRemember(path, fold.open));
   treeGroups.push({ preview, leaves: mine });
   return { fold, leaves: mine };
+}
+
+// Both values belong to this browser, so the daemon's board settings document carries neither.
+function renderScaleGroup() {
+  const fold = el("details", "cfg-group");
+  fold.open = foldOpen("canvas.scale", { open: false });
+  fold.addEventListener("toggle", () => foldRemember("canvas.scale", fold.open));
+  const summary = el("summary");
+  summary.textContent = "scale";
+  const kids = el("div", "cfg-kids");
+  for (const surface of ["desktop", "mobile"]) {
+    const row = el("label", "cfg-row is-typed");
+    const label = el("span");
+    label.textContent = surface;
+    const select = el("select", "cfg-type");
+    select.dataset.uiScale = surface;
+    addUiScaleOptions(select);
+    select.value = readUiScale(surface);
+    select.addEventListener("change", () => {
+      if (!writeUiScale(surface, select.value)) {
+        select.value = readUiScale(surface);
+        select.setCustomValidity("This browser could not save the choice.");
+        select.reportValidity();
+        select.setCustomValidity("");
+      }
+    });
+    row.append(label, select);
+    kids.append(row);
+  }
+  fold.append(summary, kids);
+  return fold;
 }
 
 /** A leaf whose value is typed rather than picked: a `combo`, or free text, with no picker of its own. */
@@ -12216,7 +12232,7 @@ peSave.addEventListener("click", async () => {
 runtimeSearch.addEventListener("input", () => (picking === "tools" ? drawTools(runtimeSearch.value) : drawModels(runtimeSearch.value)));
 window.addEventListener("resize", () => {
   if (!runtimePick.hidden) placeRuntimePick();
-  for (const { btn, menu } of headerMenus) if (!menu.hidden) placeHeaderMenu(menu, btn);
+  for (const { btn, menu, up } of headerMenus) if (!menu.hidden) placeHeaderMenu(menu, btn, up);
   if (!flowPeek.hidden) {
     sizeFlowPeek();
     placeFlowPeek();
@@ -12230,7 +12246,7 @@ document.addEventListener(
     if (!cmdPick.hidden && !event.target.closest("#cmdPick")) closeCmdPick();
     // The prompt editor is opened from this panel and is part of it: a press inside it is not a press
     // outside the settings, which would otherwise shut the panel the editor was opened from.
-    if (event.target.closest("#runtimePick, #cmdPick, .composer, #boardConfig, #configBtn, #promptEditor, .header-menu, #viewBtn, #housekeepingBtn, #toolboxBtn")) return;
+    if (event.target.closest("#runtimePick, #cmdPick, .composer, #boardConfig, #configBtn, #promptEditor, .header-menu, #viewBtn, #housekeepingBtn, #toolboxBtn, #newThread")) return;
     if (!runtimePick.hidden) closePick();
     if (!configPanel.hidden) shownConfig(false);
     closeHeaderMenus();
@@ -13156,9 +13172,9 @@ function exOpenMenu(paths, x, y) {
   exState.menu = { paths, dest };
   exMenuEl.hidden = false;
   // Placed where the press was, and pulled back inside the window when the menu would hang over an edge.
-  const box = exMenuEl.getBoundingClientRect();
-  exMenuEl.style.left = `${Math.max(4, Math.min(x, window.innerWidth - box.width - 4))}px`;
-  exMenuEl.style.top = `${Math.max(4, Math.min(y, window.innerHeight - box.height - 4))}px`;
+  const box = uiRect(exMenuEl);
+  exMenuEl.style.left = `${Math.max(4, Math.min(uiPx(x), uiWidth() - box.width - 4))}px`;
+  exMenuEl.style.top = `${Math.max(4, Math.min(uiPx(y), uiHeight() - box.height - 4))}px`;
   const first = exMenuEl.querySelector("button:not(:disabled)");
   first?.focus();
 }
@@ -13870,11 +13886,11 @@ if (exEditorPanel && exEditorResize) {
   exEditorResize.addEventListener("pointermove", (event) => {
     if (!resizing) return;
     // The modal's own padding is the most the panel may take, and below that it keeps a readable floor.
-    const maxW = Math.max(320, window.innerWidth - 48);
-    const maxH = Math.max(240, window.innerHeight - 80);
+    const maxW = Math.max(320, uiWidth() - 48);
+    const maxH = Math.max(240, uiHeight() - 80);
     const clamp = (value, lo, hi) => Math.min(hi, Math.max(lo, value));
-    exEditorPanel.style.width = `${Math.round(clamp(startW + 2 * (event.clientX - startX), Math.min(480, maxW), maxW))}px`;
-    exEditorPanel.style.height = `${Math.round(clamp(startH + 2 * (event.clientY - startY), Math.min(320, maxH), maxH))}px`;
+    exEditorPanel.style.width = `${Math.round(clamp(startW + 2 * uiPx(event.clientX - startX), Math.min(480, maxW), maxW))}px`;
+    exEditorPanel.style.height = `${Math.round(clamp(startH + 2 * uiPx(event.clientY - startY), Math.min(320, maxH), maxH))}px`;
   });
   const stopResizing = (event) => {
     if (!resizing) return;
@@ -14128,10 +14144,10 @@ function exReference(paths) {
   );
   exState.menu = { paths: [], pick: records, refs };
   exMenuEl.hidden = false;
-  const box = exMenuEl.getBoundingClientRect();
-  const at = filesBtn.getBoundingClientRect();
+  const box = uiRect(exMenuEl);
+  const at = uiRect(filesBtn);
   exMenuEl.style.left = `${Math.max(4, at.left)}px`;
-  exMenuEl.style.top = `${Math.max(4, Math.min(at.bottom + 4, window.innerHeight - box.height - 4))}px`;
+  exMenuEl.style.top = `${Math.max(4, Math.min(at.bottom + 4, uiHeight() - box.height - 4))}px`;
   exMenuEl.querySelector("button")?.focus();
 }
 
@@ -14877,12 +14893,12 @@ function atTokenAt(area) {
 /** The list hangs off the field's top edge, the same way the picker does, so it never covers the text. */
 function placeAtPick() {
   if (!atInst) return;
-  const box = atInst.root.getBoundingClientRect();
-  const width = Math.min(430, window.innerWidth - 28);
+  const box = uiRect(atInst.root);
+  const width = Math.min(430, uiWidth() - 28);
   atPick.style.width = `${width}px`;
-  const left = Math.min(Math.max(14, box.left + 14), window.innerWidth - width - 14);
+  const left = Math.min(Math.max(14, box.left + 14), uiWidth() - width - 14);
   atPick.style.left = `${left}px`;
-  atPick.style.bottom = `${Math.max(14, window.innerHeight - box.top + 8)}px`;
+  atPick.style.bottom = `${Math.max(14, uiHeight() - box.top + 8)}px`;
 }
 
 function closeAtPick() {
@@ -15300,13 +15316,13 @@ function markCmd(inst, at) {
 /** The panel hangs over the field it serves, the same way the model picker hangs off its chip. */
 function placeCmdPick(inst = cmdInst) {
   if (!inst) return;
-  const box = inst.root.getBoundingClientRect();
+  const box = uiRect(inst.root);
   const width = cmdPick.offsetWidth;
   const height = cmdPick.offsetHeight;
-  cmdPick.style.left = `${Math.max(10, Math.min(window.innerWidth - width - 10, box.left + 12))}px`;
+  cmdPick.style.left = `${Math.max(10, Math.min(uiWidth() - width - 10, box.left + 12))}px`;
   // Above the field unless that would push it off the top, where it goes below instead.
   const above = box.top - height - 8;
-  const top = above >= 10 ? above : Math.min(window.innerHeight - height - 10, box.bottom + 8);
+  const top = above >= 10 ? above : Math.min(uiHeight() - height - 10, box.bottom + 8);
   cmdPick.style.top = `${Math.max(10, top)}px`;
 }
 
@@ -15815,7 +15831,7 @@ async function runSlash(inst, draft) {
 // ---------- threads -------------------------------------------------------
 // A thread is a card with an agent behind it. The server creates it, and it arrives on the
 // stream like any other card, so this waits for it rather than assuming it is already here.
-const newThreadBtn = document.getElementById("newThread");
+// `newThreadBtn` stands with the header menus above: `+` opens the menu, `t` starts a thread here.
 
 function focusThread(id) {
   let tries = 0;
@@ -15836,8 +15852,9 @@ function focusThread(id) {
 }
 
 /**
- * The one way to start a thread, for the `+` and for `t`. The request is in flight while the button
- * is disabled, so a second press in either hand waits rather than creating a card nobody asked for.
+ * The one way to start a thread, for the menu's first item and for `t`. The request is in flight
+ * while the button is disabled, so a second press in either hand waits rather than creating a card
+ * nobody asked for.
  */
 async function startThread() {
   if (newThreadBtn.disabled) return;
@@ -15861,7 +15878,159 @@ async function startThread() {
   }
 }
 
-newThreadBtn.addEventListener("click", () => void startThread());
+/**
+ * A blank note, persisted at once and opened for editing: the human's empty card. The daemon only
+ * leaves a note blank for the human's own `/card/note`, so the words stay empty until the editor
+ * takes them, and the card is found on the stream the way a thread is, then centred and edited.
+ */
+async function createEmptyCard() {
+  try {
+    const response = await fetch(`/card/note?${auth}`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ markdown: "" }),
+    });
+    await checkResponse(response);
+    const created = await response.json();
+    if (created.cardId) editCardWhenDrawn(created.cardId);
+  } catch (error) {
+    console.error(`pi-studio: could not create an empty card: ${error.message || error}`);
+    hintLine(`could not create an empty card: ${error.message || error}`, true);
+  }
+}
+
+function editCardWhenDrawn(id) {
+  let tries = 0;
+  const wait = () => {
+    const entry = byId.get(id);
+    if (!entry) {
+      // A card that never arrives is a dead board, not a slow one, so it stops asking.
+      if (tries++ < 60) setTimeout(wait, 50);
+      else console.error("pi-studio: the empty card never arrived");
+      return;
+    }
+    centerOn(entry);
+    startEditing(entry);
+  };
+  wait();
+}
+
+/**
+ * Opens of the `+` menu, counted so a shell run that is still in flight knows whether the menu it was
+ * started from is still the menu on screen: closing and reopening the menu is a new interaction, and
+ * its completion must neither clear the draft nor shut the menu the human has since opened.
+ */
+let newMenuGeneration = 0;
+
+/** Whether a finished shell run is still the interaction the human is in: same menu opening, and the
+ * field still holds the very draft that was submitted, so nothing newer is erased or shut away. */
+function shellRunIsCurrent(generation, draft) {
+  return generation === newMenuGeneration && shellInput.value === draft;
+}
+
+/** Shut only the `+` menu, leaving a menu the human opened in the meantime — the View menu among
+ * them — standing. A run that has wandered off its interaction does not reach here at all. */
+function closeNewMenu() {
+  if (newMenu.hidden) return;
+  const heldFocus = newMenu.contains(document.activeElement);
+  newMenu.hidden = true;
+  newThreadBtn.setAttribute("aria-expanded", "false");
+  shellBox.hidden = true;
+  if (heldFocus) newThreadBtn.focus();
+}
+
+/**
+ * The `+` menu's shell row, run from the board folder: no card is named, so the daemon answers
+ * from the board's own folder and the output lands as a card. An explicit run only, by the run
+ * press or Enter, and the resulting card is centred the way a thread is found. What finishes is
+ * settled against the draft and the menu opening it started from: a draft the human has since
+ * rewritten is neither cleared nor shut away with its menu.
+ */
+async function runShellCommand() {
+  const generation = newMenuGeneration;
+  const draft = shellInput.value;
+  const command = draft.trim();
+  if (!command) {
+    hintLine("nothing to run", true);
+    return;
+  }
+  if (shellRunBtn.disabled) return;
+  shellRunBtn.disabled = true;
+  hintLine(`running !${command.slice(0, 32)}`, false);
+  try {
+    const response = await fetch(`/shell?${auth}`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ command }),
+    });
+    await checkResponse(response);
+    const ran = await response.json();
+    const failed = ran.timedOut || ran.exitCode !== 0;
+    if (failed) {
+      const why = ran.timedOut
+        ? "stopped at the time limit"
+        : ran.exitCode === null || ran.exitCode === undefined
+          ? "the command did not start"
+          : `exit ${ran.exitCode}`;
+      if (shellRunIsCurrent(generation, draft)) closeNewMenu();
+      if (ran.cardId) focusCardWhenDrawn(ran.cardId);
+      hintLine(`${why} · ${lastSaid(ran.output)}`, true);
+      return;
+    }
+    if (shellRunIsCurrent(generation, draft)) {
+      shellInput.value = "";
+      closeNewMenu();
+    }
+    if (ran.cardId) focusCardWhenDrawn(ran.cardId);
+    hintLine(`!${command.slice(0, 32)} · on the board`, false);
+  } catch (error) {
+    const gone = error instanceof TypeError; // fetch rejects like this when nothing answers
+    hintLine(gone ? "board connection lost — reload the page" : `could not run it: ${error.message || error}`, true);
+  } finally {
+    shellRunBtn.disabled = false;
+  }
+}
+
+function focusCardWhenDrawn(id) {
+  let tries = 0;
+  const wait = () => {
+    const entry = byId.get(id);
+    if (!entry) {
+      // A card that never arrives is a dead board, not a slow one, so it stops asking.
+      if (tries++ < 60) setTimeout(wait, 50);
+      else console.error("pi-studio: the command output never arrived");
+      return;
+    }
+    centerOn(entry);
+  };
+  wait();
+}
+
+// The `+` opens the menu; the menu's own items do the work, with the first one the focused default.
+document.getElementById("createThreadBtn").addEventListener("click", () => {
+  closeHeaderMenus();
+  void startThread();
+});
+document.getElementById("createEmptyCardBtn").addEventListener("click", () => {
+  closeHeaderMenus();
+  void createEmptyCard();
+});
+document.getElementById("runCommandBtn").addEventListener("click", () => {
+  shellBox.hidden = false;
+  // The menu was placed for three rows: revealing the command row grows it downward off the
+  // corner button, so it is placed again upward before the input takes the focus.
+  placeHeaderMenu(newMenu, newThreadBtn, true);
+  shellInput.focus();
+});
+shellRunBtn.addEventListener("click", () => void runShellCommand());
+shellInput.addEventListener("keydown", (event) => {
+  if (event.key === "Enter") {
+    // Candidate selection belongs to the IME, including browsers that report it as key code 229.
+    if (event.isComposing || event.keyCode === 229) return;
+    event.preventDefault();
+    void runShellCommand();
+  }
+});
 
 /**
  * The sheet that is up, if one is: the activity detail and the clean receipt are dialogs drawn over the
@@ -16633,6 +16802,12 @@ function connect() {
     } else if (payload.type === "card-links") {
       manualLinks = payload.cardLinks || [];
       scheduleArrows();
+    } else if (payload.type === "stickers") {
+      const record = byId.get(payload.id);
+      if (record && Array.isArray(payload.stickers)) {
+        record.data.stickers = payload.stickers;
+        cardStickers.paint(record.head);
+      }
     } else if (payload.type === "move") {
       const record = byId.get(payload.id);
       if (record && payload.rect) placeCard(record, payload.rect);
@@ -16686,7 +16861,21 @@ function connect() {
 }
 
 const BOARD_START = () => {
-  applyView();
+  for (const surface of ["desktop", "mobile"]) {
+    watchUiScale(surface, value => {
+      const select = cfgTree.querySelector(`[data-ui-scale="${surface}"]`);
+      if (select) select.value = value;
+      if (surface === "desktop") {
+        const scale = Number(value) / 100;
+        document.documentElement.style.setProperty("--board-ui-scale", String(scale));
+        setCoordinateScale(scale);
+        setMobileViewport();
+        closeHeaderMenus();
+        window.dispatchEvent(new Event("desktop-ui-scale-change"));
+        applyView();
+      }
+    });
+  }
   updateEmpty();
   paintRuntime();
   connect();

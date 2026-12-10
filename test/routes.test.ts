@@ -1389,6 +1389,51 @@ describe("routes", { concurrency: 8 }, () => {
 		}
 	});
 
+	test("threads and notes keep independent sticker sets without changing their layout", async () => {
+		const folder = mkdtempSync(join(tmpdir(), "pi-studio-stickers-"));
+		let daemon = await boot(folder);
+		try {
+			const board = JSON.parse((await post(daemon, "/workspace", { folder })).body).board;
+			const note = JSON.parse((await postTo(daemon, board.id, "/card/note", { markdown: "Remember me" })).body).cardId;
+			const created = await postTo(daemon, board.id, "/thread", { title: "Follow up" });
+			assert.equal(created.status, 200, created.body);
+			const { threadId: thread } = JSON.parse(created.body);
+			const setSticker = (cardId: string, sticker: string, enabled: boolean) =>
+				postTo(daemon, board.id, "/card/sticker", { cardId, sticker, enabled });
+			const state = async () => JSON.parse((await get(daemon, `/state?token=${daemon.token}&workspace=${board.id}`)).body).cards as any[];
+			const rect = { x: 7, y: 8, w: 340, h: 220 };
+			assert.equal((await postTo(daemon, board.id, "/layout", { cardId: note, rect })).status, 200);
+			assert.deepEqual(JSON.parse((await setSticker(note, "test", true)).body).stickers, ["test"]);
+			assert.deepEqual(JSON.parse((await setSticker(note, "star", true)).body).stickers, ["test", "star"]);
+			assert.deepEqual(JSON.parse((await setSticker(note, "test", true)).body).stickers, ["test", "star"]);
+			assert.equal((await setSticker(note, "unknown", true)).status, 400);
+			assert.equal((await setSticker("missing", "merge", true)).status, 404);
+			assert.equal((await setSticker(thread, "merge", true)).status, 200);
+			assert.deepEqual((await state()).find(card => card.id === note).rect, rect);
+			const file = join(folder, ".pi-studio", "board.json");
+			let saved;
+			for (let tries = 0; tries < 60 && !saved?.threads?.find((card: any) => card.id === thread)?.stickers; tries++) {
+				if (existsSync(file)) saved = JSON.parse(readFileSync(file, "utf8"));
+				if (!saved?.threads?.find((card: any) => card.id === thread)?.stickers) await new Promise(done => setTimeout(done, 50));
+			}
+			assert.deepEqual(saved?.threads?.find((card: any) => card.id === thread)?.stickers, ["merge"]);
+			assert.deepEqual(saved?.cards?.find((card: any) => card.id === note)?.stickers, ["test", "star"]);
+			const stopped = new Promise(done => daemon.child.once("close", done));
+			daemon.child.kill();
+			await stopped;
+			daemon = await boot(folder);
+			const restored = await state();
+			assert.deepEqual(restored.find(card => card.id === note).stickers, ["test", "star"]);
+			assert.deepEqual(restored.find(card => card.id === thread).stickers, ["merge"]);
+			assert.deepEqual(JSON.parse((await setSticker(note, "test", false)).body).stickers, ["star"]);
+			assert.deepEqual(JSON.parse((await setSticker(note, "star", false)).body).stickers, []);
+			assert.equal((await state()).find(card => card.id === note).stickers, undefined);
+		} finally {
+			daemon.child.kill();
+			await removeTree(folder);
+		}
+	});
+
 	test("a note whose chart fence is not JSON answers with a report naming the fault", async () => {
 		const folder = mkdtempSync(join(tmpdir(), "pi-studio-note-report-"));
 		const daemon = await boot(folder);
@@ -2336,6 +2381,61 @@ describe("routes", { concurrency: 8 }, () => {
 			assert.equal(cut.output, "");
 			assert.equal(cut.error, undefined);
 		} finally {
+			daemon.child.kill();
+			for (const gone of [stateHome, folder, stub.root]) await removeTree(gone);
+		}
+	});
+
+	test("a running caller's card names only its open thread waits", async () => {
+		const stateHome = mkdtempSync(join(tmpdir(), "pi-studio-visible-wait-"));
+		const folder = mkdtempSync(join(tmpdir(), "pi-studio-visible-wait-work-"));
+		const stub = stubPi(mkdtempSync(join(tmpdir(), "pi-studio-stub-pi-")));
+		const daemon = await bootWithModel(stateHome, stub.root);
+		const cancel = new AbortController();
+		let live: Awaited<ReturnType<typeof watching>> | undefined;
+		try {
+			const board = JSON.parse((await post(daemon, "/workspace", { folder })).body).board;
+			const parent = JSON.parse((await postTo(daemon, board.id, "/thread", { title: "Parent" })).body).threadId;
+			live = await watching(daemon, board.id);
+			writeFileSync(join(dirname(stub.envFile), "hold"), "1");
+			assert.equal((await postTo(daemon, board.id, "/message", { cardId: parent, text: "hold" })).status, 200);
+			const caller = await childEnvOf(daemon, stub.envFile);
+			assert.equal(caller.thread, parent);
+			assert.equal((await live.until(parent, (card) => card.status === "sent")).waitingOn, undefined);
+
+			const spawned = postAs(daemon, caller.token, board.id, "/thread/spawn", { title: "Review", task: "hold", timeoutSeconds: 30 });
+			const shown = await live.until(parent, (card) => card.waitingOn?.length === 1);
+			const child = shown.waitingOn[0].id;
+			assert.deepEqual(shown.waitingOn, [{ id: child, title: "Review", child: true }]);
+			await live.until(child, (card) => card.status === "sent");
+
+			const peer = JSON.parse((await postTo(daemon, board.id, "/thread", { title: "Peer" })).body).threadId;
+			assert.equal((await postTo(daemon, board.id, "/message", { cardId: peer, text: "hold" })).status, 200);
+			await live.until(peer, (card) => card.status === "sent");
+			const timed = postAs(daemon, caller.token, board.id, "/thread/wait", { threadId: peer, timeoutSeconds: 1 });
+			const both = await live.until(parent, (card) => card.waitingOn?.length === 2);
+			assert.deepEqual(both.waitingOn[1], { id: peer, title: "Peer", child: false });
+			assert.equal(JSON.parse((await timed).body).status, "timeout");
+			await live.until(parent, (card) => card.waitingOn?.length === 1);
+			assert.equal(live.card(peer).status, "sent");
+
+			const query = new URLSearchParams({ workspace: board.id, token: caller.token });
+			const aborted = fetch(`${daemon.base}/thread/wait?${query}`, {
+				method: "POST", headers: { "content-type": "application/json" },
+				body: JSON.stringify({ threadId: peer, timeoutSeconds: 30 }), signal: cancel.signal,
+			}).then((response) => response.text()).catch((error) => error.name);
+			await live.until(parent, (card) => card.waitingOn?.length === 2);
+			cancel.abort();
+			assert.equal(await aborted, "AbortError");
+			await live.until(parent, (card) => card.waitingOn?.length === 1);
+			assert.equal(live.card(peer).status, "sent");
+
+			assert.equal((await postTo(daemon, board.id, "/kill", { cardId: child })).status, 200);
+			assert.equal((await spawned).status, 200);
+			await live.until(parent, (card) => card.status === "sent" && !card.waitingOn);
+		} finally {
+			cancel.abort();
+			live?.stop();
 			daemon.child.kill();
 			for (const gone of [stateHome, folder, stub.root]) await removeTree(gone);
 		}

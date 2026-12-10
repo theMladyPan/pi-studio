@@ -23,6 +23,7 @@
 import { bindDragHeight, createSlidingDrawer, setTermHeight } from "./drawer-common.js";
 // How the terminal's face reads its scoped role: the stack is a token, the size is the shell's own.
 import { tokensFor } from "./styles/resolve-tokens.js";
+import { uiHeight, uiPx } from "./ui-coordinates.js";
 
 export function createTerminalDrawer({ workspace, typingSomewhere }) {
   const drawer = document.getElementById("termDrawer");
@@ -44,7 +45,7 @@ export function createTerminalDrawer({ workspace, typingSomewhere }) {
   // Drag handle, the rail grip on its side: press on the top edge, drag up or down, and the
   // drawer follows the cursor. The observer on the host refits the shell as it grows, so no
   // size is told to the daemon here the way it is at connect.
-  bindDragHeight(grip, { bodyClass: "term-resizing", resolvePx: (event) => setTermHeight(window.innerHeight - event.clientY) });
+  bindDragHeight(grip, { bodyClass: "term-resizing", resolvePx: (event) => setTermHeight(uiHeight() - uiPx(event.clientY)) });
 
   /** The bar names the board the way a human knows it, as the git drawer's bar does. */
   function setName(name) {

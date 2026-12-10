@@ -11,7 +11,7 @@ import { createServer as createHttpsServer } from "node:https";
 import type { Duplex } from "node:stream";
 import { spawn } from "node:child_process";
 import { INSTANCE, STATE_DIR, STATE_FILE, buildHash, readJsonFile, writeJsonFile } from "./paths.ts";
-import { createSession, endSession, hasSession, passwordIsSet, reloadLoginState, sessionCookie, token, unlockLockSecondsLeft, verifyMasterPassword } from "./login.ts";
+import { activeSessionKey, createSession, endSession, hasSession, passwordIsSet, reloadLoginState, sessionCookie, token, unlockLockSecondsLeft, verifyMasterPassword } from "./login.ts";
 import { MAX_PASSWORD_CHARS, UNLOCK_BODY_BYTES } from "./limits.ts";
 import { createDictationRelay } from "./dictation.ts";
 import type { DictationConnector } from "./dictation.ts";
@@ -35,20 +35,21 @@ import { onBoardStatus, onStatus } from "./routes/board/status.ts";
 import { onAnswer, onAsk, onPause } from "./routes/board/answer.ts";
 import { onMessage, onMessageDrop, onMessageEdit } from "./routes/board/message.ts";
 import { onDrop } from "./routes/board/drop.ts";
-import { onCompact, onConfig, onLayout, onModel, onThinking } from "./routes/board/config.ts";
+import { onCompact, onConfig, onLayout, onModel, onSticker, onThinking } from "./routes/board/config.ts";
 import { onPrompt, onPromptWrite, onPrompts, onWorkspacePrompt, onWorkspacePromptWrite } from "./routes/board/prompts.ts";
 import { flowDiagrams } from "./flow-diagrams.ts";
 import { onSkill } from "./routes/board/skill.ts";
 import { onCardPdf } from "./routes/board/pdf.ts";
 import { onClean, onCleanClosed, onClose, onDuplicate, onFragmentRemove, onFragments, onKill, onNew, onReopen, onRemove, onRemovePreview, onStop, onThreadCollect, onUndo } from "./routes/board/lifecycle.ts";
 import { onShell } from "./routes/board/shell.ts";
-import { onGitInit, onGitMsg, onGitPage } from "./routes/gitgraph.ts";
+import { onGitInit, onGitMsg, onGitPage, onMobileGitChanges } from "./routes/gitgraph.ts";
 import { onPluginRegistry, onPluginReload, onVisualFile, onVisualPanels, onVisualRequest, VISUAL_PREFIX } from "./routes/plugins.ts";
 import { onKontainerAction, onKontainerDetail, onKontainerDf, onKontainerEvents, onKontainerState, onKontainerStats } from "./routes/kontainer.ts";
 import { onCommand } from "./routes/board/command.ts";
 import { onSourceControlCommit, onSourceControlConflict, onSourceControlContinue, onSourceControlDiff, onSourceControlDiscard, onSourceControlDiscardPreview, onSourceControlFileAtHead, onSourceControlIgnore, onSourceControlMessage, onSourceControlResolve, onSourceControlStage, onSourceControlStatus, onSourceControlUnstage } from "./routes/board/source-control.ts";
 import { attachTerminal, stopAllTerminals, terminalSize } from "./terminal.ts";
 import { logPluginLine, tapDaemon } from "./logs.ts";
+import { startAgentScratchSweep } from "./agent-scratch.ts";
 import { onLog, onLogs, onLogsStream } from "./routes/logs.ts";
 import { startPlugins, stopPlugins } from "./plugins/manager.ts";
 import { createPluginService } from "./plugins/service.ts";
@@ -121,7 +122,8 @@ export function threadRefusal(caller, method, pathname, workspace) {
  */
 export function callerFor(askedToken, cookieHeader) {
 	if (askedToken) return callerOf(askedToken);
-	return hasSession(cookieHeader) ? { human: true, via: "cookie" } : null;
+	const sessionKey = activeSessionKey(cookieHeader);
+	return sessionKey ? { human: true, via: "cookie", sessionKey } : null;
 }
 
 
@@ -184,6 +186,20 @@ export function sameOriginRequest(headers) {
 
 
 
+// An open board stream has already passed authentication. Keep its close callback under the
+// credential that opened it so logout can cut off delivery without touching other subscribers.
+const boardStreamsBySession = new Map<string, Set<() => void>>();
+
+function trackBoardStream(sessionKey: string | undefined, close: () => void) {
+	if (!sessionKey) return;
+	let streams = boardStreamsBySession.get(sessionKey);
+	if (!streams) boardStreamsBySession.set(sessionKey, streams = new Set());
+	streams.add(close);
+	return () => {
+		if (streams.delete(close) && !streams.size) boardStreamsBySession.delete(sessionKey);
+	};
+}
+
 /** Upgrade one live request to a WebSocket before it can join a board or the welcome stream. */
 function startLiveStream(req, socket, head) {
 	let url;
@@ -244,9 +260,11 @@ function startLiveStream(req, socket, head) {
 	}
 	const keepAlive = setInterval(() => client.ping(), 20_000);
 	if (typeof keepAlive.unref === "function") keepAlive.unref();
+	const untrack = trackBoardStream(caller.sessionKey, () => client.close());
 	const forget = () => {
 		clearInterval(keepAlive);
 		board.clients.delete(client);
+		untrack?.();
 	};
 	client.onClose = forget;
 	send(new Set([client]), {
@@ -452,9 +470,16 @@ function requestHandler(req, res) {
 				serveStatic(res, url.pathname.slice(1), "text/css; charset=utf-8");
 				return;
 			}
-			// A workspace's board is the same page for every folder; the id in the path tells it which.
+			// Use the browser's mobile signals only for links without an explicit view.
 			if (/^\/w\/[0-9a-f]{6,64}\/?$/.test(url.pathname)) {
-				serveStatic(res, "index.html", "text/html; charset=utf-8");
+				const view = url.searchParams.get("view");
+				const mobileBrowser = req.headers["sec-ch-ua-mobile"] === "?1" ||
+					/\b(?:Android|iPhone|iPad|iPod|Mobile)\b/i.test(req.headers["user-agent"] ?? "");
+				const mobile = view === "mobile" || (view !== "classic" && mobileBrowser);
+				serveStatic(res, mobile ? "mobile-board.html" : "index.html", "text/html; charset=utf-8", {
+					Vary: "User-Agent, Sec-CH-UA-Mobile",
+					...(mobile ? { "Referrer-Policy": "no-referrer" } : {}),
+				});
 				return;
 			}
 			// The Git Graph page and its own client modules are here rather than behind the caller check for one
@@ -546,7 +571,10 @@ function requestHandler(req, res) {
 		}
 		if (req.method === "POST" && url.pathname === "/logout") {
 			req.resume();
-			endSession(req.headers.cookie);
+			const sessionKey = endSession(req.headers.cookie);
+			if (sessionKey) {
+				for (const close of boardStreamsBySession.get(sessionKey) ?? []) close();
+			}
 			res.writeHead(200, { "Content-Type": "application/json", "Cache-Control": "no-store", "Set-Cookie": sessionCookie("", req.headers["x-forwarded-proto"], servedTlsOf(req)) });
 			res.end("{}");
 			return;
@@ -557,9 +585,10 @@ function requestHandler(req, res) {
 		// fallback for a proxy that does not carry the upgrade. Browsers use it only when the
 		// WebSocket cannot open, and through HTTPS it still multiplexes over the one connection.
 		if (req.method === "GET" && url.pathname === "/events") {
-			res.writeHead(200, { "Content-Type": "text/event-stream", "Cache-Control": "no-store", Connection: "keep-alive" });
+			const headers = { "Content-Type": "text/event-stream", "Cache-Control": "no-store", Connection: "keep-alive" };
 			const scope = url.searchParams.get("scope");
 			if (scope === "welcome") {
+				res.writeHead(200, headers);
 				send(new Set([res]), { type: "workspaces", workspaces: workspaceList().map(describeWorkspace) });
 				welcomeClients.add(res);
 				const keepAlive = setInterval(() => res.write(": ping\n\n"), 20_000);
@@ -573,6 +602,7 @@ function requestHandler(req, res) {
 			}
 			const board = boardFrom(url, res);
 			if (!board) return;
+			res.writeHead(200, headers);
 			send(new Set([res]), {
 				type: "snapshot",
 				cards: cardsFor(board),
@@ -583,9 +613,14 @@ function requestHandler(req, res) {
 			});
 			board.clients.add(res);
 			const keepAlive = setInterval(() => res.write(": ping\n\n"), 20_000);
+			const untrack = trackBoardStream(caller.sessionKey, () => {
+				forget();
+				res.end();
+			});
 			const forget = () => {
 				clearInterval(keepAlive);
 				board.clients.delete(res);
+				untrack?.();
 			};
 			req.on("close", forget);
 			res.on("error", forget);
@@ -876,6 +911,12 @@ function requestHandler(req, res) {
 			onLogs(res);
 			return;
 		}
+		if (req.method === "GET" && url.pathname === "/git/mobile-changes") {
+			const board = boardFrom(url, res);
+			if (!board) return;
+			await onMobileGitChanges(req, res, board);
+			return;
+		}
 		// The three globals the Git Graph page reads before it draws, and whether it may draw at all. It is
 		// behind the caller check and the workspace check like `/state`, because what it hands out is a path
 		// on this machine and the repositories the page is then allowed to read.
@@ -1042,6 +1083,7 @@ function requestHandler(req, res) {
 				"/message/edit": onMessageEdit,
 				"/message/drop": onMessageDrop,
 				"/layout": onLayout,
+				"/card/sticker": onSticker,
 				"/close": onClose,
 				// Duplicating a card makes a thread or a card, which is the human's press alone, so it
 				// is not in THREAD_ROUTES either.
@@ -1074,6 +1116,7 @@ function requestHandler(req, res) {
 				// One message from the Git Graph page, answered with the replies it earned. Not in THREAD_ROUTES:
 				// this route runs git in the human's checkouts, and a child reports in its last message instead.
 				"/git/msg": onGitMsg,
+				"/git/mobile-changes": onMobileGitChanges,
 				// Source control actions are not in THREAD_ROUTES: a child reports in
 				// its last message instead of staging or committing in the human's checkout.
 				"/source-control/stage": onSourceControlStage,
@@ -1175,7 +1218,8 @@ function startDictationStream(req: IncomingMessage, socket: Duplex, head: Buffer
 		return rejectUpgrade(socket, 403, "cross-site request");
 	}
 	const workspace = url.searchParams.get("workspace") ?? "";
-	if (url.searchParams.size !== 1 || !url.searchParams.has("workspace")) return rejectUpgrade(socket, 400, "expected one workspace");
+	const keys = [...url.searchParams.keys()];
+	if (keys.length > 2 || url.searchParams.getAll("workspace").length !== 1 || keys.some((key) => key !== "workspace" && key !== "languages") || url.searchParams.getAll("languages").length > 1) return rejectUpgrade(socket, 400, "unexpected dictation query");
 	if (!workspaceById(workspace)) return rejectUpgrade(socket, 409, "no such workspace");
 	dictation.attach(req, socket, head);
 }
@@ -1473,6 +1517,7 @@ export function start({ connectDictation }: { connectDictation?: DictationConnec
 		stopping = true;
 		dictation.stop();
 		stopAllTerminals();
+		for (const board of boards.values()) for (const child of board.children.values()) child.kill("SIGKILL");
 		void stopPluginsOnExit().finally(() => process.exit(0));
 	};
 	process.on("SIGTERM", stop);
@@ -1491,6 +1536,7 @@ export function start({ connectDictation }: { connectDictation?: DictationConnec
 		wantedPort = lastPort();
 	}
 	startListening(wantedPort, hosts);
+	startAgentScratchSweep();
 	// The plugins the human registered start after the socket is open, so a plugin that never answers its
 	// handshake delays nothing the human is waiting for. Each start is its own: one that fails is a line
 	// on stderr and the rest of the roster runs. Nothing is started before this call, and nothing here

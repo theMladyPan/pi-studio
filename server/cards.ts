@@ -16,8 +16,9 @@ import { activeConfig } from "./workspaces.ts";
 import { dictationAvailable } from "./dictation.ts";
 import { scheduleSave } from "./store.ts";
 import { randomUUID } from "node:crypto";
-import { finished } from "./waiters.ts";
+import { finished, threadWaitTargets } from "./waiters.ts";
 import type { ThreadCard } from "./types.ts";
+import { retireAgentScratch } from "./agent-scratch.ts";
 
 
 
@@ -98,12 +99,19 @@ export function cardFor(thread, board = null): ThreadCard {
 	};
 	if (thread.rect) card.rect = thread.rect;
 	if (thread.mini) card.mini = true;
+	if (thread.stickers?.length) card.stickers = thread.stickers;
 	// The client cascades a card under the one its reply was asked on, and a note can be that one.
 	if (thread.threadRoot) card.threadRoot = thread.threadRoot;
 	// Where this card sits in the work: the threads and cards a spawning thread named as its
 	// predecessors. The board draws one arrow per id, which is the visible reason it is here.
 	if (thread.after?.length) card.after = thread.after;
 	if (thread.parentThread) card.parentThread = thread.parentThread;
+	if (thread.status === "running") {
+		const targets = threadWaitTargets(thread);
+		if (targets.length) card.waitingOn = targets.map((target) => ({
+			id: target.id, title: target.title, child: target.parentThread === thread.id,
+		}));
+	}
 	if (thread.mode) card.mode = thread.mode;
 	// A mode reaches a thread when its process starts, so a change made while a run is going lands on the
 	// next message. The card names the mode the run in flight is actually following, and the head says the
@@ -176,6 +184,7 @@ export function plainCardFor(card, board = null) {
 	if (Array.isArray(card.after) && card.after.length) shown.after = card.after;
 	if (typeof card.size === "string") shown.size = card.size;
 	if (card.pinned) shown.pinned = true;
+	if (card.type === "note" && card.stickers?.length) shown.stickers = card.stickers;
 	if (card.threadRoot) shown.threadRoot = card.threadRoot;
 	if (card.ownerThread) shown.ownerThread = card.ownerThread;
 	// The card carries the runtime of whoever answers it, so the composer's pickers can name and change
@@ -302,6 +311,7 @@ export function cleanBoard(board) {
 		board.threads.delete(thread.id);
 		board.children.get(thread.id)?.kill("SIGKILL");
 		board.children.delete(thread.id);
+		retireAgentScratch(thread.id);
 	}
 	const trees = sweepTrees(board);
 	for (const card of board.cards.values()) {
@@ -338,6 +348,7 @@ export function clearBoard(board) {
 		board.children.get(thread.id)?.kill("SIGKILL");
 		board.children.delete(thread.id);
 		board.threads.delete(thread.id);
+		retireAgentScratch(thread.id);
 	}
 	board.cards.clear();
 	board.cardLinks = [];

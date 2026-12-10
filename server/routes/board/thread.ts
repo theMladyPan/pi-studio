@@ -5,12 +5,12 @@
 import { answer, fail, readJson } from "../../http.ts";
 import { randomUUID } from "node:crypto";
 import { MAX_TITLE_CHARS, SPAWN_REPLY_CHARS, SPAWN_TIMEOUT_MS } from "../../limits.ts";
-import { whenFinished } from "../../waiters.ts";
+import { holdThreadWait, whenFinished } from "../../waiters.ts";
 import { WORK_TYPES } from "../../worktrees/make.ts";
 import { runtimeDefaults } from "../../workspaces.ts";
 import { card, update } from "../../bus.ts";
 import { cardFor } from "../../cards.ts";
-import { cleanRect, MAX_THREADS } from "../../store.ts";
+import { cleanRect, MAX_THREADS, scheduleSave } from "../../store.ts";
 import { join } from "node:path";
 import { homeCard } from "./message.ts";
 import { ROLE_NAMES, ROLE_THINKING, roleSystemPrompt } from "../../child/roles.ts";
@@ -190,6 +190,16 @@ export async function threadOnBoard(board, body, caller = { human: true }) {
 
 
 
+function publishThreadWait(board, caller, target) {
+	const thread = caller.human ? undefined : caller.thread;
+	if (thread?.status !== "running") return () => {};
+	const release = holdThreadWait(thread, target);
+	update(board, thread);
+	return () => {
+		if (release()) update(board, thread);
+	};
+}
+
 /**
  * Create a thread and run it to the end in the same request. This is what the `board_thread` tool
  * calls: a child that only judged something answers here, and its answer is the tool's result.
@@ -223,28 +233,31 @@ export async function onThreadSpawn(req, res, board, caller = { human: true }) {
 		}
 	}, 30_000);
 	keep.unref?.();
-	let gone = false;
+	const release = publishThreadWait(board, caller, thread);
 	res.on("close", () => {
 		if (res.writableFinished) return;
-		gone = true;
-		// The master stopped waiting — a stop button, a killed parent — so the child it started has no
-		// reader left. It is ended here rather than left to spend its timeout.
+		release();
+		clearInterval(keep);
+		// No reader remains for this child, so end it instead of leaving it to spend its timeout.
 		killChild(board, thread);
 	});
-	const result = await runSpawn(
-		board,
-		thread,
-		task,
-		{
-			timeoutMs: Number.isFinite(seconds) && seconds > 0 ? Math.min(seconds, 3600) * 1000 : SPAWN_TIMEOUT_MS,
-			maxTurns: Number(body.maxTurns) > 0 ? Number(body.maxTurns) : 0,
-			maxCostUsd: Number(body.maxCostUsd) > 0 ? Number(body.maxCostUsd) : 0,
-		},
-		killChild,
-	);
-	clearInterval(keep);
-	if (gone || res.writableEnded) return;
-	res.end(JSON.stringify(result));
+	try {
+		const result = await runSpawn(
+			board,
+			thread,
+			task,
+			{
+				timeoutMs: Number.isFinite(seconds) && seconds > 0 ? Math.min(seconds, 3600) * 1000 : SPAWN_TIMEOUT_MS,
+				maxTurns: Number(body.maxTurns) > 0 ? Number(body.maxTurns) : 0,
+				maxCostUsd: Number(body.maxCostUsd) > 0 ? Number(body.maxCostUsd) : 0,
+			},
+			killChild,
+		);
+		if (!res.destroyed && !res.writableEnded) res.end(JSON.stringify(result));
+	} finally {
+		clearInterval(keep);
+		release();
+	}
 }
 
 
@@ -328,25 +341,27 @@ export async function onThreadWait(req, res, board, caller = { human: true }) {
 		}
 	}, 30_000);
 	keep.unref?.();
-	let gone = false;
-	res.on("close", () => {
-		if (res.writableFinished) return;
-		gone = true;
-		// The waiter left: the thread it waited on keeps running, and nobody is left to tell.
-	});
-	// The waiter registers before the first await, so a settle sailing past between the status check
-	// and the wait cannot be missed: between the two no other code runs.
-	const ended = whenFinished(thread);
+	const observer = new AbortController();
+	res.on("close", () => observer.abort());
+	// Register before yielding so a settle between the status check and the wait cannot be missed.
+	const ended = whenFinished(thread, observer.signal);
+	const release = publishThreadWait(board, caller, thread);
 	let timer;
-	const lapsed = new Promise((resolve) => {
-		timer = setTimeout(() => resolve(true), timeoutMs);
-		timer.unref?.();
-	});
-	const timedOut = await Promise.race([ended.then(() => false), lapsed]);
-	clearTimeout(timer);
-	clearInterval(keep);
-	if (gone || res.writableEnded || res.destroyed) return;
-	res.end(JSON.stringify(waitOutcome(thread, timedOut, Date.now() - started)));
+	try {
+		const lapsed = new Promise((resolve) => {
+			timer = setTimeout(() => resolve(true), timeoutMs);
+			timer.unref?.();
+		});
+		const timedOut = await Promise.race([ended.then(() => false), lapsed]);
+		if (!res.destroyed && !res.writableEnded) {
+			res.end(JSON.stringify(waitOutcome(thread, timedOut, Date.now() - started)));
+		}
+	} finally {
+		observer.abort();
+		clearTimeout(timer);
+		clearInterval(keep);
+		release();
+	}
 }
 
 
@@ -475,6 +490,12 @@ export function anchorOf(board, threadId) {
 	return homeCard(board, thread)?.id ?? threadId;
 }
 
+/** Mobile's threadOnly setting accepts an exact live thread ID, never a card-owner alias. */
+export function liveThreadById(board, id) {
+	const thread = board.threads.get(id);
+	return thread && thread.status !== "dead" ? thread : undefined;
+}
+
 /**
  * What a thread is for. A mode is chosen by the human and only on a thread they started: a spawned
  * thread's role is what it is for, and two answers to that question is one too many.
@@ -485,8 +506,9 @@ export async function onMode(req, res, board) {
 	const mode = field(body.mode, 20);
 	if (!MODE_NAMES.includes(mode)) return void fail(res, 400, `a mode is one of ${MODE_NAMES.join(", ")}`);
 	if (mode !== "agent" && !promptText("modes", mode)) return void fail(res, 409, `mode prompt missing: prompts/modes/${mode}.md`);
-	const thread = threadForRuntime(board, body.cardId);
-	if (!thread) return void fail(res, 409, "no such thread");
+	const threadOnly = body.threadOnly === true;
+	const thread = threadOnly ? liveThreadById(board, body.cardId) : threadForRuntime(board, body.cardId);
+	if (!thread) return void fail(res, 409, threadOnly ? "no live thread with that id" : "no such thread");
 	if (thread.parentThread) return void fail(res, 409, "a spawned thread takes a role, not a mode");
 	thread.mode = mode;
 	// A path belongs to a boss: leaving one behind on an agent would be a flow nothing is following.
@@ -501,6 +523,7 @@ export async function onMode(req, res, board) {
 		thread.pathChosenBy = boardPath ? "board" : "auto";
 	}
 	update(board, thread);
+	scheduleSave(board);
 	answer(res, 200, { card: cardFor(thread, board) });
 }
 

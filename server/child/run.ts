@@ -11,7 +11,7 @@ import { ensureWorktree, shortId, workdirOf } from "../worktrees/make.ts";
 import { handleChildLine, thinkingRuns } from "../thought.ts";
 import { homeCard } from "../routes/board/message.ts";
 import { childBaseUrl } from "../main.ts";
-import { cardFor, plainCardFor, promptImages, threadError } from "../cards.ts";
+import { cardFor, plainCardFor, promptImages, threadError, thumbImages } from "../cards.ts";
 import { StringDecoder } from "node:string_decoder";
 import { lastLine, transientFailure } from "./describe.ts";
 import { nameThread, titleFromRequest } from "../worktrees/name.ts";
@@ -28,6 +28,7 @@ import { randomToken } from "../paths.ts";
 import { join } from "node:path";
 import { sessionFile } from "../session.ts";
 import { scheduleSave } from "../store.ts";
+import { agentScratch, isolateAgentProcessGroup } from "../agent-scratch.ts";
 
 // A fresh child used only for standalone commands can have a session ID but no saved session.
 const commandOnlyChildren = new WeakSet();
@@ -69,15 +70,22 @@ export function ensureChild(board, thread) {
 	// What this board asks of a card. The bridge reads these two, because a tool description is read at the
 	// moment a model decides whether to call the tool, which is where a frequency rule earns its keep.
 	const cards = cardSettings(board.config);
-	const child = spawn(cli.command, [...cli.args, ...childArgv(board, thread)], {
+	const scratch = agentScratch().prepare(thread.id);
+	const child = spawn(cli.command, [...cli.args, ...childArgv(board, thread, scratch)], {
 		// A thread with a tree works in it: the child's whole notion of `here` is its own branch.
 		cwd: workdirOf(board, thread),
 		shell: false,
+		// On POSIX, the group can still be checked after Pi exits if one of its tools outlives it.
+		detached: isolateAgentProcessGroup,
 		stdio: ["pipe", "pipe", "pipe"],
 		// The bridge reads these: where the board is, what it may write to, whose card it is, and what the
 		// board wants of a card.
 		env: {
 			...process.env,
+			TMPDIR: scratch.tmp,
+			TMP: scratch.tmp,
+			TEMP: scratch.tmp,
+			PI_STUDIO_LARGE_TMP: scratch.large,
 			PI_STUDIO_URL: childBaseUrl(),
 			// Its own token, not the daemon's: the daemon then knows which thread is calling instead of
 			// trusting a field the caller wrote, and a child reaches only the routes a child may use.
@@ -128,6 +136,7 @@ export function ensureChild(board, thread) {
 		threadError(board, thread, `child failed to start: ${error.message}`);
 	});
 	child.on("close", (code, signal) => {
+		scratch.closed();
 		flushCommands(child, `the child exited before it answered the command (${signal ?? code})`);
 		if (!mine()) return;
 		board.children.delete(thread.id);
@@ -149,6 +158,13 @@ export function ensureChild(board, thread) {
 		logChild(thread.id, said ? `${reason}: ${said}` : reason, "error", { exit: signal ?? code ?? "no code" });
 		threadError(board, thread, said ? `${reason}: ${said}` : reason);
 	});
+	try {
+		scratch.launched(child.pid);
+	} catch (error) {
+		// A failed lease write leaves the pending marker in place, so the sweeper cannot race this process.
+		child.kill("SIGKILL");
+		throw error;
+	}
 	// RPC mode emits no session header, so get_state is the only place a session id can come from.
 	child.stdin.write(`${JSON.stringify({ id: "session", type: "get_state" })}\n`);
 	return child;
@@ -277,6 +293,9 @@ export function retryRun(board, thread, failed, whenSpent) {
 	const wait = RETRY_DELAY_MS[Math.min(pending.attempts, RETRY_DELAY_MS.length) - 1];
 	failed.status = "sent";
 	failed.error = `provider error — sending the message again (${pending.attempts} of ${RETRY_LIMIT})`;
+	// The failed attempt is not kept for the retry, the way `afterMessage` keeps no failed
+	// text for it: the resend says it again, and both on the timeline would read twice.
+	dropFailedTimelineEntry(thread, failed);
 	thread.status = "running";
 	update(board, thread);
 	pending.timer = setTimeout(() => {
@@ -361,6 +380,9 @@ export function beginRun(board, thread, target: { turn: number; cardId?: string 
 	thread.streamInterim = [];
 	thread.streamLast = "";
 	thread.streamParts = new Map();
+	// The next message gets an entry of its own. The timeline itself is kept, though: a
+	// retry answers the same turn again, and the entries before it are its history.
+	clearTimelineAssistant(thread);
 	thinkingRuns.delete(thread);
 	update(board, thread);
 }
@@ -436,6 +458,117 @@ export function runText(thread) {
 		interim: thread.streamInterim ?? [],
 		reply: [thread.streamLast ?? "", arriving].filter((part) => part).join("\n\n"),
 	};
+}
+
+
+/**
+ * The assistant entry still streaming, kept off the thread itself for the same reason as the
+ * flush timers below: it is the entry object inside the turn's timeline, and `/state`
+ * serialises whole threads. One entry per assistant message, so a message that was streamed
+ * and then reconciled at `turn_end` is one entry, never the same words twice.
+ */
+export const activeTimelineEntry = new WeakMap();
+
+
+/**
+ * The assistant entry a failed `turn_end` left on its turn, keyed by that turn: a retry (the
+ * daemon's own, or pi's) drops exactly this entry, never the newest one that happens to read
+ * the same. A failed message with no text tracked no entry, so a textless failure leaves the
+ * earlier answer it retained alone. Kept off the thread like `activeTimelineEntry` above.
+ */
+export const failedTimelineEntry = new WeakMap();
+
+
+/**
+ * The timeline entry for the message now streaming, created at its first text and grown in
+ * place until `turn_end` reconciles it. Its text is this message's alone, never the retained
+ * final message (`streamLast`) still joined into the legacy `reply`, so a retained answer is
+ * not drawn again inside the message that follows it.
+ */
+export function timelineAssistant(thread, turn, text) {
+	if (!turn || typeof text !== "string" || !text.trim()) return null;
+	turn.timeline ??= [];
+	let entry = activeTimelineEntry.get(thread);
+	if (!entry || !turn.timeline.includes(entry)) {
+		entry = { kind: "assistant", text };
+		turn.timeline.push(entry);
+		activeTimelineEntry.set(thread, entry);
+	} else {
+		entry.text = text;
+	}
+	return entry;
+}
+
+
+/**
+ * The authoritative text of a finished message, in place of what streamed. A tool-calling
+ * message is marked `interim`; any other is the answer it says. An empty text leaves no
+ * entry, so a tool-only message draws no blank block. The entry is no longer the streaming
+ * one, whatever the text was.
+ */
+export function reconcileTimelineAssistant(thread, turn, text, interim) {
+	const said = String(text ?? "").trim();
+	const active = activeTimelineEntry.get(thread);
+	if (!turn) {
+		activeTimelineEntry.delete(thread);
+		return null;
+	}
+	if (!said) {
+		if (active && Array.isArray(turn.timeline)) {
+			const at = turn.timeline.indexOf(active);
+			if (at >= 0) turn.timeline.splice(at, 1);
+		}
+		activeTimelineEntry.delete(thread);
+		return null;
+	}
+	const entry = timelineAssistant(thread, turn, said);
+	if (!entry) return null;
+	entry.text = said;
+	if (interim) entry.interim = true;
+	else delete entry.interim;
+	activeTimelineEntry.delete(thread);
+	return entry;
+}
+
+
+/** The next message starts clean: whatever streamed last is not the one growing now. */
+export function clearTimelineAssistant(thread) {
+	activeTimelineEntry.delete(thread);
+}
+
+
+/** A steer that joined the run, in the order it arrived, beside the legacy `steers` field. */
+export function appendTimelineSteer(turn, steer) {
+	if (!turn || typeof steer?.text !== "string") return null;
+	turn.timeline ??= [];
+	const images = thumbImages(steer.images);
+	const entry = {
+		kind: "steer",
+		text: steer.text,
+		at: Number.isFinite(steer.at) ? steer.at : Date.now(),
+		...(images.length ? { images } : {}),
+	};
+	turn.timeline.push(entry);
+	return entry;
+}
+
+
+/**
+ * A failed attempt a retry is about to repeat takes its own entry with it: the exact entry
+ * its failed `turn_end` left (`failedTimelineEntry`), never one matched by its words. The
+ * retained legacy reply names that same failure, so it goes with the entry — left behind, it
+ * would read as the answer the moment the timeline emptied and the client fell back to it.
+ */
+export function dropFailedTimelineEntry(thread, turn) {
+	const entry = turn ? failedTimelineEntry.get(turn) : undefined;
+	if (turn) failedTimelineEntry.delete(turn);
+	if (!entry || !Array.isArray(turn?.timeline)) return false;
+	const at = turn.timeline.indexOf(entry);
+	if (at < 0) return false;
+	turn.timeline.splice(at, 1);
+	if (activeTimelineEntry.get(thread) === entry) activeTimelineEntry.delete(thread);
+	if (turn.reply === entry.text) turn.reply = "";
+	return true;
 }
 
 

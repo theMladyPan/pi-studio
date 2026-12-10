@@ -12,6 +12,28 @@
 /** Threads whose run is finished, and the resolvers waiting to hear it. */
 const settleWaiters = new Map();
 
+/** Open tool requests by caller and request identity. These waits never go on disk. */
+type WaitTarget = { id: string; title: string; parentThread?: string };
+const threadWaits = new WeakMap<object, Map<symbol, WaitTarget>>();
+
+export function holdThreadWait(caller: object, target: WaitTarget): () => boolean {
+	const waits = threadWaits.get(caller) ?? new Map();
+	const request = Symbol();
+	waits.set(request, target);
+	threadWaits.set(caller, waits);
+	return () => {
+		if (threadWaits.get(caller) !== waits || !waits.delete(request)) return false;
+		if (!waits.size) threadWaits.delete(caller);
+		return true;
+	};
+}
+
+export function threadWaitTargets(caller: object): WaitTarget[] {
+	const unique = new Map<string, WaitTarget>();
+	for (const target of threadWaits.get(caller)?.values() ?? []) unique.set(target.id, target);
+	return [...unique.values()];
+}
+
 /** Whoever waits for the child's own accounting, which arrives after the run settles. */
 const statsWaiters = new Map();
 
@@ -96,6 +118,7 @@ function settleActivity(thread, ended = null) {
 /** Wake whoever waits on this thread. Called where a run ends, never where one starts. */
 export function finished(thread, ended = null) {
 	settleActivity(thread, ended);
+	threadWaits.delete(thread);
 	const waiting = settleWaiters.get(thread.id);
 	if (!waiting) return;
 	settleWaiters.delete(thread.id);
@@ -104,11 +127,22 @@ export function finished(thread, ended = null) {
 
 
 
-export function whenFinished(thread) {
+export function whenFinished(thread, signal?: AbortSignal) {
 	return new Promise((resolve) => {
+		if (signal?.aborted) return resolve(undefined);
 		const waiting = settleWaiters.get(thread.id) ?? new Set();
-		waiting.add(resolve);
+		const wake = () => {
+			signal?.removeEventListener("abort", cancel);
+			resolve(undefined);
+		};
+		const cancel = () => {
+			waiting.delete(wake);
+			if (!waiting.size && settleWaiters.get(thread.id) === waiting) settleWaiters.delete(thread.id);
+			wake();
+		};
+		waiting.add(wake);
 		settleWaiters.set(thread.id, waiting);
+		signal?.addEventListener("abort", cancel, { once: true });
 	});
 }
 

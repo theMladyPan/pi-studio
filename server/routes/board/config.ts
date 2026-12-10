@@ -4,7 +4,7 @@
  * cards sit.
  */
 import { answer, fail, readJson } from "../../http.ts";
-import { field } from "./thread.ts";
+import { field, liveThreadById } from "./thread.ts";
 import { BUILTIN_TOOLS, CHILD_EXTENSIONS, THINKING_LEVELS, modelCatalog } from "../../models.ts";
 import { CARD_AUDIENCE, CARD_LEVELS, CARD_SHOWS, CARD_VERBOSITY } from "../../card-settings.ts";
 import { CHILD_INTEGRATION } from "../../integration.ts";
@@ -20,6 +20,7 @@ import { beginCompact, endCompact, whenCompacted } from "../../waiters.ts";
 import { homeCard, refreshOwned } from "./message.ts";
 import { cardFor, plainCardFor } from "../../cards.ts";
 import { join } from "node:path";
+import { isStickerKind } from "../../card-stickers.ts";
 
 
 
@@ -38,8 +39,11 @@ export async function onModel(req, res, board) {
 	if (models.length && !models.some((one) => one.provider === provider && one.model === model)) {
 		return void fail(res, 409, `${provider}/${model} is not a model this machine has`);
 	}
-	const thread = threadForRuntime(board, body.cardId);
+	// Resolve after the catalogue read: the thread may have ended while validation was in flight.
+	const threadOnly = body.threadOnly === true;
+	const thread = threadOnly ? liveThreadById(board, body.cardId) : threadForRuntime(board, body.cardId);
 	if (!thread || thread.status === "dead") {
+		if (threadOnly) return void fail(res, 409, "no live thread with that id");
 		// Nothing answers this card any more, so the choice belongs where the next child comes from.
 		board.config = { ...(board.config ?? {}), provider, model };
 		scheduleSave(board);
@@ -56,6 +60,7 @@ export async function onModel(req, res, board) {
 	}
 	update(board, thread);
 	refreshOwned(board, thread);
+	scheduleSave(board);
 	const home = thread.hidden ? homeCard(board, thread) : undefined;
 	answer(res, 200, { card: home ? plainCardFor(home, board) : cardFor(thread, board) });
 }
@@ -96,7 +101,7 @@ export async function onThinking(req, res, board) {
 export async function onCompact(req, res, board) {
 	const body = await readJson(req, res);
 	if (!body) return;
-	const thread = threadForRuntime(board, body.cardId);
+	const thread = body.threadOnly === true ? liveThreadById(board, body.cardId) : threadForRuntime(board, body.cardId);
 	if (!thread) return void fail(res, 409, "no thread answers this card");
 	if (thread.status === "dead") return void fail(res, 409, "this thread has ended");
 	// Compaction while the agent is writing would cut the answer in half, so the button waits for idle.
@@ -150,6 +155,24 @@ export async function onCompact(req, res, board) {
 }
 
 
+
+export async function onSticker(req, res, board) {
+	const body = await readJson(req, res);
+	if (!body) return;
+	const { cardId, sticker, enabled } = body;
+	if (!isStickerKind(sticker) || typeof enabled !== "boolean") return void fail(res, 400, "invalid sticker change");
+	const thread = board.threads.get(cardId);
+	const note = board.cards.get(cardId);
+	const held = thread && !thread.hidden ? thread : note?.type === "note" ? note : null;
+	if (!held) return void fail(res, 404, "no such thread or note");
+	const stickers = new Set(held.stickers);
+	if (enabled) stickers.add(sticker);
+	else stickers.delete(sticker);
+	held.stickers = [...stickers];
+	broadcast(board, { type: "stickers", id: held.id, stickers: held.stickers });
+	scheduleSave(board);
+	answer(res, 200, { stickers: held.stickers });
+}
 
 export async function onLayout(req, res, board) {
 	const body = await readJson(req, res);

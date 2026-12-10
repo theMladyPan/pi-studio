@@ -452,7 +452,7 @@ test("archive extraction rejects traversal and link entries", async () => {
 	const evil = join(dir, "evil");
 	mkdirSync(evil, { recursive: true });
 	writeFileSync(join(evil, "x.txt"), "x\n");
-	symlinkSync(join(evil, "x.txt"), join(evil, "link"));
+	symlinkSync("x.txt", join(evil, "link"));
 	const tarball = join(dir, "evil.tar.gz");
 	execFileSync("tar", ["-czf", tarball, "-C", dir, "evil"], { stdio: "pipe", timeout: CHILD_TIMEOUT_MS });
 	const out = join(dir, "out");

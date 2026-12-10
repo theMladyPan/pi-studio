@@ -11,7 +11,7 @@ import { randomUUID } from "node:crypto";
 import { MAX_ROW_CHARS } from "./limits.ts";
 import { scheduleSave } from "./store.ts";
 import { threadError } from "./cards.ts";
-import { STREAM_MS, afterMessage, drainQueue, liveTurn, retryRun, stopStream, streamTick, streamTimers } from "./child/run.ts";
+import { STREAM_MS, afterMessage, clearTimelineAssistant, drainQueue, dropFailedTimelineEntry, failedTimelineEntry, liveTurn, reconcileTimelineAssistant, retryRun, stopStream, streamTick, streamTimers, timelineAssistant } from "./child/run.ts";
 import { keptArgs } from "./child/argv.ts";
 import { describeTool, firstLine, headline, rowResult } from "./child/describe.ts";
 import { join } from "node:path";
@@ -401,6 +401,8 @@ export function handleChildLine(board, thread, line) {
 	if (event.type === "message_start" && event.message?.role === "assistant") {
 		// `contentIndex` counts from zero in every message, so a message is what keeps two blocks apart.
 		thoughtState(thread).message += 1;
+		// The previous message, if it ended without `turn_end`, is not the one streaming now.
+		clearTimelineAssistant(thread);
 		return;
 	}
 	if (event.type === "message_update") {
@@ -414,9 +416,17 @@ export function handleChildLine(board, thread, line) {
 		// A finished block is authoritative, so a delta dropped on the way cannot leave a hole. Tool
 		// arguments ride the same stream and stay off the card.
 		if (next?.type === "text_delta" || next?.type === "text_end") {
+			// A late delta of a run that already ended names no turn: `liveTurn` with no run
+			// answering falls back to the newest turn, which is a queued prompt, and the words
+			// would land on it. A run that is not running streams nothing; the guard stands
+			// before `liveTurn` is ever resolved.
+			if (thread.status !== "running") return;
 			thread.streamParts ??= new Map();
 			const said = next.type === "text_end" ? String(next.content ?? "") : `${thread.streamParts.get(at) ?? ""}${String(next.delta ?? "")}`;
 			thread.streamParts.set(at, said);
+			// The entry lands now, before the throttled flush: a steer that arrives in the
+			// next 100ms is after this message on the timeline, not before all of it.
+			timelineAssistant(thread, liveTurn(board, thread).turn, [...thread.streamParts.values()].join(""));
 		} else {
 			return;
 		}
@@ -453,14 +463,21 @@ export function handleChildLine(board, thread, line) {
 		return;
 	}
 	if (event.type === "turn_end" && event.message?.role === "assistant") {
+		const message = event.message;
+		// Update the meter without scheduling a separate save. The settle read reconciles the
+		// session totals, including usage this turn doesn't report. A late turn_end may still fold
+		// its usage in here: the tokens were spent, even if the turn they belong to is gone.
+		const usageMoved = accumulateTurnUsage(thread, message);
+		// A late turn_end of a run that already ended names no turn: `liveTurn` with no run answering
+		// falls back to the newest turn, which is a queued prompt that was never read, and the words
+		// would land on it. A run that is not running ends nothing; the guard stands before `liveTurn`
+		// is ever resolved and before any timeline or legacy mutation, and before the turn ceiling
+		// counts a turn that ended nothing.
+		if (thread.status !== "running") return;
 		// One assistant turn, which is what a spawn's turn ceiling counts.
 		thread.runTurns = (thread.runTurns ?? 0) + 1;
 		// A thought whose message ended without its end event stops where it stands.
 		settleThoughts(board, thread);
-		const message = event.message;
-		// Update the meter without scheduling a separate save. The settle read reconciles the
-		// session totals, including usage this turn doesn't report.
-		const usageMoved = accumulateTurnUsage(thread, message);
 		const blocks = Array.isArray(message.content) ? message.content : [];
 		const text = blocks
 			.filter((block) => block?.type === "text")
@@ -492,6 +509,15 @@ export function handleChildLine(board, thread, line) {
 		afterMessage(thread, text, wantedTool, failed);
 		thread.streamParts = new Map();
 		stopStream(thread);
+		// The authoritative text, in the entry that streamed (or a new one when no delta
+		// arrived). A failed message reads as the reply it is retained as, not as narration.
+		const failedEntry = reconcileTimelineAssistant(thread, turn, text, wantedTool && !failed);
+		if (failed && turn) {
+			// The exact entry a retry will drop. A textless failure tracked nothing, so no
+			// later drop can take an earlier answer for this failure's.
+			if (failedEntry) failedTimelineEntry.set(turn, failedEntry);
+			else failedTimelineEntry.delete(turn);
+		}
 		if (!text) {
 			// A message of nothing but tool calls settles nothing: the turn keeps what has arrived and
 			// the caret stays until a message has words in it. A failed one has no words coming, so it
@@ -540,10 +566,26 @@ export function handleChildLine(board, thread, line) {
 		else if (!thread.answering?.cardId) update(board, thread);
 		return;
 	}
+	if (event.type === "auto_retry_start") {
+		// pi is retrying the failed message inside this same run, before `agent_settled`:
+		// the failed attempt is not kept for the retried one, exactly as a daemon-level retry
+		// drops it, and the turn's error stays. A final failure is never followed by a start,
+		// so a terminal failure keeps its entry and its reason. `auto_retry_end` is read as
+		// nothing: it only closes the retry the start already answered.
+		if (thread.status === "running") {
+			const { turn, card: asked } = liveTurn(board, thread);
+			if (turn && dropFailedTimelineEntry(thread, turn)) {
+				if (asked) updateCard(board, asked);
+				else update(board, thread);
+			}
+		}
+		return;
+	}
 	if (event.type === "agent_settled") {
 		thread.status = "idle";
 		thread.abortWanted = false;
 		stopStream(thread);
+		clearTimelineAssistant(thread);
 		settleThoughts(board, thread);
 		settleRows(board, thread);
 		// A run that edited has either cut its own branch or committed on the detached base, and this is

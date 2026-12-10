@@ -1,0 +1,79 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content" />
+<meta name="color-scheme" content="light dark" />
+<title>Pi Studio · Mobile board</title>
+<link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+<link rel="stylesheet" href="/client/styles/tokens.css" />
+<link rel="stylesheet" href="/client/styles/primitives.css" />
+<link rel="stylesheet" href="/client/mobile/mobile.css" />
+<link rel="stylesheet" href="/client/mobile/conversation.css" />
+<link rel="stylesheet" href="/client/mobile/quick.css" />
+<link rel="stylesheet" href="/client/mobile/git.css" />
+<link rel="stylesheet" href="/client/mobile/item-wheel.css" />
+<link rel="stylesheet" href="/client/styles/card-stickers.css" />
+<script type="module" src="/client/mobile/app.js"></script>
+</head>
+<body>
+<div class="mobile-app" id="mobile-app">
+  <header class="mobile-bar" id="mobile-bar">
+    <span class="mobile-brand" aria-hidden="true">π</span>
+    <button class="mobile-icon-button studio-focus" id="mobile-back" type="button" aria-label="Back" hidden>
+      <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M19 12H5m7-7-7 7 7 7" /></svg>
+    </button>
+    <div class="mobile-scope"><span id="mobile-workspace">Pi Studio</span><small id="mobile-page-position" hidden></small></div>
+    <span class="mobile-pager" id="mobile-pager" hidden>
+      <button class="mobile-icon-button mobile-pager-button studio-focus" id="mobile-prev" type="button" aria-label="Previous in thread" title="Previous in thread" disabled>
+        <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m14 6-6 6 6 6" /></svg>
+      </button>
+      <button class="mobile-icon-button mobile-pager-button studio-focus" id="mobile-next" type="button" aria-label="Next in thread" title="Next in thread" disabled>
+        <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m10 6 6 6-6 6" /></svg>
+      </button>
+    </span>
+    <button class="mobile-icon-button studio-focus" id="mobile-new-thread" type="button" title="New thread" aria-label="New thread" hidden>
+      <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14" /></svg>
+    </button>
+    <button class="mobile-icon-button studio-focus" id="mobile-theme" type="button" aria-label="Theme: System" title="Theme: System">
+      <svg class="icon mobile-theme-moon" viewBox="0 0 24 24" aria-hidden="true"><path d="M20.5 15A8.7 8.7 0 0 1 9 3.5a8.8 8.8 0 1 0 11.5 11.5Z" /></svg>
+      <svg class="icon mobile-theme-sun" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="4" /><path d="M12 2v2m0 16v2M2 12h2m16 0h2M5 5l1.5 1.5m11 11L19 19M5 19l1.5-1.5m11-11L19 5" /></svg>
+    </button>
+    <a class="mobile-classic studio-focus" id="mobile-classic" href="?" aria-label="Open board in Classic" title="Open board in Classic">Classic</a>
+  </header>
+  <main class="mobile-screen" id="mobile-screen">
+    <div class="mobile-connection" id="mobile-connection" data-status="loading">
+      <p id="mobile-status" role="status">Connecting to the board…</p>
+      <a class="studio-focus" id="mobile-unlock" href="/unlock" hidden>Unlock</a>
+      <button class="studio-control" id="mobile-retry" type="button" hidden>Reconnect</button>
+      <a class="studio-focus" id="mobile-workspaces" href="/" hidden>Workspaces</a>
+    </div>
+    <noscript><p class="mobile-noscript">Enable JavaScript to use the mobile board, or open Classic.</p></noscript>
+    <div class="mobile-surface" id="mobile-conversation"></div>
+    <div class="mobile-surface" id="mobile-git" hidden></div>
+    <div class="mobile-surface" id="mobile-settings" hidden></div>
+    <section class="mobile-surface mobile-missing" id="mobile-missing" hidden>
+      <h1 id="mobile-missing-title"></h1>
+      <p>It may have been closed or removed from this workspace.</p>
+      <button class="studio-control" id="mobile-missing-back" type="button">Back</button>
+    </section>
+  </main>
+  <nav class="mobile-tabs" aria-label="Board sections">
+    <a class="mobile-tab studio-focus" id="mobile-board" href="#threads" aria-current="page">
+      <span class="mobile-tab-icon"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2" /><path d="M3 9h18m-12 0v11" /></svg></span>
+      Board
+    </a>
+    <button class="mobile-tab quick-launch studio-focus" id="quick-launch" type="button" aria-controls="quick-wheel" aria-expanded="false">
+      <span class="mobile-tab-icon"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2v3m0 14v3M2 12h3m14 0h3m-10-12v4m-2-2h4" /><circle cx="12" cy="12" r="6" /></svg></span>
+      Quick
+    </button>
+    <a class="mobile-tab studio-focus" id="mobile-settings-tab" href="#settings">
+      <span class="mobile-tab-icon"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6h9m3 0h4M4 12h3m3 0h10M4 18h12m3 0h1" /><circle cx="14.5" cy="6" r="2" /><circle cx="8.5" cy="12" r="2" /><circle cx="17.5" cy="18" r="2" /></svg></span>
+      Settings
+    </a>
+  </nav>
+  <div id="quick-wheel" role="group" aria-label="Quick tools" hidden></div>
+</div>
+<dialog id="quick-sheet" aria-label="Quick tools"></dialog>
+</body>
+</html>

@@ -2,6 +2,47 @@
 
 ## [Unreleased]
 
+## [0.14.0] - 2026-12-10
+
+Pick up a Studio thread from your phone. The new Mobile Board brings conversations, cards, and local Git into one view. In Classic, the **+** button gives you three ways to start, and reminder stickers make cards easier to spot in either view.
+
+### Mobile Board
+
+![Mobile Board with an expanded thread and its cards, beside a chat with navigation arrows, a Listen button, and the composer](https://raw.githubusercontent.com/theMladyPan/pi-studio/v0.14.0/docs/media/v0.14.0/mobile-board-and-chat.png)
+
+- **Open Studio on your phone.** Recognized mobile browsers open Mobile Board by default. Tap **Classic** to switch back. Desktop browsers still open Classic; add `?view=mobile` to a board URL to try Mobile there.
+- **See what your agents are doing.** Expand a thread to see its cards and child threads. Status badges show which threads are running, waiting, or finished. When a thread is waiting, its row names the threads it needs.
+- **Read, reply, and review cards.** Use the header arrows to move between a chat and its cards. Open interactive HTML cards, follow links to other cards, download linked workspace files, and answer single-choice questions. Mobile and Classic share Markdown formatting, including numbered footnotes. Mobile shows diagrams as code.
+- **Dictate a draft or listen to a reply.** With dictation configured, choose your language in **Settings → Audio**. **Listen** reads a completed reply if your browser has an on-device voice. Drafts survive a reload in the same tab where browser storage is available and are cleared at sign-out. Use **Jump to latest** to return to the newest messages.
+- The [standalone prototype](https://github.com/theMladyPan/pi-studio/blob/v0.14.0/examples/mobile-board.html) uses sample data for the board, Quick tools, and Git.
+
+### Quick tools and Git on Mobile
+
+![The Quick wheel in a Mobile thread next to the Git history screen with the commit action wheel open](https://raw.githubusercontent.com/theMladyPan/pi-studio/v0.14.0/docs/media/v0.14.0/mobile-quick-and-git.png)
+
+- **Open tools for the screen you're on.** In a thread, use **Quick → Attach files** to add files from your phone to the draft for review before you send. Use **Quick → Context** to compact an idle thread. A thin meter below the composer shows context usage; during a run, the composer offers **Stop** and shows three dots when Pi is thinking or using a tool.
+- **Work with local Git from your phone.** Open Git through Quick to browse history and diffs, switch branches, stage or unstage files, and commit. Open a commit’s action wheel to review a merge or create a branch or tag. Branch actions also support rebasing. Press and hold a file, folder, branch, or commit to see its available actions.
+
+### Classic Board and reminders
+
+![A Classic note with Needs review and Important stickers next to the open plus menu](https://raw.githubusercontent.com/theMladyPan/pi-studio/v0.14.0/docs/media/v0.14.0/classic-board.png)
+
+- **Start from the + menu.** Create a thread, open a blank note for editing, or run a shell command in the board folder. Press **t** to start a thread directly in Classic.
+- **Mark cards for follow-up.** Press and hold the heading of a thread or note to add or remove any of eight reminder stickers. Stickers stay on the card across reloads in both views. Classic shows the sticker labels when there’s room.
+
+![Classic Canvas settings with separate Desktop and Mobile scale controls](https://raw.githubusercontent.com/theMladyPan/pi-studio/v0.14.0/docs/media/v0.14.0/classic-scale.png)
+
+- **Set the interface size separately for each view.** In Classic, open **Settings → Canvas → Scale** to set Desktop and Mobile sizes from 50% to 200%. Mobile also has its own scale control in Settings. The browser remembers both choices and applies them to open boards.
+
+### Conversations and agent work
+
+- **Keep steering messages beside the replies they shaped.** Assistant messages and instructions sent during a run stay in arrival order, including after reload. Studio can recover that order for older conversations when it can match the transcript entries unambiguously.
+- **See what’s still queued.** Classic removes routine status lines. A queued message looks like a muted draft and can still be edited or withdrawn; a stopped turn keeps the reason it stopped.
+- **Keep temporary work separate.** Each Studio agent gets its own folders for temporary files and large build output. Studio cleans up disposable files after agent retirement or 24 hours of verified inactivity.
+- Release tests now account for scaled menus and keep checking that the installer rejects archive links when the temporary folder has a long path.
+
+**Update:** Run `pi-studio update` from an existing release install. [See all changes since v0.13.0](https://github.com/theMladyPan/pi-studio/compare/v0.13.0...v0.14.0).
+
 ## [0.13.0] - 2026-12-08
 
 Link cards with labeled arrows, show images directly on the board, and manage Git changes in bulk from the Source Control drawer. On mobile, tap the mic once to start dictating and again to stop.

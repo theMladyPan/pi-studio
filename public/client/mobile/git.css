@@ -1,0 +1,329 @@
+.mobile-git {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--studio-space-m);
+  min-inline-size: 0;
+  padding: var(--studio-space-xl) var(--mobile-gutter, var(--studio-space-m));
+  color: var(--studio-color-text);
+  overflow-wrap: anywhere;
+}
+
+.mobile-git.mg-overview {
+  padding-block-start: var(--studio-space-s);
+}
+
+.mobile-git h1,
+.mobile-git h2,
+.mobile-git p {
+  margin: 0;
+}
+
+.mobile-git h1 {
+  margin-block: var(--studio-space-xs);
+  font-size: clamp(1.65rem, 8vw, 2.35rem);
+  line-height: 1.12;
+}
+
+.mobile-git .mg-kicker {
+  color: var(--studio-color-text-muted);
+  font-size: var(--studio-type-label);
+  font-weight: 700;
+  letter-spacing: .08em;
+  text-transform: uppercase;
+}
+
+.mobile-git .mg-filters {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: var(--studio-space-s);
+}
+
+.mobile-git .mg-filters[hidden],
+.mobile-git .mg-branch-actions[hidden],
+.mobile-git .mg-action-status:empty,
+.mobile-git .mg-progress:empty {
+  display: none;
+}
+
+.mobile-git .mg-filters label {
+  display: grid;
+  gap: var(--studio-space-xs);
+  min-inline-size: 0;
+  color: var(--studio-color-text-muted);
+  font-size: var(--studio-type-label);
+}
+
+.mobile-git .mg-filters select,
+.mobile-git .mg-control {
+  min-block-size: 44px;
+  min-inline-size: 0;
+  padding-inline: var(--studio-space-s);
+  color: var(--studio-color-text);
+  background: var(--studio-color-panel);
+  border: var(--studio-border-width) solid var(--studio-color-control-border);
+  border-radius: var(--studio-radius-control);
+  font: inherit;
+  font-size: var(--studio-type-ui);
+}
+
+.mobile-git .mg-filters select {
+  font-size: 1rem;
+}
+
+.mobile-git .mg-branch-actions {
+  display: flex;
+  grid-column: 1 / -1;
+  justify-content: flex-end;
+  align-items: center;
+  min-inline-size: 0;
+}
+
+.mobile-git .mg-branch-name {
+  align-content: center;
+  min-inline-size: 44px;
+  min-block-size: 44px;
+  overflow: hidden;
+  padding-inline: var(--studio-space-s);
+  font-size: var(--studio-type-ui);
+  text-align: end;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.mobile-git .mg-actions {
+  flex: none;
+  min-inline-size: 44px;
+  min-block-size: 44px;
+  border: 0;
+  border-radius: var(--studio-radius-control);
+  background: transparent;
+  color: var(--studio-color-text-muted);
+  font: inherit;
+}
+
+.mobile-git .mg-actions:hover {
+  background: var(--studio-color-surface-hover);
+}
+
+.mobile-git .mg-action-status {
+  position: sticky;
+  inset-block-start: 0;
+  z-index: 1;
+  padding: var(--studio-space-s);
+  border: var(--studio-border-width) solid var(--studio-color-divider);
+  border-radius: var(--studio-radius-control);
+  background: var(--studio-color-panel);
+  font-size: var(--studio-type-ui);
+}
+
+.mobile-git :is(button, select):disabled {
+  opacity: var(--studio-disabled-opacity);
+}
+
+.mobile-git button:not(:disabled) {
+  cursor: pointer;
+}
+
+.mobile-git :is(button, select, pre):focus-visible {
+  outline: var(--studio-focus-width) solid var(--studio-color-accent);
+  outline-offset: calc(-1 * var(--studio-focus-width));
+}
+
+.mobile-git .mg-stack,
+.mobile-git .mg-detail,
+.mobile-git .mg-diff {
+  min-inline-size: 0;
+  background: var(--studio-color-panel);
+  border: var(--studio-border-width) solid var(--studio-color-divider);
+  border-radius: var(--studio-radius-panel);
+}
+
+.mobile-git .mg-stack {
+  overflow: hidden;
+}
+
+.mobile-git .mg-row {
+  display: flex;
+  align-items: center;
+  gap: var(--studio-space-s);
+  inline-size: 100%;
+  min-block-size: 54px;
+  padding: var(--studio-space-s) var(--studio-space-m);
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: start;
+}
+
+.mobile-git .mg-commit-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+}
+
+.mobile-git :is(.mg-row + .mg-row, .mg-commit-row + .mg-commit-row) {
+  box-shadow: inset 0 var(--studio-border-width) var(--studio-color-divider);
+}
+
+.mobile-git .mg-row:hover {
+  background: var(--studio-color-surface-hover);
+}
+
+.mobile-git .mg-commit {
+  block-size: 68px;
+  padding-block: 0;
+  padding-inline-start: 0;
+}
+
+.mobile-git .lanes {
+  --bg: var(--studio-color-panel);
+  display: block;
+  flex: none;
+  max-inline-size: 36%;
+  block-size: 100%;
+}
+
+.mobile-git .mg-commit:hover .lanes {
+  --bg: var(--studio-color-surface-hover);
+}
+
+.mobile-git .lanes path {
+  fill: none;
+  stroke-width: 2;
+  vector-effect: non-scaling-stroke;
+}
+
+.mobile-git .lanes .lane-shadow {
+  stroke: var(--bg);
+  stroke-width: 4;
+}
+
+.mobile-git .lanes :is(circle, rect) {
+  /* drawLanes uses a 24-unit viewBox; keep its dots round in the taller rows. */
+  transform: scaleY(.353);
+  transform-box: fill-box;
+  transform-origin: center;
+  vector-effect: non-scaling-stroke;
+}
+
+.mobile-git .mg-copy {
+  display: grid;
+  flex: 1;
+  gap: var(--studio-space-xs);
+  min-inline-size: 0;
+}
+
+.mobile-git :is(.mg-subject, .mg-file) {
+  font-size: var(--studio-type-ui);
+  font-weight: 650;
+  line-height: 1.25;
+}
+
+.mobile-git .mg-subject {
+  display: -webkit-box;
+  overflow: hidden;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+}
+
+.mobile-git .mg-summary {
+  display: flex;
+  align-items: center;
+  gap: var(--studio-space-xs);
+  overflow: hidden;
+  white-space: nowrap;
+}
+
+.mobile-git .mg-ref {
+  min-inline-size: 3ch;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  background: var(--studio-color-accent-subtle);
+  color: var(--studio-color-accent);
+  border-radius: var(--studio-radius-small);
+  padding-inline: var(--studio-space-xs);
+}
+
+.mobile-git .mg-head {
+  flex: none;
+}
+
+.mobile-git :is(.mg-summary, .mg-note, .mg-meta, .mg-chevron) {
+  color: var(--studio-color-text-muted);
+  font-size: var(--studio-type-label);
+}
+
+.mobile-git code {
+  font-family: var(--studio-font-mono);
+}
+
+.mobile-git .mg-detail {
+  display: grid;
+  gap: var(--studio-space-s);
+  padding: var(--studio-space-m);
+  font-size: var(--studio-type-ui);
+}
+
+.mobile-git .mg-message {
+  white-space: pre-wrap;
+}
+
+.mobile-git .mg-control {
+  margin-block-start: var(--studio-space-s);
+}
+
+.mobile-git .mg-diff {
+  box-sizing: border-box;
+  margin: 0;
+  max-inline-size: 100%;
+  max-block-size: min(calc(.6 * var(--mobile-height)), 36rem);
+  overflow: auto;
+  overscroll-behavior-x: contain;
+  font: var(--studio-type-dense)/var(--studio-leading-code) var(--studio-font-mono);
+  white-space: pre;
+  overflow-wrap: normal;
+}
+
+.mobile-git .mg-diff code {
+  display: block;
+  inline-size: max-content;
+  min-inline-size: 100%;
+}
+
+.mobile-git .mg-diff span {
+  display: block;
+  min-block-size: 1lh;
+  padding-inline: var(--studio-space-m);
+}
+
+.mobile-git [data-line="added"] {
+  background: color-mix(in srgb, var(--studio-color-success) 14%, transparent);
+}
+
+.mobile-git [data-line="removed"] {
+  background: var(--studio-color-danger-subtle);
+}
+
+.mobile-git [data-line="hunk"] {
+  color: var(--studio-color-accent);
+}
+
+.mobile-git [data-line="meta"] {
+  color: var(--studio-color-text-muted);
+}
+
+.mg-views { display: flex; flex-wrap: wrap; gap: .5rem; margin-block: .5rem; }
+.mg-views[hidden] { display: none; }
+.mobile-git .mg-views [aria-pressed="true"] { color: var(--studio-color-accent); border-color: currentColor; }
+.mg-hide-history { display: none !important; }
+.mg-change { display: flex; align-items: center; justify-content: space-between; gap: .5rem; padding: .5rem .75rem; }
+.mg-change + .mg-change { border-top: 1px solid var(--studio-color-control-border); }
+.mg-change button { flex: none; }
+.mg-commit-form, .mg-confirm-form { display: grid; gap: .5rem; margin-block: .75rem; }
+.mg-commit-form textarea, .mg-confirm-form input { width: 100%; min-width: 0; font: inherit; color: inherit; padding: .65rem; border: 1px solid var(--studio-color-control-border); background: var(--studio-color-panel); border-radius: var(--studio-radius-control); }
+.mg-write-status:empty { display: none; }
+.mg-write-dialog { width: min(calc(96vw / var(--mobile-ui-scale)), 29rem); max-height: min(calc(85dvh / var(--mobile-ui-scale)), var(--mobile-height)); padding: 1rem; border: 1px solid var(--studio-color-control-border); border-radius: var(--studio-radius-panel); color: var(--studio-color-text); background: var(--studio-color-panel); overflow: auto; overflow-wrap: anywhere; }
+.mg-write-dialog::backdrop { background: rgb(0 0 0 / 55%); }
+.keyboard-open .mg-write-dialog { inset-block: var(--mobile-top) var(--mobile-bottom); max-height: calc(var(--mobile-height) - 1rem); }
+
+.mg-write-dialog:not([open]) { display: none; }

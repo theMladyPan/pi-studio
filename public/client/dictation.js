@@ -1,3 +1,4 @@
+import { dictationLanguagesFor, readDictationLanguage } from "./dictation-preference.js";
 const WORKLET = new URL("./dictation-worklet.js", import.meta.url);
 const MAX_SECONDS = 60;
 const MAX_BUFFERED = 128 * 1024;
@@ -142,6 +143,8 @@ export function createDictation({ workspace, canStart, onStatus, onFinal }) {
     const url = new URL("/dictation", location.href);
     url.protocol = url.protocol === "https:" ? "wss:" : "ws:";
     url.searchParams.set("workspace", workspace);
+    // The attempt's language snapshot: a change made while recording lands on the next attempt.
+    if (attempt.languages.length) url.searchParams.set("languages", attempt.languages.join(","));
     const ws = (attempt.socket = new WebSocket(url));
     const disconnected = () => settle(attempt, "dictation connection lost", true);
     ws.addEventListener("close", disconnected);
@@ -197,7 +200,7 @@ export function createDictation({ workspace, canStart, onStatus, onFinal }) {
 
   function start(owner, gesture, id, releaseCapture) {
     if (!available || active || !canStart(owner)) return false;
-    const attempt = (active = { owner, gesture, id, releaseCapture });
+    const attempt = (active = { owner, gesture, id, releaseCapture, languages: dictationLanguagesFor(readDictationLanguage()) });
     state(attempt, "starting", "waiting for microphone and transcription…");
     wait(attempt, 30_000, () => settle(attempt, "microphone setup timed out", true));
     void prepare(attempt);

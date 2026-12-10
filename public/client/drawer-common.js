@@ -9,13 +9,15 @@
  * task detail). Each drawer keeps what is its own: its shell lifecycle, its socket, its keys.
  */
 
+import { uiHeight } from "./ui-coordinates.js";
+
 const TERM_MIN = 220;
 const TERM_MAX = 720;
 
 /** Set the shared terminal height, clamped the way the terminal drawer always kept it. It is the
  * user's furniture, so the height is remembered and a reload rolls up at the height it was left. */
 export function setTermHeight(px) {
-  const viewport = typeof window !== "undefined" && Number.isFinite(window.innerHeight) ? window.innerHeight : 0;
+  const viewport = typeof window !== "undefined" && Number.isFinite(window.innerHeight) ? uiHeight() : 0;
   const ceiling = viewport > 0 ? Math.max(TERM_MIN, Math.min(TERM_MAX, Math.floor(viewport * 0.85))) : TERM_MAX;
   const height = Math.max(TERM_MIN, Math.min(ceiling, Math.round(px)));
   document.documentElement?.style.setProperty("--term", `${height}px`);

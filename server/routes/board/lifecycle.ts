@@ -22,6 +22,7 @@ import { sessionDir, sessionFile } from "../../session.ts";
 import { runtimeDefaults } from "../../workspaces.ts";
 import { basename, join } from "node:path";
 import { repoOf } from "../../git/repo.ts";
+import { retireAgentScratch } from "../../agent-scratch.ts";
 
 
 
@@ -47,6 +48,7 @@ export function closeThread(board, thread) {
 	}
 	board.children.delete(thread.id);
 	board.threads.delete(thread.id);
+	retireAgentScratch(thread.id);
 	// A thread that goes takes its place in the closed list with it.
 	nudgeClosed(board);
 	// The record is settled against the tree before anything is swept: a child that cut its own branch and
@@ -229,6 +231,7 @@ function trimPutAway(board) {
 		}
 		board.children.delete(old.id);
 		board.threads.delete(old.id);
+		retireAgentScratch(old.id);
 	}
 	// The trimmed threads are gone, so their trees are no longer live: retire the spent ones in place and
 	// leave a tree holding unmerged work standing, rather than leaving every such folder behind.
@@ -570,6 +573,7 @@ function duplicatePlainCard(board, held) {
 	delete copy.key;
 	delete copy.rect;
 	delete copy.pinned;
+	delete copy.stickers;
 	board.cards.set(copy.id, copy);
 	broadcast(board, { type: "card", card: plainCardFor(copy, board) });
 	scheduleSave(board);
@@ -640,7 +644,10 @@ export async function onStop(req, res, board) {
  * board asks for. A refusal throws with the status the route would have answered.
  */
 export function stopOnBoard(board, body) {
-	const asked = body?.cardId ? threadForRuntime(board, field(body.cardId, 100)) : undefined;
+	const strict = body?.threadOnly === true;
+	const id = field(body?.cardId, 100);
+	const asked = strict ? board.threads.get(id) : id ? threadForRuntime(board, id) : undefined;
+	if (strict && !asked) throw refusal(409, "this thread is no longer available");
 	const running = asked
 		? asked.status === "running"
 			? [asked]
@@ -736,6 +743,7 @@ export function removeThreadWhole(board, thread, mode = "force", options = {}) {
 		forgetCard(board, gone.id);
 	}
 	board.threads.delete(thread.id);
+	retireAgentScratch(thread.id);
 	// An entry the trash already holds would put the thread back on `ctrl+z`, and this removal is final.
 	board.trash = (Array.isArray(board.trash) ? board.trash : []).filter(
 		(entry) => entry.thread?.id !== thread.id && entry.card?.ownerThread !== thread.id,

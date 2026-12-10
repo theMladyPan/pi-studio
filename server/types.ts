@@ -29,11 +29,14 @@ export type ThreadCard = {
 	modeAtRun?: string;
 	turns: unknown[];
 	rect?: { x: number; y: number; w: number; h: number };
+	stickers?: import("./card-stickers.ts").StickerKind[];
 	mini?: boolean;
 	threadRoot?: string;
 	after?: string[];
 	parentThread?: string;
 	parentTitle?: string;
+	/** Targets of active wait requests; omitted when the thread has none. */
+	waitingOn?: { id: string; title: string; child: boolean }[];
 	role?: string;
 	path?: string;
 	pathChosenBy?: string;
