@@ -6,7 +6,7 @@ import { join } from "node:path";
 import type { Duplex } from "node:stream";
 import { connectDictationUpstream, MAX_PROVIDER_MESSAGE_BYTES, MAX_UPSTREAM_QUEUE_BYTES } from "./dictation-upstream.ts";
 import type { DictationConnector, DictationUpstream } from "./dictation-upstream.ts";
-import { upgradeWebSocket } from "./http.ts";
+import { rejectUpgrade, upgradeWebSocket } from "./http.ts";
 import type { BoundedWebSocket } from "./http.ts";
 import { log } from "./logs.ts";
 import { STATE_DIR, STATE_FILE, readJsonFile, writeJsonFile } from "./paths.ts";
@@ -78,6 +78,23 @@ function modelOf(assignment: unknown): string | undefined {
 // Compatibility choices for the manual-commit Realtime protocol, not an assignment.
 // https://developers.openai.com/api/docs/guides/realtime-transcription
 const OPENAI_LIVE_TRANSCRIPTION_MODELS = ["openai/gpt-live-transcribe"];
+
+/** The provider language codes a dictation attempt may name, and nothing else. */
+export const DICTATION_LANGUAGES = ["sk", "en"] as const;
+
+/**
+ * The allowlist for the browser's `languages` query parameter: a comma list of
+ * known codes without repeats. An absent or empty value is no preference (`[]`),
+ * an unknown code is a refusal (`undefined`), never a guess.
+ */
+export function parseDictationLanguages(value: string | null): string[] | undefined {
+	if (value === null || value === "") return [];
+	const parts = value.split(",");
+	if (parts.length > DICTATION_LANGUAGES.length) return undefined;
+	if (parts.some((part) => !(DICTATION_LANGUAGES as readonly string[]).includes(part))) return undefined;
+	if (new Set(parts).size !== parts.length) return undefined;
+	return parts;
+}
 
 function localTranscriptionModelOptions(): string[] {
 	const uid = process.getuid?.();
@@ -304,7 +321,7 @@ export function createDictationRelay(connect: DictationConnector = connectDictat
 				type: "session.update",
 				session: {
 					type: "transcription",
-					audio: { input: { format: { type: "audio/pcm", rate: SAMPLE_RATE }, transcription: { model }, turn_detection: null } },
+					audio: { input: { format: { type: "audio/pcm", rate: SAMPLE_RATE }, transcription: { model, ...(model === "gpt-live-transcribe" && languages.length ? { languages } : {}) }, turn_detection: null } },
 				},
 			});
 		}
@@ -376,6 +393,18 @@ export function createDictationRelay(connect: DictationConnector = connectDictat
 		}
 
 		const model = modelOf(transcriptionModel());
+		let languages: string[];
+		try {
+			const parsed = parseDictationLanguages(new URL(req.url ?? "", "http://internal").searchParams.get("languages"));
+			if (parsed === undefined) {
+				rejectUpgrade(socket, 400, "invalid dictation language");
+				return;
+			}
+			languages = parsed;
+		} catch {
+			rejectUpgrade(socket, 400, "invalid dictation language");
+			return;
+		}
 		upgradeWebSocket(req, socket, head, {
 			maxMessageBytes: MAX_MESSAGE_BYTES,
 			maxQueuedBytes: MAX_QUEUED_BYTES,
