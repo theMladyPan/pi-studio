@@ -35,7 +35,7 @@ import { onBoardStatus, onStatus } from "./routes/board/status.ts";
 import { onAnswer, onAsk, onPause } from "./routes/board/answer.ts";
 import { onMessage, onMessageDrop, onMessageEdit } from "./routes/board/message.ts";
 import { onDrop } from "./routes/board/drop.ts";
-import { onCompact, onConfig, onLayout, onModel, onThinking } from "./routes/board/config.ts";
+import { onCompact, onConfig, onLayout, onModel, onSticker, onThinking } from "./routes/board/config.ts";
 import { onPrompt, onPromptWrite, onPrompts, onWorkspacePrompt, onWorkspacePromptWrite } from "./routes/board/prompts.ts";
 import { flowDiagrams } from "./flow-diagrams.ts";
 import { onSkill } from "./routes/board/skill.ts";
@@ -1083,6 +1083,7 @@ function requestHandler(req, res) {
 				"/message/edit": onMessageEdit,
 				"/message/drop": onMessageDrop,
 				"/layout": onLayout,
+				"/card/sticker": onSticker,
 				"/close": onClose,
 				// Duplicating a card makes a thread or a card, which is the human's press alone, so it
 				// is not in THREAD_ROUTES either.

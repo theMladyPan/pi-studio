@@ -11,6 +11,8 @@ import { createTerminalDrawer } from "./terminal-drawer.js";
 import { createDictation } from "./dictation.js";
 import { htmlFrame } from "./html-card-frame.js";
 import { createCardLinkControls } from "./card-link-controls.js";
+import { mountCardStickers } from "./card-stickers.js";
+import { ITEM_WHEEL_SLOP } from "./mobile/item-wheel.js";
 // The kontainer drawer is the third of its kind: the Docker/Podman topology, the stats cadence the
 // human picked and the sheets that act on a container are one subject, behind the same one rule.
 import { createKontainerDrawer } from "./kontainer-drawer.js";
@@ -53,6 +55,23 @@ const resetBtn = document.getElementById("reset");
 // board route has to carry it.
 const workspace = (location.pathname.match(/^\/w\/([0-9a-f]{6,64})\/?$/) || [])[1] || "";
 const auth = workspace ? `workspace=${encodeURIComponent(workspace)}` : "";
+const headerDrags = new WeakMap();
+const cardStickers = mountCardStickers({
+  root: world,
+  stickersFor: id => {
+    const data = byId.get(id)?.data;
+    return data ? data.stickers ?? [] : null;
+  },
+  async save(cardId, sticker, enabled) {
+    await checkResponse(await fetch(`/card/sticker?${auth}`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ cardId, sticker, enabled }),
+    }));
+  },
+  notify: message => footNote(message, true),
+  onOpen: head => headerDrags.get(head)?.(),
+});
 const dictation = createDictation({
   workspace,
   canStart: (inst) => dictationTarget(inst) && !inst.mic.hidden && !inst.send.disabled,
@@ -4115,6 +4134,11 @@ function makeCard(data, quiet = false) {
     data,
   };
   byId.set(data.id, entry);
+  if (kind === "sticky" || kind === "note") {
+    const strip = el("div", "card-stickers");
+    card.append(strip);
+    cardStickers.bind(data.id, head, strip);
+  }
   // A thread's card is where its conversation is written and read, so it carries the field. A note, a
   // html and a question are read through the thread above them and never grow one.
   if (kind === "sticky") {
@@ -4270,7 +4294,7 @@ function makeCard(data, quiet = false) {
       startRenaming(entry);
       return;
     }
-    startCardDrag(card, event);
+    startCardDrag(card, event, head.matches("[data-item-wheel]") && !event.altKey ? head : null);
   });
 
   // The whole card is a handle. Dragging its text used to select the text, which made reading a
@@ -4513,7 +4537,7 @@ function dragGroup(card) {
 }
 
 /** Move a card by dragging it, in board units, so the card keeps up at any zoom. */
-function startCardDrag(card, event) {
+function startCardDrag(card, event, holdHandle = null) {
   // The text is not being selected, so the browser must not start selecting it.
   event.preventDefault();
   // There is no canvas to drag on at a narrow width, and a drag there would measure and save
@@ -4544,7 +4568,9 @@ function startCardDrag(card, event) {
   };
   const move = (ev) => {
     if (!samePointer(ev)) return;
-    moved = moved || Math.abs(ev.clientX - sx) > 6 || Math.abs(ev.clientY - sy) > 6;
+    // The wheel and the drag must agree on when this stops being a stationary press.
+    if (holdHandle && !moved && Math.hypot(ev.clientX - sx, ev.clientY - sy) <= ITEM_WHEEL_SLOP) return;
+    moved = moved || Boolean(holdHandle) || Math.abs(ev.clientX - sx) > 6 || Math.abs(ev.clientY - sy) > 6;
     const dx = (ev.clientX - sx) / view.k;
     const dy = (ev.clientY - sy) / view.k;
     for (const spot of from) {
@@ -4557,9 +4583,7 @@ function startCardDrag(card, event) {
   };
   const up = (ev) => {
     if (!samePointer(ev)) return;
-    removeEventListener("pointermove", move);
-    removeEventListener("pointerup", up);
-    removeEventListener("pointercancel", cancel);
+    detach();
     // The release is re-read where the pointer is now, not where the last move left the mark.
     const field = moved ? composerUnder(ev?.clientX ?? sx, ev?.clientY ?? sy) : null;
     over?.root.classList.remove("dropping");
@@ -4614,11 +4638,15 @@ function startCardDrag(card, event) {
   };
   // A press the browser cancels — a gesture, a touch scroll — must take the drag back: the cards where
   // they were and the mark off the field, so nothing is left waiting for a release that never comes.
-  const cancel = (ev) => {
-    if (!samePointer(ev)) return;
+  const detach = () => {
+    if (holdHandle && headerDrags.get(holdHandle) === cancel) headerDrags.delete(holdHandle);
     removeEventListener("pointermove", move);
     removeEventListener("pointerup", up);
     removeEventListener("pointercancel", cancel);
+  };
+  const cancel = (ev) => {
+    if (!samePointer(ev)) return;
+    detach();
     over?.root.classList.remove("dropping");
     over = null;
     for (const spot of from) {
@@ -4629,6 +4657,7 @@ function startCardDrag(card, event) {
     scheduleMap();
     scheduleArrows();
   };
+  if (holdHandle) headerDrags.set(holdHandle, cancel);
   addEventListener("pointermove", move);
   addEventListener("pointerup", up);
   addEventListener("pointercancel", cancel);
@@ -4801,6 +4830,7 @@ function paintCard(entry, data) {
     return;
   }
   entry.data = data;
+  cardStickers.paint(entry.head);
   if (entry.composer) syncDictation(entry.composer);
   // The pin is the server's word, so a reload paints the card the way the click left it.
   setPinned(entry.card, data.pinned === true);
@@ -5008,12 +5038,14 @@ function applyMessage(data, quiet = false) {
         // The paint is skipped, but the record still has to be current: what answers a card is not
         // drawn on it, and a stale copy would leave the composer's pickers showing an old model.
         existing.data = data;
+        cardStickers.paint(existing.head);
         return;
       }
       if (!held) markUpdated(existing);
     }
     if (quiet && !replaying && bodySame(existing.data, data)) {
       existing.data = data;
+      cardStickers.paint(existing.head);
       paintThread(existing, data);
       refreshXrefs();
       return;
@@ -5050,6 +5082,7 @@ function applyMessage(data, quiet = false) {
 }
 
 function clearBoard() {
+  cardStickers.dismiss();
   linkControls.closeFor();
   manualLinks = [];
   dictation.cancel();
@@ -5142,6 +5175,7 @@ function dropCard(entry) {
     if (activeComposer === held) activeComposer = null;
   }
   linkControls.closeFor(record.id);
+  cardStickers.dismissFor(record.head);
   record.card.remove();
   scheduleArrows();
   // A dropped card keeps no pin: the observer would otherwise hold the dead column in memory.
@@ -16966,6 +17000,12 @@ function connect() {
     } else if (payload.type === "card-links") {
       manualLinks = payload.cardLinks || [];
       scheduleArrows();
+    } else if (payload.type === "stickers") {
+      const record = byId.get(payload.id);
+      if (record && Array.isArray(payload.stickers)) {
+        record.data.stickers = payload.stickers;
+        cardStickers.paint(record.head);
+      }
     } else if (payload.type === "move") {
       const record = byId.get(payload.id);
       if (record && payload.rect) placeCard(record, payload.rect);

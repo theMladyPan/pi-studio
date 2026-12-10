@@ -111,6 +111,13 @@ export function createBoardStore({
       case "update":
         if (hasId(payload.card)) publish({ cards: new Map(board.cards).set(payload.card.id, payload.card) });
         break;
+      case "stickers": {
+        const card = board.cards.get(payload.id);
+        if (card && Array.isArray(payload.stickers)) {
+          publish({ cards: new Map(board.cards).set(card.id, { ...card, stickers: payload.stickers }) });
+        }
+        break;
+      }
       case "remove":
         if (board.cards.has(payload.id)) {
           const cards = new Map(board.cards);

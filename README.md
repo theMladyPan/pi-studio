@@ -289,6 +289,16 @@ recording. Review it and press **Send** yourself; stopping never sends a message
 Bare `m` no longer toggles the minimap, even with dictation off. The map is still under
 **Board settings → Canvas → Overview map**.
 
+## Put stickers on a card
+
+Press and hold the heading of a thread or note to open its sticker wheel. On Classic, start dragging
+without pausing to move the card. With the keyboard, focus the heading and press **Enter**.
+
+Pick any mix of the eight stickers. Pick one again to remove it. Select **Done** when finished, or
+slide to a single sticker and release to toggle it in one gesture. Select an existing sticker to
+reopen the wheel. The board saves stickers with the card. **Merge** and **Revisit later** are visual
+reminders; they do not merge a branch or schedule a notification.
+
 ## What lives where
 
 Two kinds of state, and the difference matters the day a folder moves.

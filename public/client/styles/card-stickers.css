@@ -1,0 +1,103 @@
+.card-sticker-glyph {
+  display: block;
+  width: 16px;
+  height: 16px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.75;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+.card-sticker[data-kind="star"] .card-sticker-glyph { fill: currentColor; }
+.card-stickers { display: flex; flex-wrap: wrap; gap: 2px; pointer-events: none; }
+.card-stickers:empty, .card-sticker-error:empty { display: none; }
+.card-stickers .card-sticker {
+  display: grid;
+  place-items: center;
+  box-sizing: border-box;
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  border: 2px solid var(--studio-color-sticker-edge);
+  border-radius: var(--studio-radius-control);
+  background: var(--sticker-color);
+  color: var(--studio-color-sticker-ink);
+  box-shadow: var(--studio-shadow-card);
+  transform: rotate(5deg);
+  pointer-events: auto;
+  cursor: pointer;
+}
+.card-stickers .card-sticker:nth-child(odd) { transform: rotate(-5deg); }
+.card-sticker[data-kind="test"] { --sticker-color: var(--studio-color-sticker-test); }
+.card-sticker[data-kind="merge"] { --sticker-color: var(--studio-color-sticker-merge); }
+.card-sticker[data-kind="later"] { --sticker-color: var(--studio-color-sticker-later); }
+.card-sticker[data-kind="review"] { --sticker-color: var(--studio-color-sticker-review); }
+.card-sticker[data-kind="star"] { --sticker-color: var(--studio-color-sticker-star); }
+.card-sticker[data-kind="blocked"] { --sticker-color: var(--studio-color-sticker-blocked); }
+.card-sticker[data-kind="discuss"] { --sticker-color: var(--studio-color-sticker-discuss); }
+.card-sticker[data-kind="docs"] { --sticker-color: var(--studio-color-sticker-docs); }
+
+/* The stickers travel with the card through pan, zoom, drag and collapse. Keep the rounded head
+   when the card's clipping is released for the overhang. */
+.card:has(> .card-stickers:not(:empty)) { overflow: visible; }
+.card:has(> .card-stickers:not(:empty)) > .head { border-radius: inherit; border-end-start-radius: 0; border-end-end-radius: 0; }
+.card.mini:has(> .card-stickers:not(:empty)) > .head { border-radius: inherit; }
+.card > .card-stickers {
+  position: absolute;
+  inset-inline: var(--studio-space-xs) var(--studio-space-s);
+  bottom: calc(100% - 6px);
+  z-index: 3;
+  justify-content: flex-end;
+}
+/* Classic's narrow reading mode has a toolbar above the card, so give the strip its own row. */
+.card.mobile-open > .card-stickers { position: static; order: -1; margin: var(--studio-space-xs) var(--studio-space-s) 0; }
+.mc-mast .card-stickers { margin-block-start: var(--studio-space-xs); }
+
+.mobile-item-wheel-multiple {
+  z-index: 2250;
+  /* Eight choices must remain separate even on a narrow phone at maximum Mobile UI scale. */
+  zoom: calc(1 / max(1, var(--mobile-ui-scale, 1)));
+}
+.mobile-item-wheel-multiple .mobile-item-wheel-choice, .mobile-item-wheel-done {
+  display: grid;
+  place-items: center;
+  align-content: center;
+  gap: 2px;
+  width: 76px;
+  padding: var(--studio-space-xs);
+  text-align: center;
+  font-size: 11px;
+}
+.mobile-item-wheel-choice[aria-pressed="true"] { border-color: var(--studio-color-accent); }
+.mobile-item-wheel-choice[aria-pressed="true"]::after {
+  content: "✓";
+  position: absolute;
+  inset-block-start: 2px;
+  inset-inline-end: 4px;
+  font-family: var(--studio-font-ui);
+}
+.mobile-item-wheel-multiple button:is(.is-target, :hover) {
+  background: var(--studio-color-accent);
+  border-color: var(--studio-color-accent);
+  color: var(--studio-color-on-solid);
+}
+.mobile-item-wheel-done {
+  position: absolute;
+  left: var(--item-wheel-x);
+  top: var(--item-wheel-y);
+  transform: translate(-50%, -50%);
+  min-height: 44px;
+  border: var(--studio-border-width) solid var(--studio-color-control-border);
+  border-radius: var(--studio-radius-panel);
+  background: var(--studio-color-panel);
+  color: var(--studio-color-text);
+  box-shadow: var(--studio-shadow-card);
+  font-family: var(--studio-font-ui);
+  font-weight: 700;
+  cursor: pointer;
+}
+@media (max-width: 400px) {
+  .mobile-item-wheel-multiple .mobile-item-wheel-choice, .mobile-item-wheel-done {
+    width: clamp(50px, 20vw, 72px);
+  }
+}

@@ -29,6 +29,7 @@ export type ThreadCard = {
 	modeAtRun?: string;
 	turns: unknown[];
 	rect?: { x: number; y: number; w: number; h: number };
+	stickers?: import("./card-stickers.ts").StickerKind[];
 	mini?: boolean;
 	threadRoot?: string;
 	after?: string[];

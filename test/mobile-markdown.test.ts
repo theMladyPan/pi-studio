@@ -10,6 +10,7 @@ class Element extends EventTarget {
 	dataset: Record<string, string> = {};
 	attributes = new Map<string, string>();
 	className = "";
+	classList = { add: (name: string) => { this.className = `${this.className} ${name}`.trim(); } };
 	hidden = false;
 	start = 1;
 	#text = "";
@@ -56,7 +57,9 @@ class Element extends EventTarget {
 
 function fixture(t: TestContext) {
 	const root = new Element("main");
+	const window = new EventTarget();
 	const document = Object.assign(new EventTarget(), {
+		defaultView: window,
 		createElement: (tag: string) => new Element(tag), createElementNS: (_ns: string, tag: string) => new Element(tag),
 		createDocumentFragment: () => new Element("#fragment"),
 		documentElement: { lang: "en" },
@@ -68,7 +71,7 @@ function fixture(t: TestContext) {
 	};
 	const restore: (() => void)[] = [];
 	for (const [key, value] of Object.entries({
-		document, location, window: new EventTarget(), ResizeObserver: class { observe() {} disconnect() {} },
+		document, location, window, ResizeObserver: class { observe() {} disconnect() {} },
 		speechSynthesis: synth, SpeechSynthesisUtterance: class { text: string; constructor(text: string) { this.text = text; } },
 	})) {
 		const before = Object.getOwnPropertyDescriptor(globalThis, key);

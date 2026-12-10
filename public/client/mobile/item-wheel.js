@@ -2,7 +2,7 @@ const ROW = "[data-item-wheel]";
 const TRIGGER = "button[data-wheel-for]";
 const CHOICE = ".mobile-item-wheel-choice";
 const HOLD_MS = 420;
-const SLOP = 10;
+export const ITEM_WHEEL_SLOP = 10;
 const RADIUS = 92;
 const EDGE = 8;
 
@@ -11,9 +11,10 @@ function siblingFor(element, selector, attribute, value) {
 		sibling !== element && sibling.matches(selector) && sibling.getAttribute(attribute) === value);
 }
 
-function place(layer, choices, x, y, viewport) {
+function place(layer, choices, x, y, viewport, radius) {
 	const bounds = layer.getBoundingClientRect();
-	const zoom = Number(getComputedStyle(layer).getPropertyValue("--mobile-ui-scale")) || 1;
+	const style = layer.ownerDocument.defaultView.getComputedStyle(layer);
+	const zoom = (Number(style.getPropertyValue("--mobile-ui-scale")) || 1) * (Number(style.zoom) || 1);
 	const width = (viewport?.width ?? bounds.width) / zoom;
 	const height = (viewport?.height ?? bounds.height) / zoom;
 	const left = ((viewport?.offsetLeft ?? 0) - bounds.left) / zoom;
@@ -23,8 +24,8 @@ function place(layer, choices, x, y, viewport) {
 	const halfHeight = Math.max(...sizes.map((size) => size.height)) / (2 * zoom);
 	const layout = (point, start, extent, half) => {
 		const inset = Math.min(extent / 2, half + EDGE);
-		const radius = Math.max(0, Math.min(RADIUS, extent / 2 - inset));
-		return [Math.max(start + inset + radius, Math.min(point, start + extent - inset - radius)), radius];
+		const reach = Math.max(0, Math.min(radius, extent / 2 - inset));
+		return [Math.max(start + inset + reach, Math.min(point, start + extent - inset - reach)), reach];
 	};
 	const [cx, rx] = layout((x - bounds.left) / zoom, left, width, halfWidth);
 	const [cy, ry] = layout((y - bounds.top) / zoom, top, height, halfHeight);
@@ -39,7 +40,7 @@ function place(layer, choices, x, y, viewport) {
 	});
 }
 
-export function mountItemWheel({ root, actionsFor, notify }) {
+export function mountItemWheel({ root, actionsFor, notify, allowHold = () => true, onOpen, doneLabel, radius = RADIUS }) {
 	const doc = root.ownerDocument;
 	const view = doc.defaultView;
 	const listeners = new AbortController();
@@ -78,14 +79,29 @@ export function mountItemWheel({ root, actionsFor, notify }) {
 		notify?.(error?.message || "Could not open or run the item action.");
 	}
 
-	async function choose(index) {
+	function refresh() {
+		if (!menu?.done) return;
+		let count = 0;
+		menu.choices.forEach((choice, index) => {
+			const pressed = menu.actions[index].pressed?.() === true;
+			choice.setAttribute("aria-pressed", String(pressed));
+			if (pressed) count++;
+		});
+		menu.done.textContent = `${doneLabel} · ${count}/${menu.choices.length}`;
+	}
+
+	async function choose(index, keepOpen = false) {
 		const { actions, row } = menu;
-		dismiss();
+		if (!keepOpen) dismiss();
 		if (!root.contains(row)) return;
 		try {
-			await actions[index].run();
+			const result = actions[index].run();
+			refresh();
+			await result;
 		} catch (error) {
 			failure(error);
+		} finally {
+			refresh();
 		}
 	}
 
@@ -101,23 +117,33 @@ export function mountItemWheel({ root, actionsFor, notify }) {
 		const layer = doc.createElement("div");
 		layer.className = "mobile-item-wheel";
 		layer.setAttribute("role", "group");
-		layer.setAttribute("aria-label", "Item actions");
-		const choices = actions.map(({ label }) => {
+		layer.setAttribute("aria-label", doneLabel ? "Card stickers" : "Item actions");
+		const choices = actions.map(({ label, glyph }) => {
 			const choice = doc.createElement("button");
 			choice.type = "button";
 			choice.className = CHOICE.slice(1);
 			choice.textContent = label;
+			if (glyph) choice.insertAdjacentHTML("afterbegin", glyph);
 			return choice;
 		});
 		const host = row.closest("dialog") ?? doc.body;
-		menu = { layer, row, opener, previousFocus: doc.activeElement, host, actions, choices, armed: -1 };
+		const done = doneLabel ? doc.createElement("button") : null;
+		menu = { layer, row, opener, previousFocus: doc.activeElement, host, actions, choices, done, armed: -1 };
 		layer.append(...choices);
+		if (done) {
+			done.type = "button";
+			done.className = "mobile-item-wheel-done";
+			layer.classList.add("mobile-item-wheel-multiple");
+			layer.append(done);
+			refresh();
+		}
 		host.append(layer);
-		place(layer, choices, x, y, view.visualViewport);
+		place(layer, choices, x, y, view.visualViewport, radius);
+		onOpen?.(row);
 		layer.addEventListener("click", (event) => {
 			if (menu?.layer !== layer || press) return;
 			const index = choices.indexOf(event.target?.closest?.(CHOICE));
-			if (index >= 0) void choose(index);
+			if (index >= 0) void choose(index, Boolean(done));
 			else dismiss();
 		});
 		return true;
@@ -125,7 +151,7 @@ export function mountItemWheel({ root, actionsFor, notify }) {
 
 	function point(event) {
 		const { clientX: x, clientY: y } = event;
-		const moved = Math.hypot(x - press.x, y - press.y) > SLOP;
+		const moved = Math.hypot(x - press.x, y - press.y) > ITEM_WHEEL_SLOP;
 		press.moved ||= moved;
 		const hit = moved && doc.elementFromPoint(x, y)?.closest(CHOICE);
 		const index = menu.choices.indexOf(hit);
@@ -138,7 +164,7 @@ export function mountItemWheel({ root, actionsFor, notify }) {
 	root.addEventListener("pointerdown", (event) => {
 		if (!event.isPrimary || event.button !== 0 || menu || press || event.target?.closest?.(TRIGGER)) return;
 		const row = rowFor(event.target);
-		if (!row) return;
+		if (!row || !allowHold(event, row)) return;
 		const pending = press = { row, target: event.target, id: event.pointerId, x: event.clientX, y: event.clientY, moved: false };
 		pending.timer = setTimeout(() => {
 			if (!root.contains(row) || !open(row, row, pending.x, pending.y)) {
@@ -161,7 +187,7 @@ export function mountItemWheel({ root, actionsFor, notify }) {
 	doc.addEventListener("pointermove", (event) => {
 		if (press?.id !== event.pointerId) return;
 		if (menu) point(event);
-		else if (Math.hypot(event.clientX - press.x, event.clientY - press.y) > SLOP) clearPress();
+		else if (Math.hypot(event.clientX - press.x, event.clientY - press.y) > ITEM_WHEEL_SLOP) clearPress();
 	}, capture);
 	doc.addEventListener("pointerup", (event) => {
 		if (press?.id !== event.pointerId) return;
@@ -200,7 +226,8 @@ export function mountItemWheel({ root, actionsFor, notify }) {
 		if (open(row, button, left + width / 2, top + height / 2)) menu.choices[0].focus({ preventScroll: true });
 	}, capture);
 	root.addEventListener("contextmenu", (event) => {
-		if (rowFor(event.target)) event.preventDefault();
+		const row = rowFor(event.target);
+		if (row && allowHold(event, row)) event.preventDefault();
 	}, capture);
 	doc.addEventListener("keydown", (event) => {
 		if (event.key === "Escape") {
@@ -210,7 +237,7 @@ export function mountItemWheel({ root, actionsFor, notify }) {
 			}
 			dismiss();
 		} else if (menu && event.key === "Tab") {
-			const { choices } = menu;
+			const choices = menu.done ? [...menu.choices, menu.done] : menu.choices;
 			const index = choices.indexOf(doc.activeElement);
 			const next = index === -1 ? (event.shiftKey ? choices.length - 1 : 0)
 				: (index + (event.shiftKey ? -1 : 1) + choices.length) % choices.length;
@@ -229,6 +256,16 @@ export function mountItemWheel({ root, actionsFor, notify }) {
 
 	return {
 		dismiss,
+		dismissFor(row) {
+			if (menu?.row === row || press?.row === row) dismiss();
+		},
+		refresh,
+		openFor(row, opener = row) {
+			if (!root.contains(row)) return;
+			dismiss();
+			const { left, top, width, height } = opener.getBoundingClientRect();
+			if (open(row, opener, left + width / 2, top + height / 2)) menu.choices[0].focus({ preventScroll: true });
+		},
 		destroy() {
 			dismiss();
 			listeners.abort();

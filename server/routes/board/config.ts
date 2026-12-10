@@ -20,6 +20,7 @@ import { beginCompact, endCompact, whenCompacted } from "../../waiters.ts";
 import { homeCard, refreshOwned } from "./message.ts";
 import { cardFor, plainCardFor } from "../../cards.ts";
 import { join } from "node:path";
+import { isStickerKind } from "../../card-stickers.ts";
 
 
 
@@ -154,6 +155,24 @@ export async function onCompact(req, res, board) {
 }
 
 
+
+export async function onSticker(req, res, board) {
+	const body = await readJson(req, res);
+	if (!body) return;
+	const { cardId, sticker, enabled } = body;
+	if (!isStickerKind(sticker) || typeof enabled !== "boolean") return void fail(res, 400, "invalid sticker change");
+	const thread = board.threads.get(cardId);
+	const note = board.cards.get(cardId);
+	const held = thread && !thread.hidden ? thread : note?.type === "note" ? note : null;
+	if (!held) return void fail(res, 404, "no such thread or note");
+	const stickers = new Set(held.stickers);
+	if (enabled) stickers.add(sticker);
+	else stickers.delete(sticker);
+	held.stickers = [...stickers];
+	broadcast(board, { type: "stickers", id: held.id, stickers: held.stickers });
+	scheduleSave(board);
+	answer(res, 200, { stickers: held.stickers });
+}
 
 export async function onLayout(req, res, board) {
 	const body = await readJson(req, res);

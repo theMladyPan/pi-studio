@@ -5,7 +5,9 @@ import type { TestContext } from "node:test";
 import { mountItemWheel } from "../public/client/mobile/item-wheel.js";
 
 class Page extends EventTarget {
-	defaultView = new EventTarget();
+	defaultView = Object.assign(new EventTarget(), {
+		getComputedStyle: () => ({ getPropertyValue: () => "", zoom: "1" }),
+	});
 	body = new Element(this, "body");
 	activeElement = this.body;
 	hidden = false;

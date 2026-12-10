@@ -7,7 +7,7 @@ import { mountQuick } from "../public/client/mobile/quick.js";
 class Element extends EventTarget {
 	id = "fixture";
 	children: Element[] = [];
-	classList = { add() {}, remove() {} };
+	classList = { add() {}, remove() {}, toggle() {} };
 	dataset: Record<string, string> = {};
 	style = { setProperty() {}, left: "", top: "" };
 	attributes = new Map<string, string>();
@@ -28,7 +28,8 @@ class Element extends EventTarget {
 
 function fixture(t: TestContext) {
 	const document = Object.assign(new EventTarget(), { createElement: () => new Element() });
-	for (const [key, value] of Object.entries({ document, window: new EventTarget() })) {
+	const getComputedStyle = () => ({ getPropertyValue: () => "" });
+	for (const [key, value] of Object.entries({ document, window: new EventTarget(), getComputedStyle })) {
 		const before = Object.getOwnPropertyDescriptor(globalThis, key);
 		Object.defineProperty(globalThis, key, { configurable: true, value });
 		t.after(() => {

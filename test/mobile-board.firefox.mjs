@@ -512,6 +512,28 @@ export async function exerciseMobile({ base, token, dir, env, workspace, threadI
 		await ev(`location.hash = ${JSON.stringify(`#thread/${pagerId}`)}`);
 		await until('!!fx.field() && !fx.el("#mobile-pager").hidden');
 		await check('fx.hittable(fx.el("#mobile-back")) && fx.hittable(fx.el("#mobile-next")) && fx.hittable(fx.send())');
+		const headPoint = async (selector) => JSON.parse(await ev(`(() => {
+			const head = fx.el(${JSON.stringify(selector)});
+			const { left, top, height } = head.getBoundingClientRect();
+			return JSON.stringify({ x: Math.round(left + 15), y: Math.round(top + height / 2) });
+		})()`));
+		const pointer = (actions, pointerType = "mouse") => call("input.performActions", {
+			context, actions: [{ type: "pointer", id: `sticker-${pointerType}`, parameters: { pointerType }, actions }],
+		});
+		const hold = async (selector, pointerType) => pointer([
+			{ type: "pointerMove", ...await headPoint(selector) }, { type: "pointerDown", button: 0 },
+			{ type: "pause", duration: 515 }, { type: "pointerUp", button: 0 },
+		], pointerType);
+		const wheelFits = '[...document.querySelectorAll(".mobile-item-wheel-choice")].length === 8 && [...document.querySelectorAll(".mobile-item-wheel-choice")].every(fx.hittable)';
+		await ev('fx.el(".card-sticker-handle").scrollIntoView({ block: "center" })');
+		await hold(".card-sticker-handle", "touch");
+		await check(wheelFits);
+		await ev('const items = document.querySelectorAll(".mobile-item-wheel-choice"); items[0].click(); items[1].click();');
+		await check('fx.el(".mobile-item-wheel-done").textContent === "Done · 2/8"');
+		await ev('fx.el(".mobile-item-wheel-done").click()');
+		await until('document.querySelectorAll(".card-sticker").length === 2');
+		await reload();
+		await until('document.querySelectorAll(".card-sticker").length === 2');
 		await ev('fx.el("#quick-launch").click()');
 		await check('fx.el("#quick-wheel").classList.contains("is-compact") && [...document.querySelectorAll(".mobile-quick-tool:not([hidden])")].every(fx.hittable)');
 		await ev('fx.el(".mobile-quick-tool[data-tool=context]").click()');
@@ -519,6 +541,28 @@ export async function exerciseMobile({ base, token, dir, env, workspace, threadI
 		await ev('fx.el(".mobile-quick-close").click(); fx.el("#mobile-settings-tab").click()');
 		await until('!fx.el("#mobile-settings").hidden');
 		await ev('const scale = fx.el("#mobile-ui-scale"); scale.value = "100"; scale.dispatchEvent(new Event("change"))');
+
+		await viewport(1000, 750);
+		const note = await post(`/card/note?workspace=${workspace}&token=${token}`, { key: "sticker-browser", markdown: "Classic sticker fixture" });
+		assert.equal(note.status, 200);
+		const { cardId: noteId } = await note.json();
+		await navigate(`${base}${path}?view=classic&token=${token}&jump=sticker-browser`);
+		const selector = `.card[data-id="${noteId}"] .head`;
+		await until(`!!fx.el(${JSON.stringify(selector)})`);
+		const point = await headPoint(selector);
+		const left = await ev(`fx.el(${JSON.stringify(selector)}).parentElement.style.left`);
+		await hold(selector);
+		await check(wheelFits);
+		await ev('document.querySelectorAll(".mobile-item-wheel-choice")[4].click(); fx.el(".mobile-item-wheel-done").click()');
+		await check(`(() => {
+			const card = fx.el(${JSON.stringify(selector)}).parentElement;
+			const sticker = card.querySelector('.card-sticker[data-kind="star"]');
+			return sticker.getBoundingClientRect().top < card.getBoundingClientRect().top && card.style.left === ${JSON.stringify(left)};
+		})()`);
+		await pointer([{ type: "pointerMove", ...point }, { type: "pointerDown", button: 0 },
+			{ type: "pointerMove", x: point.x + 45, y: point.y + 20 }, { type: "pointerUp", button: 0 }]);
+		await check(`fx.el(${JSON.stringify(selector)}).parentElement.style.left !== ${JSON.stringify(left)} && !fx.el(".mobile-item-wheel-multiple")`);
+		await viewport(320, 680);
 
 		// HTML cards run local interaction in a sandbox and keep their state on board updates.
 		const html = `<button id="preview" onclick="this.textContent = 'Clicked'">Try mock</button>

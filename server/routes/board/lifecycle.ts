@@ -573,6 +573,7 @@ function duplicatePlainCard(board, held) {
 	delete copy.key;
 	delete copy.rect;
 	delete copy.pinned;
+	delete copy.stickers;
 	board.cards.set(copy.id, copy);
 	broadcast(board, { type: "card", card: plainCardFor(copy, board) });
 	scheduleSave(board);
