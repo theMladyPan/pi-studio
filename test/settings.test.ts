@@ -298,7 +298,8 @@ test("every leaf carries a value, and the defaults object the caller passed is w
 	assert.equal(byId.thinking.value, "high");
 	assert.equal(byId.editor.value, "/usr/bin/code");
 	assert.equal(byId.path.value, "simple");
-	assert.equal(byId.childIntegration.value, "cherry-pick");
+	assert.equal(byId.childIntegration.value, "merge", "the retired cherry-pick default falls back to merge");
+	assert.deepEqual(byId.childIntegration.options, ["merge", "rebase"]);
 	assert.equal(byId.dimOthers.value, false);
 	assert.deepEqual(byId.toolsOff.value, ["bash"]);
 	assert.deepEqual(byId.extensionsOff.value, []);

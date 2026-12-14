@@ -14,7 +14,7 @@
 import { CARD_AUDIENCE, CARD_DEFAULTS, CARD_LEVELS, CARD_VERBOSITY } from "./card-settings.ts";
 import { PATH_NAMES, PROMPT_FOLDERS, promptFiles } from "./child/modes.ts";
 import { AGENTS_FILE, STUDIO_FILE } from "./workspace-prompt.ts";
-import { CHILD_INTEGRATION, INTEGRATION_DEFAULT } from "./integration.ts";
+import { CHILD_INTEGRATION, integrationOf } from "./integration.ts";
 import { THINKING_LEVELS } from "./models.ts";
 import { programOnPath } from "./paths.ts";
 import { LOOPBACK, localAddresses } from "./listen.ts";
@@ -453,7 +453,7 @@ export function settingsDocument({ scope, values, title, subtitle, foot }: Setti
 						type: "select",
 						pick: "childIntegration",
 						options: [...CHILD_INTEGRATION],
-						value: values.childIntegration ?? INTEGRATION_DEFAULT,
+						value: integrationOf(values),
 						write: write("childIntegration"),
 					},
 				],

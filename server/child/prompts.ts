@@ -5,7 +5,7 @@
  */
 import { AGENTS_DIR, shortId, workdirOf } from "../worktrees/make.ts";
 import { cardsBlock } from "../card-settings.ts";
-import { INTEGRATION_COMMAND, integrationOf } from "../integration.ts";
+import { CHERRY_PICK_GUIDANCE, INTEGRATION_PROMPT, integrationOf } from "../integration.ts";
 import { promptText } from "./modes.ts";
 import { STUDIO_FILE, workspacePromptText } from "../workspace-prompt.ts";
 import { existsSync } from "node:fs";
@@ -129,9 +129,8 @@ export function boardPrompt(board, thread, scratch?) {
 		"Report the work phase with report_status (reading, writing, merging, system) and pull get_board_status before any merge, rebase or other operation that touches every worktree.",
 		"How many cards this thread writes, and what may be inside one, is set at the end of this prompt.",
 		worktreePrompt(board, thread),
-		// How a branch a child cut comes back onto this board's own branch: one strategy and the git command
-		// that carries it out, so the boss reads the rule rather than three it has to choose between.
-		`The board brings a child's work back with: ${integration} — ${INTEGRATION_COMMAND[integration]}.`,
+		`The board brings a child's work back with: ${INTEGRATION_PROMPT[integration]}`,
+		CHERRY_PICK_GUIDANCE,
 		cardsBlock(board.config),
 	].filter(Boolean).join("\n");
 }

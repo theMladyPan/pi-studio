@@ -5,7 +5,6 @@ import { test } from "node:test";
 import { boardSettingsValues, settingsDocument } from "../server/settings-document.ts";
 import { PATH_NAMES, PROMPT_FOLDERS } from "../server/child/modes.ts";
 import { CARD_AUDIENCE, CARD_LEVELS, CARD_VERBOSITY } from "../server/card-settings.ts";
-import { CHILD_INTEGRATION } from "../server/integration.ts";
 import { THINKING_LEVELS } from "../server/models.ts";
 
 /**
@@ -225,7 +224,7 @@ test("every leaf carries a value, and the board's own choices are the ones the p
 	// The lists are the daemon's own, not a copy written out here.
 	assert.deepEqual(byId.thinking.options, THINKING_LEVELS);
 	assert.deepEqual(byId.path.options, PATH_NAMES);
-	assert.deepEqual(byId.childIntegration.options, CHILD_INTEGRATION);
+	assert.deepEqual(byId.childIntegration.options, ["merge", "rebase"]);
 	assert.deepEqual(byId.cardsVerbosity.options, CARD_VERBOSITY);
 	assert.deepEqual(byId.cardsAudience.options, CARD_AUDIENCE);
 	for (const id of ["showCodeFragments", "showMathFormulas", "showCharts", "showReferences"]) {
