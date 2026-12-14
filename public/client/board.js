@@ -50,6 +50,8 @@ viewport.addEventListener("scroll", () => {
   viewport.scrollLeft = 0;
 });
 const emptyHint = document.getElementById("empty");
+const boardLoading = document.getElementById("boardLoading");
+let boardReady = false;
 const live = document.getElementById("live");
 const liveText = document.getElementById("liveText");
 const liveClock = document.getElementById("liveClock");
@@ -3259,7 +3261,7 @@ function queuedActs(entry, wrap, index) {
  */
 function startEditingTurn(entry, wrap, index) {
   if (wrap.dataset.editing) return;
-  const turn = Array.isArray(entry.data?.turns) ? entry.data.turns[index] : null;
+  const turn = entry.data?.turns?.[index - (entry.data.turnStart ?? 0)];
   if (!turn || turn.status !== "queued") return;
   // One field at a time: a press on another waiting message keeps what the open one holds and closes it.
   entry.finishTurnEdit?.(true);
@@ -3476,27 +3478,89 @@ function pinToBottom(entry) {
   settle();
 }
 
+function paintHistoryButton(entry) {
+  if (!entry.historyButton && entry.historyStart > 0) {
+    const button = el("button", "thread-history studio-control");
+    button.type = "button";
+    button.addEventListener("click", () => void loadOlderTurns(entry));
+    entry.thread.before(button);
+    entry.historyButton = button;
+  }
+  const button = entry.historyButton;
+  if (!button) return;
+  button.hidden = entry.historyStart === 0;
+  button.disabled = Boolean(entry.historyLoading);
+  button.textContent = entry.historyLoading ? "Loading older messages…" : `Load older messages (${entry.historyStart})`;
+}
+
+async function loadOlderTurns(entry) {
+  const before = entry.historyStart;
+  if (!before || entry.historyLoading) return;
+  entry.historyLoading = true;
+  paintHistoryButton(entry);
+  try {
+    if (entry.data.turnStart) {
+      const params = new URLSearchParams(auth);
+      params.set("card", entry.id);
+      params.set("before", String(before));
+      const response = await fetch(`/card-history?${params}`, { cache: "no-store" });
+      await checkResponse(response);
+      const page = await response.json();
+      if (byId.get(entry.id) !== entry) return;
+      if (!Array.isArray(page.turns) || !Number.isSafeInteger(page.turnStart) || page.turnStart < 0 || page.turnStart + page.turns.length !== before || page.turns.length === 0) {
+        throw new Error("conversation history changed");
+      }
+      if (entry.data.turnStart === before) {
+        entry.data = { ...entry.data, turnStart: page.turnStart, turns: [...page.turns, ...entry.data.turns] };
+      }
+      entry.historyStart = page.turnStart;
+    } else {
+      // A live update carries full turns. Reveal the next page from that newer copy.
+      entry.historyStart = Math.max(0, before - 10);
+    }
+    const { scroll } = entry;
+    const top = scroll.scrollTop;
+    const height = scroll.scrollHeight;
+    entry.pinnedBottom = false;
+    paintThread(entry, entry.data);
+    cancelAnimationFrame(entry.scrollFrame);
+    scroll.scrollTop = top + scroll.scrollHeight - height;
+    refreshXrefs();
+  } catch (error) {
+    footNote(`Could not load older messages: ${error.message}`, true);
+  } finally {
+    entry.historyLoading = false;
+    paintHistoryButton(entry);
+  }
+}
+
 /**
  * Follow-ups live in the card they are about, below its body, so asking again never pushes a
  * new card onto the canvas.
  */
 function paintThread(entry, data) {
   const turns = Array.isArray(data.turns) ? data.turns : [];
+  const offset = data.turnStart ?? 0;
+  const count = offset + turns.length;
   const last = turns[turns.length - 1];
-  // A withdrawn turn is not drawn, but it keeps its place in the list: each row carries the daemon's own
-  // index, so every act on a row names the turn the daemon holds rather than the row's place on screen.
-  const rows = turns.map((turn, index) => ({ turn, index })).filter(({ turn }) => !withdrawnTurn(turn));
+  const unfinished = turns.findIndex((turn) => turn.streaming || turn.status === "queued" || turn.status === "sent");
+  entry.historyStart = Math.max(offset, Math.min(entry.historyStart ?? offset, unfinished < 0 ? count : offset + unfinished));
+  paintHistoryButton(entry);
+  // A withdrawn turn keeps its index, so row actions still address the daemon's own turn.
+  const rows = turns.slice(entry.historyStart - offset)
+    .map((turn, index) => ({ turn, index: index + entry.historyStart }))
+    .filter(({ turn }) => !withdrawnTurn(turn));
   // A thread the card is created with is drawn as history, so this paint is the last one that can say
   // the conversation is opening: read before `threadSeen` is seeded below.
   const firstPaint = entry.threadSeen === undefined;
   // News is a turn that was not there before, or the last turn's answer landing; a thread the
   // card is created with is history. Either way it fires once per real answer.
-  const seen = entry.threadSeen ?? { count: turns.length, answered: Boolean(last?.reply) };
+  const seen = entry.threadSeen ?? { count, answered: Boolean(last?.reply) };
   // A card created with no turns carries no conversation to open, so the paint that gives it its first
   // one is the paint that opens it, exactly as a first paint would.
-  const opened = !firstPaint && seen.count === 0 && turns.length > 0;
-  const fresh = turns.length > seen.count || (Boolean(last?.reply) && !seen.answered);
-  entry.threadSeen = { count: turns.length, answered: Boolean(last?.reply) };
+  const opened = !firstPaint && seen.count === 0 && count > 0;
+  const fresh = count > seen.count || (Boolean(last?.reply) && !seen.answered);
+  entry.threadSeen = { count, answered: Boolean(last?.reply) };
   // A card whose every turn was taken back has nothing to read, so its strip takes no border and no padding.
   entry.thread.hidden = rows.length === 0;
   // Reading position: an answer growing under someone who is already at the bottom keeps them
@@ -4808,7 +4872,7 @@ function bodySame(before, after) {
   );
 }
 
-function applyMessage(data, quiet = false) {
+function applyMessage(data, quiet = false, refreshLinks = true) {
   const existing = byId.get(data.id);
   if (existing) {
     if (!replaying && !quiet) {
@@ -4838,7 +4902,7 @@ function applyMessage(data, quiet = false) {
   }
   const entry = makeCard(data, quiet);
   // A card that arrives can be what another card's link was waiting for.
-  refreshXrefs();
+  if (refreshLinks) refreshXrefs();
   recomputePill();
   if (!sawFirstCard) {
     sawFirstCard = true;
@@ -5141,7 +5205,8 @@ function reveal(node) {
 }
 
 function updateEmpty() {
-  if (emptyHint) emptyHint.style.display = cards.length ? "none" : "grid";
+  if (emptyHint) emptyHint.hidden = !boardReady || cards.length > 0;
+  if (boardLoading) boardLoading.hidden = boardReady || cards.length > 0;
 }
 
 // ---------- mobile picker: the decisions -----------------------------------
@@ -6245,7 +6310,7 @@ let knownWorkspaceList = [];
 let namedWorkspaces = new Set();
 function loadWorkspaces(refresh = false) {
   if (refresh) knownWorkspaces = null;
-  knownWorkspaces ??= fetch("/workspaces", { cache: "no-store" })
+  knownWorkspaces ??= fetch("/workspaces?view=links", { cache: "no-store" })
     .then(async (response) => {
       await checkResponse(response);
       const payload = await response.json();
@@ -16681,10 +16746,11 @@ let linkDelay = 500;
 
 function connect() {
   const protocol = location.protocol === "https:" ? "wss:" : "ws:";
-  const source = new WebSocket(`${protocol}//${location.host}/events?${auth}`);
+  const eventsPath = `/events?${auth}&history=recent`;
+  const source = new WebSocket(`${protocol}//${location.host}${eventsPath}`);
   let opened = false;
   const connectByEventSource = () => {
-    const fallback = new EventSource(`/events?${auth}`);
+    const fallback = new EventSource(eventsPath);
     fallback.onopen = () => setLive(true);
     fallback.onerror = () => {
       if (fallback.readyState === EventSource.CLOSED) setLive(false, "session expired or token refused — reopen the link pi printed");
@@ -16767,8 +16833,11 @@ function connect() {
       // badge, centre or restore a target again.
       try {
         for (const row of payload.activity || []) applyActivity(row);
-        for (const card of payload.cards || []) applyMessage(card);
+        for (const card of payload.cards || []) applyMessage(card, false, false);
         applyClosed(payload.closed);
+        boardReady = true;
+        updateEmpty();
+        refreshXrefs();
       } finally {
         replaying = false;
       }

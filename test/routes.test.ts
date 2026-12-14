@@ -164,6 +164,75 @@ async function questionCard(daemon: Daemon, board: string) {
 }
 
 describe("routes", { concurrency: 8 }, () => {
+	test("Classic startup sends recent turns and pages older turns by their original index", async () => {
+		const state = mkdtempSync(join(tmpdir(), "pi-studio-history-"));
+		const folder = join(state, "project");
+		const id = "001122334455";
+		const turns = Array.from({ length: 31 }, (_, i) => ({
+			text: `message ${i}`,
+			status: i === 13 ? "stopped" : "answered",
+			...(i === 13 ? { error: "withdrawn" } : {}),
+			at: i,
+		}));
+		mkdirSync(join(folder, ".pi-studio"), { recursive: true });
+		writeFileSync(join(state, "workspaces.json"), JSON.stringify({ version: 1, workspaces: [{ id, name: "project", folder }] }));
+		writeFileSync(join(folder, ".pi-studio", "board.json"), JSON.stringify({
+			version: 1,
+			threads: [{ id: "thread", turns }, { id: "hidden", hidden: true, turns }],
+			cards: [{ id: "note", type: "note", markdown: "note body", turns }],
+		}));
+		const daemon = await boot(state);
+		const query = `workspace=${id}&token=${daemon.token}`;
+		try {
+			const ws = new WebSocket(liveUrl(daemon, `/events?${query}&history=recent`));
+			let snapshot;
+			try {
+				snapshot = await new Promise<{ type: string; cards: { id: string; turnStart: number; turns: { text: string }[] }[] }>((resolve, reject) => {
+					const timeout = setTimeout(() => reject(new Error("no board snapshot")), 5_000);
+					ws.addEventListener("message", (event) => { clearTimeout(timeout); resolve(JSON.parse(event.data)); }, { once: true });
+					ws.addEventListener("error", () => { clearTimeout(timeout); reject(new Error("no board stream")); }, { once: true });
+				});
+			} finally {
+				ws.close();
+			}
+			assert.equal(snapshot.type, "snapshot");
+			assert.deepEqual(snapshot.cards.map(({ id, turnStart, turns }) => [id, turnStart, turns.length, turns[0].text]), [
+				["thread", 21, 10, "message 21"], ["note", 21, 10, "message 21"],
+			]);
+			const stream = await fetch(`${daemon.base}/events?${query}&history=recent`);
+			assert.ok(stream.body);
+			const reader = stream.body.getReader();
+			try {
+				let text = "";
+				const decoder = new TextDecoder();
+				while (!text.includes("\n\n")) {
+					const part = await reader.read();
+					assert.equal(part.done, false);
+					text += decoder.decode(part.value, { stream: true });
+				}
+				assert.deepEqual(JSON.parse(text.split("\n\n")[0].slice(6)).cards, snapshot.cards);
+			} finally {
+				await reader.cancel();
+			}
+			const page = async (card: string, before: number) => get(daemon, `/card-history?${query}&card=${card}&before=${before}`);
+			const older = JSON.parse((await page("thread", 21)).body);
+			assert.equal(older.turnStart, 11);
+			assert.deepEqual(older.turns.map((turn: { text: string }) => turn.text), turns.slice(11, 21).map((turn) => turn.text));
+			assert.equal(older.turns[2].error, "withdrawn");
+			assert.equal(JSON.parse((await page("note", 1)).body).turns[0].text, "message 0");
+			assert.equal((await page("hidden", 21)).status, 404);
+			assert.equal((await page("thread", 0)).status, 400);
+			assert.equal((await get(daemon, `/card-history?workspace=${id}&card=thread&before=21`)).status, 403);
+			const full = JSON.parse((await get(daemon, `/state?${query}`)).body);
+			assert.equal(full.cards[0].turns.length, 31);
+			const links = JSON.parse((await get(daemon, `/workspaces?${query}&view=links`)).body);
+			assert.deepEqual(links.workspaces.find((row: { id: string }) => row.id === id), { id, name: "project", folder });
+		} finally {
+			daemon.child.kill();
+			removeTree(state);
+		}
+	});
+
 	test("the daemon boots, opens a workspace, and answers for its board", async () => {
 		const folder = mkdtempSync(join(tmpdir(), "pi-studio-routes-"));
 		const daemon = await boot(folder);

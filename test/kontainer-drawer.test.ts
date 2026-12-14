@@ -24,12 +24,11 @@ test("the page carries the drawer, its scrim, its stylesheet and the door in the
 	assert.match(page, /<link rel="stylesheet" href="\/client\/styles\/tokens\.css" \/>/, "the board links the shared roles first");
 	assert.match(page, /<link rel="stylesheet" href="\/client\/styles\/board\.css" \/>/, "the board's own sheet follows the shared roles");
 	assert.match(page, /<link rel="stylesheet" href="\/client\/kontainer-drawer\.css" \/>/, "the board links the drawer's own stylesheet");
-	// The order is the cascade: tokens, then board, then kontainer, then xterm at the foot of the page.
 	const tokensAt = page.indexOf("/client/styles/tokens.css");
 	const boardAt = page.indexOf("/client/styles/board.css");
 	const kontainerAt = page.indexOf("/client/kontainer-drawer.css");
-	const xtermAt = page.indexOf("/client/vendor/xterm.css");
-	assert.ok(tokensAt >= 0 && boardAt > tokensAt && kontainerAt > boardAt && xtermAt > kontainerAt, "tokens, board, kontainer and xterm link in that order");
+	assert.ok(tokensAt >= 0 && boardAt > tokensAt && kontainerAt > boardAt, "tokens, board and kontainer link in that order");
+	assert.doesNotMatch(page, /\/client\/vendor\/(?:xterm|addon-fit)/, "the terminal assets wait for the first open");
 	assert.match(page, /<div id="kontainerScrim" hidden><\/div>/, "the scrim under the drawer");
 	assert.match(page, /<section id="kontainerDrawer" class="drawer-shell drawer-slide" aria-label="kontainer" inert>/, "the drawer itself, shut and inert until it rolls down");
 	// The door stands with the other three in the toolbox, so the menu opens and closes it like them.
@@ -529,6 +528,7 @@ function standInPage() {
 	Object.assign(globalThis, {
 		document: {
 			body,
+			head: { append: (asset: { onload: () => void }) => queueMicrotask(asset.onload) },
 			activeElement: null,
 			documentElement: { style: { setProperty: () => {} } },
 			getElementById: (id: string) => elements.get(id) ?? null,
@@ -610,6 +610,7 @@ test("a command handed over before the socket is up is typed in when it opens", 
 	const drawer = await drawerFor("b08b6688eaf9");
 	drawer.runCommand("docker logs -f 1a2b3c");
 	assert.equal(drawer.isOpen(), true, "the command rolls the drawer up");
+	await new Promise(setImmediate);
 	assert.equal(FakeSocket.instances.length, 1, "the first command starts the shell");
 	const socket = FakeSocket.instances[0];
 	assert.deepEqual(socket.sent, [], "nothing is written to a socket that is still opening");
@@ -623,6 +624,7 @@ test("a command handed over to an open shell goes straight in", async () => {
 	FakeSocket.instances = [];
 	const drawer = await drawerFor("b08b6688eaf9");
 	drawer.open();
+	await new Promise(setImmediate);
 	const socket = FakeSocket.instances[0];
 	socket.fire("open");
 	drawer.runCommand("docker exec -it 1a2b3c sh");

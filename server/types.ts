@@ -28,6 +28,8 @@ export type ThreadCard = {
 	/** The mode the run in flight follows, set only when it differs from the mode the card shows. */
 	modeAtRun?: string;
 	turns: unknown[];
+	/** Absolute index of the first supplied turn. Omitted on full cards. */
+	turnStart?: number;
 	rect?: { x: number; y: number; w: number; h: number };
 	stickers?: import("./card-stickers.ts").StickerKind[];
 	mini?: boolean;

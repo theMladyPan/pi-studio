@@ -19,7 +19,7 @@ import { answer, fail, readBody, rejectUpgrade, send, serveStatic, upgradeWebSoc
 import { activeConfig, activeHomeDefaults, describeWorkspace, ensureScratch, reloadWorkspaces, welcomeClients, workspaceById, workspaceList, workspaces } from "./workspaces.ts";
 import { boardFor, boardFrom, boards, flushBoard } from "./store.ts";
 import { boardSettingsValues, settingsDocument } from "./settings-document.ts";
-import { boardMeta, cardsFor } from "./cards.ts";
+import { boardMeta, cardHistory, cardsFor } from "./cards.ts";
 import { closedCards } from "./bus.ts";
 import { BUILTIN_TOOLS, CHILD_EXTENSIONS, THINKING_LEVELS, modelCatalog, readScope, resolveScope, saidScopeProblems } from "./models.ts";
 import { onDefaults, onForgetWorkspace, onOpenWorkspace, onPickFile, onPickFolder, onScratchEmpty, onSettingsAudio, onSettingsOpenAiKey, onSettingsDefaults, onSettingsGeneral, onSettingsTlsGenerate } from "./routes/crossroads.ts";
@@ -269,7 +269,7 @@ function startLiveStream(req, socket, head) {
 	client.onClose = forget;
 	send(new Set([client]), {
 		type: "snapshot",
-		cards: cardsFor(board),
+		cards: cardsFor(board, url.searchParams.get("history") === "recent"),
 		cardLinks: board.cardLinks,
 		closed: closedCards(board),
 		activity: board.activity,
@@ -605,7 +605,7 @@ function requestHandler(req, res) {
 			res.writeHead(200, headers);
 			send(new Set([res]), {
 				type: "snapshot",
-				cards: cardsFor(board),
+				cards: cardsFor(board, url.searchParams.get("history") === "recent"),
 				cardLinks: board.cardLinks,
 				closed: closedCards(board),
 				activity: board.activity,
@@ -637,7 +637,10 @@ function requestHandler(req, res) {
 
 		// ----- crossroads -----
 		if (req.method === "GET" && url.pathname === "/workspaces") {
-			answer(res, 200, { workspaces: workspaceList().map(describeWorkspace), instance: INSTANCE });
+			const linksOnly = url.searchParams.get("view") === "links";
+			const rows = workspaceList();
+			const workspaces = linksOnly ? rows.map(({ id, name, folder }) => ({ id, name, folder })) : rows.map(describeWorkspace);
+			answer(res, 200, { workspaces, instance: INSTANCE });
 			return;
 		}
 		// What every board opened from here is born with. The crossroads sets it; a board may then
@@ -889,6 +892,17 @@ function requestHandler(req, res) {
 			const board = boardFrom(url, res);
 			if (!board) return;
 			onWorkspacePrompt(url, res, board);
+			return;
+		}
+		if (req.method === "GET" && url.pathname === "/card-history") {
+			const id = url.searchParams.get("card");
+			const before = Number(url.searchParams.get("before"));
+			if (!id || !Number.isSafeInteger(before) || before < 1) return fail(res, 400, "card and a positive turn index are required");
+			const board = boardFrom(url, res);
+			if (!board) return;
+			const page = cardHistory(board, id, before);
+			if (!page) return fail(res, 404, "no such card");
+			answer(res, 200, page);
 			return;
 		}
 		if (req.method === "GET" && url.pathname === "/state") {

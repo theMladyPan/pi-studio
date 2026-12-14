@@ -9,7 +9,7 @@
 <link rel="stylesheet" href="/client/styles/tokens.css" />
 <link rel="stylesheet" href="/client/styles/primitives.css" />
 <!-- The board's own sheet: the rules lifted out of the inline block, in the same order, linked where
-     that block sat, so they still come before the kontainer drawer's sheet and xterm's. -->
+     that block sat, so they still come before the kontainer drawer's sheet. -->
 <link rel="stylesheet" href="/client/styles/board.css" />
 <link rel="stylesheet" href="/client/mobile/item-wheel.css" />
 <link rel="stylesheet" href="/client/styles/card-stickers.css" />
@@ -394,7 +394,10 @@
 
 <div id="viewport">
   <div id="world"></div>
-  <div class="empty" id="empty">press + for a thread, card, or command, or t for a thread</div>
+  <div class="empty" id="empty" hidden>press + for a thread, card, or command, or t for a thread</div>
+  <div class="empty" id="boardLoading" role="status">
+    <div class="board-skeleton">Loading board…</div>
+  </div>
 </div>
 
 <!-- The narrow presentation: a picker of cards grouped by thread, and the bar that stands over
@@ -553,9 +556,6 @@
   <div class="logs-foot"><span id="logsFoot"></span><span class="logs-grow"></span><span>collapsed to 120 chars · click a line to expand</span></div>
 </section>
 
-<link rel="stylesheet" href="/client/vendor/xterm.css">
-<script src="/client/vendor/xterm.js"></script>
-<script src="/client/vendor/addon-fit.js"></script>
 <script type="module" src="/client/board.js"></script>
 </body>
 </html>

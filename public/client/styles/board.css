@@ -1466,6 +1466,14 @@
   #promptEditor .pe-foot button:hover { background: #30363d; }
   .empty { position: absolute; inset: 0; display: grid; place-items: center; color: var(--muted);
     font-size: 14px; pointer-events: none; text-align: center; padding: 20px; }
+  .empty[hidden], button.thread-history[hidden] { display: none; }
+  .board-skeleton { min-inline-size: 14rem; padding: var(--studio-space-l);
+    background: var(--studio-color-panel); border: var(--studio-border-width) solid var(--studio-color-divider);
+    border-radius: var(--studio-radius-panel); }
+  .board-skeleton::after { content: ""; display: block; block-size: var(--studio-space-xs);
+    margin-block-start: var(--studio-space-s); background: var(--studio-color-divider);
+    border-radius: var(--studio-radius-pill); }
+  button.thread-history { display: block; margin: var(--studio-space-xs) auto; padding: var(--studio-space-xs) var(--studio-space-s); }
   /* The git drawer: the Git Graph page in a panel that rolls down under the header, from `g` in the
      header or on the board. It slides by `transform` and not by height because a height animation makes
      the graph inside redraw its whole SVG on every frame, while a transform costs one composited layer
