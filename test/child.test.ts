@@ -176,6 +176,27 @@ test("the prompts tell the child which board it is drawing on", () => {
 	assert.ok(worktree.includes(thread.worktree.path), "the worktree prompt does not name the tree");
 });
 
+test("the parent prompt gives only the board's chosen child integration strategy", () => {
+	const promptFor = (childIntegration?: string) => boardPrompt({ ...board, config: { childIntegration } }, thread);
+	assert.match(promptFor(), /merge — git merge --no-ff <branch>/);
+	assert.match(promptFor("merge"), /merge — git merge --no-ff <branch>/);
+
+	const linear = promptFor("rebase"); // The saved strategy ID stays compatible with existing boards.
+	assert.match(linear, /rebase \+ fast-forward/);
+	assert.match(linear, /git -C "<child-worktree>" rebase --no-update-refs <parent-branch>/);
+	assert.match(linear, /git merge --ff-only <child-branch>/);
+	assert.doesNotMatch(linear, /git merge --no-ff|git cherry-pick/);
+
+	const selective = promptFor("cherry-pick");
+	assert.match(selective, /git cherry-pick <sha>/);
+	assert.match(selective, /explicitly approved commits/);
+	assert.doesNotMatch(selective, /git merge --ff-only|git merge --no-ff/);
+	assert.doesNotMatch(
+		boardPrompt({ ...board, config: { childIntegration: "rebase" } }, { ...thread, parentThread: "parent" }),
+		/git merge --ff-only/,
+	);
+});
+
 test("the board's conventions are the file a human edits, whole, and only once", () => {
 	const plain = boardPrompt(board, thread);
 	const file = readFileSync(new URL("../prompts/board/conventions.md", import.meta.url), "utf8").trim();

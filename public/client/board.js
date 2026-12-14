@@ -10739,10 +10739,14 @@ const LEVEL_HINTS = [
 ];
 /** How a child's commits reach the branch it was cut from, in the words the picker shows. */
 const CHILD_INTEGRATION_HINTS = [
-  ["merge", "keeps the merge in the history"],
-  ["cherry-pick", "lifts the commits across"],
-  ["rebase", "replays them"],
+  ["merge", "merge", "keeps the merge in the history"],
+  ["cherry-pick", "cherry-pick", "takes only selected commits"],
+  ["rebase", "rebase + fast-forward", "no extra merge commit"],
 ];
+
+function childIntegrationLabel(value) {
+  return CHILD_INTEGRATION_HINTS.find(([id]) => id === value)?.[1] ?? value;
+}
 /** The four switches, by the id their pick list is opened with. */
 const CARD_LEVEL_KEYS = {
   code: "showCodeFragments",
@@ -10773,7 +10777,7 @@ function drawChildIntegrationPick() {
   const now = boardConfig.childIntegration || "merge";
   runtimeList.replaceChildren(
     pickHead("how a child's work comes back"),
-    ...CHILD_INTEGRATION_HINTS.map(([name, hint]) => pickRow(name, hint, now === name, () => void pickChildIntegration(name))),
+    ...CHILD_INTEGRATION_HINTS.map(([id, label, hint]) => pickRow(label, hint, now === id, () => void pickChildIntegration(id))),
   );
 }
 
@@ -10827,7 +10831,7 @@ async function pickCard(which, value) {
 
 /** How a child's work lands, written on the board the way a card setting is. */
 async function pickChildIntegration(value) {
-  if (await patchConfig({ childIntegration: value })) hintLine(`a child's work comes back by: ${value}`);
+  if (await patchConfig({ childIntegration: value })) hintLine(`a child's work comes back by: ${childIntegrationLabel(value)}`);
   closePick();
 }
 
@@ -11433,6 +11437,7 @@ function leafShown(field) {
     return off ? `${off} off` : "all on";
   }
   if (field.type === "prompt" || field.type === "prose") return "";
+  if (field.id === "childIntegration") return childIntegrationLabel(field.value ?? "");
   const text = String(field.value ?? "");
   return text ? shortModel(text) : "";
 }

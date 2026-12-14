@@ -18,14 +18,19 @@ export const INTEGRATION_DEFAULT = "merge";
 
 
 
-/**
- * The git command that carries each one out, in the words a thread reads. `merge` keeps the branch it
- * took from visible in the history, which is why a merge commit is the default.
- */
-export const INTEGRATION_COMMAND: Record<string, string> = {
-	merge: "git merge --no-ff <branch>",
-	"cherry-pick": "git cherry-pick <sha>…",
-	rebase: "git rebase <branch>",
+/** Only the chosen strategy is shown to the parent. IDs stay stable in saved settings. */
+export const INTEGRATION_PROMPT: Record<string, string> = {
+	merge: "merge — git merge --no-ff <branch>.",
+	"cherry-pick": [
+		"cherry-pick — bring back only explicitly approved commits. Run `git cherry-pick <sha>` on your own branch for each selected commit, in dependency order.",
+		"Example: the child found a standalone fix during a larger experiment. If only the fix was approved, pick its commit and leave the experiment in the child branch. If no commits were selected, ask which to take. Do not treat a partial pick as proof that all child work landed.",
+	].join(" "),
+	rebase: [
+		"rebase + fast-forward — once the child is finished, review its committed work and confirm both worktrees are clean and on their respective work branches.",
+		'If your branch is not already an ancestor of the child branch, run `git -C "<child-worktree>" rebase --no-update-refs <parent-branch>` to replay the child’s work onto your branch. Ask before rewriting shared history or proceeding if the branch point is unclear. Never rebase your own branch onto the child.',
+		"Check the result and run the relevant tests at the child tip before running `git merge --ff-only <child-branch>` from your own worktree. If you cannot complete the rebase safely, abort it. If the fast-forward fails, stop and recheck the branch tips; do not fall back to a merge commit.",
+		"Example: if you made no commits while the child worked directly ahead of you, skip the rebase and fast-forward to the verified child tip.",
+	].join(" "),
 };
 
 

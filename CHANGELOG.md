@@ -4,6 +4,7 @@
 
 - feat: Hold a thread or card on the Mobile Board to open its radial menu. Undo a close from the board, or review the cards and work a permanent thread deletion would remove before confirming. [t-ab27f0b2]
 - fix: Show full branch names in mobile Git history and group extra refs in commit details. Tap the commit row for details or use its corner menu for actions. [t-8af55b78]
+- fix: Rebase child work onto the parent branch when needed, then fast-forward without a merge commit. Cherry-pick is for bringing back selected commits. [t-9c47c488]
 
 ## [0.14.0] - 2026-12-10
 
