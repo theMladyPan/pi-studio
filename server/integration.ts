@@ -1,15 +1,12 @@
 /**
  * The one thing a board says about how the work a child does comes back onto the board's own branch: one
- * of three git strategies, `merge` unless a human chose otherwise.
- *
- * This module is the only place the ids are written down. A board file may hold anything; what reaches a
- * prompt or a git command is one of these ids or the default.
+ * of two default Git strategies. Cherry-pick is available for individual handoffs.
  */
 
 
 
 /** How a child's branch is brought back onto the branch the boss works on. */
-export const CHILD_INTEGRATION: readonly string[] = ["merge", "cherry-pick", "rebase"];
+export const CHILD_INTEGRATION: readonly string[] = ["merge", "rebase"];
 
 
 
@@ -21,10 +18,6 @@ export const INTEGRATION_DEFAULT = "merge";
 /** Only the chosen strategy is shown to the parent. IDs stay stable in saved settings. */
 export const INTEGRATION_PROMPT: Record<string, string> = {
 	merge: "merge — git merge --no-ff <branch>.",
-	"cherry-pick": [
-		"cherry-pick — bring back only explicitly approved commits. Run `git cherry-pick <sha>` on your own branch for each selected commit, in dependency order.",
-		"Example: the child found a standalone fix during a larger experiment. If only the fix was approved, pick its commit and leave the experiment in the child branch. If no commits were selected, ask which to take. Do not treat a partial pick as proof that all child work landed.",
-	].join(" "),
 	rebase: [
 		"rebase + fast-forward — once the child is finished, review its committed work and confirm both worktrees are clean and on their respective work branches.",
 		'If your branch is not already an ancestor of the child branch, run `git -C "<child-worktree>" rebase --no-update-refs <parent-branch>` to replay the child’s work onto your branch. Ask before rewriting shared history or proceeding if the branch point is unclear. Never rebase your own branch onto the child.',
@@ -35,10 +28,12 @@ export const INTEGRATION_PROMPT: Record<string, string> = {
 
 
 
-/**
- * The strategy a board holds. Something nobody recognises is not a choice, so it reads as the default:
- * a board file written before this setting existed is a `merge` board.
- */
+export const CHERRY_PICK_GUIDANCE = [
+	"For an individual handoff, you may use `git cherry-pick <sha>` on your own branch for explicitly selected commits, in dependency order.",
+	"Example: if only a standalone fix from a larger experiment was approved, cherry-pick the fix and leave the experiment in the child branch. A partial pick does not mean all child work landed.",
+].join(" ");
+
+/** Missing and retired choices (including `cherry-pick`) use the default. */
 export function integrationOf(config: unknown): string {
 	const chosen = (config ?? {}) as { childIntegration?: unknown };
 	return typeof chosen.childIntegration === "string" && CHILD_INTEGRATION.includes(chosen.childIntegration)

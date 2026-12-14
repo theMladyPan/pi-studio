@@ -10739,8 +10739,7 @@ const LEVEL_HINTS = [
 ];
 /** How a child's commits reach the branch it was cut from, in the words the picker shows. */
 const CHILD_INTEGRATION_HINTS = [
-  ["merge", "merge", "keeps the merge in the history"],
-  ["cherry-pick", "cherry-pick", "takes only selected commits"],
+  ["merge", "merge --no-ff", "keeps the merge in the history"],
   ["rebase", "rebase + fast-forward", "no extra merge commit"],
 ];
 
@@ -10772,7 +10771,7 @@ function drawPathPick() {
   );
 }
 
-/** How a child's work comes back: three ways, each one a line of what it does to the history. */
+/** How a child's work comes back by default. */
 function drawChildIntegrationPick() {
   const now = boardConfig.childIntegration || "merge";
   runtimeList.replaceChildren(

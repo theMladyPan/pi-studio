@@ -845,17 +845,18 @@ describe("routes", { concurrency: 8 }, () => {
 		const folder = mkdtempSync(join(tmpdir(), "pi-studio-routes-integration-"));
 		const daemon = await boot(folder);
 		try {
-			const saved = await post(daemon, "/defaults", { childIntegration: "cherry-pick" });
+			const saved = await post(daemon, "/defaults", { childIntegration: "rebase" });
 			assert.equal(saved.status, 200, saved.body.slice(0, 200));
 			const answered = JSON.parse(saved.body).defaults;
-			assert.equal(answered.childIntegration, "cherry-pick");
+			assert.equal(answered.childIntegration, "rebase");
 
 			// Written where the daemon reloads its defaults from, so the next board on this folder inherits it.
 			const written = JSON.parse(readFileSync(join(folder, "workspaces.json"), "utf8"));
-			assert.equal(written.defaults.childIntegration, "cherry-pick");
+			assert.equal(written.defaults.childIntegration, "rebase");
 
-			const refused = await post(daemon, "/defaults", { childIntegration: "squash" });
-			assert.equal(refused.status, 400);
+			for (const childIntegration of ["cherry-pick", "squash"]) {
+				assert.equal((await post(daemon, "/defaults", { childIntegration })).status, 400);
+			}
 		} finally {
 			daemon.child.kill();
 			await removeTree(folder);
@@ -883,7 +884,9 @@ describe("routes", { concurrency: 8 }, () => {
 			assert.equal(partial.childIntegration, "merge");
 			assert.equal(partial.dimOthers, false, "a switch nobody touched changed with the one that was");
 
-			assert.equal((await postTo(daemon, board.id, "/config", { childIntegration: "squash" })).status, 400);
+			for (const childIntegration of ["cherry-pick", "squash"]) {
+				assert.equal((await postTo(daemon, board.id, "/config", { childIntegration })).status, 400);
+			}
 		} finally {
 			daemon.child.kill();
 			await removeTree(folder);
