@@ -2401,8 +2401,9 @@ function markdownFence({ language, body, marker, closed, nested }) {
   return wrap;
 }
 
-function renderMarkdown(markdown, rich = true) {
+function renderMarkdown(markdown, rich = true, previewPath = "") {
   return renderBoardMarkdown(el("div", "board-markdown"), markdown, {
+    resolveRelativeFile: previewPath ? path => exCleanPath(exJoin(exParentOf(previewPath), path)) : undefined,
     hostname: location.hostname,
     cardLink: key => ({ class: "xref", href: "#", "data-key": key, title: `jump to ${key}` }),
     fileLink: path => ({ class: "file-link", href: "#", "data-path": path }),
@@ -13658,16 +13659,21 @@ function exViewClear() {
   exViewRaw = "";
 }
 
-/**
- * A markdown preview is the board's own markdown, drawn from the text as it stands: the source a human
- * edited is what is drawn, not the text that was read. Links a file wrote for another file are read as
- * plain words here, because there is no card behind this frame for them to jump to, and a link that
- * would run a script is taken out rather than drawn — a file is read, not trusted.
- */
+// The preview lives outside the board viewport, so it handles its own workspace links.
+function exFollowPreviewLink(event) {
+  const link = event.target.closest("a.file-link");
+  if (!link) return;
+  event.preventDefault();
+  if (exEditorDirty()) return exEditorSay("unsaved changes — save or close before following a link", "bad");
+  void exEditOpen(link.dataset.path, "edit", "preview");
+}
+
+/** Render the current editor text with paths relative to the open file. */
 function exRenderMarkdownPreview() {
   const wrap = el("div", "ex-view-md");
   const body = el("div", "note-body");
-  body.append(renderMarkdown(exEditorPreview.getText()));
+  body.append(renderMarkdown(exEditorPreview.getText(), true, exEditorDoc.path));
+  body.addEventListener("click", exFollowPreviewLink);
   wrap.append(body);
   exViewBody.replaceChildren(wrap);
   for (const link of exViewBody.querySelectorAll("a[href]")) {
@@ -13787,7 +13793,7 @@ async function exGet(path) {
  * A read that fails leaves the modal standing with the reason in its status line, so the drawer's
  * selection and the tree under it are exactly as they were.
  */
-async function exEditOpen(path, target = "edit") {
+async function exEditOpen(path, target = "edit", mode = "source") {
   exConflict = null;
   exConflictBar.hidden = true;
   exEditorPreview.setHighlights([]);
@@ -13838,8 +13844,8 @@ async function exEditOpen(path, target = "edit") {
   exEditorSay(
     exEditorDoc.editable ? `read ${exEditorDoc.size} bytes` : "read only \u2014 this path is a link, or the workspace has no root",
   );
-  // A markdown or html file opens as it always did — in its source — with the toggle beside its name.
   exViewToggle.hidden = !["markdown", "html"].includes(exEditorKind);
+  if (mode === "preview" && exEditorKind === "markdown") return exSetViewMode("preview");
   if (exEditorDoc.editable) exEditorPreview.focus();
   else exEditorCloseBtn.focus();
 }

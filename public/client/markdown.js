@@ -29,10 +29,13 @@ function element(host, tag, value) {
 
 function linkDestination(destination, scope) {
   const source = destination.startsWith("<") ? destination.slice(1, -1) : destination;
-  if (source.startsWith("file:")) {
+  const explicit = source.startsWith("file:");
+  if (explicit || (scope.resolveRelativeFile && !/^[a-z][a-z\d+.-]*:/i.test(source))) {
     let path;
-    try { path = decodeURIComponent(source.slice(5)); } catch { return null; }
-    if (!path || /^(?:\/|[A-Za-z]:)|[\\\p{Cc}]/u.test(path) || path.split("/").some(part => part === ".." || part === ".git")) return null;
+    try { path = decodeURIComponent(explicit ? source.slice(5) : source.split(/[?#]/, 1)[0]); } catch { return null; }
+    if (!path || /^(?:\/|[A-Za-z]:)|[\\\p{Cc}]/u.test(path) || path.split("/").includes(".git")) return null;
+    if (!explicit) path = scope.resolveRelativeFile(path);
+    if (!path || path.split("/").includes("..")) return null;
     return scope.fileLink?.(path);
   }
   // Relative and same-host URLs could be Studio actions.

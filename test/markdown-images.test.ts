@@ -42,8 +42,9 @@ class Element {
 	get textContent(): string { return this.#text + this.children.map(child => child.textContent).join(""); }
 }
 
-const renderMarkdown: (text: string, rich?: boolean) => Element = new Function("el", "auth", "location", "renderBoardMarkdown", "drawChart", "drawDiagram", `
-	${["exPreviewKind", "exRawUrl", "markdownImageSource", "markdownImage", "markdownFence", "renderMarkdown"].map(functionSource).join("\n")}
+const renderMarkdown: (text: string, rich?: boolean, previewPath?: string) => Element = new Function("el", "auth", "location", "renderBoardMarkdown", "drawChart", "drawDiagram", `
+	${board.slice(board.indexOf("const exJoin ="), board.indexOf("const exDepthOf ="))}
+	${["exCleanPath", "exPreviewKind", "exRawUrl", "markdownImageSource", "markdownImage", "markdownFence", "renderMarkdown"].map(functionSource).join("\n")}
 	return renderMarkdown;
 `)((tag: string) => new Element(tag), "workspace=board-id", { hostname: "studio.test" }, renderBoardMarkdown,
 	(node: Element, body: string) => { node.textContent = `Chart: ${body}`; },
@@ -81,6 +82,47 @@ test("ordinary Markdown file links still use the drawer", () => {
 	const [line] = renderMarkdown("[Photo](file:photo%202.jpg)").children;
 	const [link] = line.children;
 	assert.deepEqual(Object.fromEntries(link.attributes), { class: "file-link", href: "#", "data-path": "photo 2.jpg" });
+});
+
+test("only file previews resolve relative Markdown links inside the workspace", () => {
+	const preview = (href: string, path = "docs/guide.md") => renderMarkdown(`[Read](${href})`, true, path).children[0].children[0];
+	assert.equal(preview("TODO.md", "README.md").attributes.get("data-path"), "TODO.md");
+	assert.equal(preview("../README.md#overview").attributes.get("data-path"), "README.md");
+	assert.equal(preview("./a%20%231.md").attributes.get("data-path"), "docs/a #1.md");
+	assert.equal(preview("file:root.md").attributes.get("data-path"), "root.md");
+	assert.equal(preview("https://example.test/").attributes.get("href"), "https://example.test/");
+	assert.equal(preview("TODO.md", "").tag, "#text");
+	for (const href of ["/logout", "//example.test", "https://studio.test/x", "javascript:alert(1)", "../../x", "%2e%2e/%2e%2e/x", "%2Fetc", ".git/config", "bad%", "a%5cb", "#section"]) {
+		assert.equal(preview(href).tag, "#text", href);
+	}
+});
+
+test("clicking a sibling in Markdown preview opens it in preview mode unless edits are unsaved", () => {
+	const opened: string[][] = [];
+	let dirty = false;
+	const view = {
+		wrapper: new Element("div"),
+		replaceChildren(wrapper: Element) { this.wrapper = wrapper; },
+		querySelectorAll: () => [],
+	};
+	const body = new Function("el", "renderMarkdown", "exViewBody", "exEditorPreview", "exEditorDoc", "exEditOpen", "exEditorDirty", "exEditorSay", `
+		${functionSource("exFollowPreviewLink")}
+		${functionSource("exRenderMarkdownPreview")}
+		exRenderMarkdownPreview();
+		return exViewBody.wrapper.children[0];
+	`)(
+		(tag: string) => new Element(tag), renderMarkdown, view,
+		{ getText: () => "[Next](next.md)" }, { path: "docs/guide.md" }, (...args: string[]) => opened.push(args), () => dirty, () => {},
+	);
+	const link = body.children[0].children[0].children[0];
+	assert.equal(link.tag, "a");
+	const event = { preventDefault() {}, target: { closest: () => ({ dataset: { path: link.attributes.get("data-path") } }) } };
+	dirty = true;
+	body.listeners.click(event);
+	assert.deepEqual(opened, []);
+	dirty = false;
+	body.listeners.click(event);
+	assert.deepEqual(opened, [["docs/next.md", "edit", "preview"]]);
 });
 
 test("Classic retains its chart and diagram hooks, and questions use passive blocks", () => {
