@@ -35,6 +35,7 @@ import { checkResponse } from "./request.js";
 // The settings tree's dotted path and write body are shared with the crossroads shelf, so both
 // surfaces join a nested group and fill a write template the same way.
 import { groupPath, settingsWriteBody } from "./settings-tree.js";
+import { HARNESSES, createHarnessTabs, formatModelPayload, formatQuotaSummary, harnessLabel, modelsUrl, parseModelValue, thinkingLabel, usageUrl } from "./model-picker.js";
 import { addUiScaleOptions, readUiScale, watchUiScale, writeUiScale } from "./ui-scale.js";
 import { setCoordinateScale, uiHeight, uiPx, uiRect, uiWidth } from "./ui-coordinates.js";
 // How a canvas, SVG or terminal default reads a scoped role: the chart, diagram, minimap and
@@ -3976,6 +3977,7 @@ function makeCard(data, quiet = false) {
     subEl: head.querySelector(".sub"),
     chipEl: head.querySelector(".chip"),
     askPill: head.querySelector(".ask-pill"),
+    duplicateBtn: head.querySelector(".duplicate"),
     data,
   };
   byId.set(data.id, entry);
@@ -4022,7 +4024,10 @@ function makeCard(data, quiet = false) {
   });
   // A duplicate is asked of the daemon and drawn from its broadcast, so the press only sends the id: a
   // thread comes back as a new card with a new id, and a plain card as a copy of itself.
-  head.querySelector(".duplicate").addEventListener("click", (event) => {
+  head.addEventListener("contextmenu", (event) => {
+    if (entry.data.answersWith) actOpenMenu(event, card);
+  });
+  entry.duplicateBtn.addEventListener("click", (event) => {
     event.stopPropagation();
     void duplicateCard(entry);
   });
@@ -4240,6 +4245,8 @@ function paintFooter() {
   const selected = document.querySelector(".card.active");
   const data = selected ? byId.get(selected.dataset.id)?.data : null;
   const threadId = data ? (data.type === "sticky" ? data.id : (data.answersWith?.thread ?? data.threadRoot)) : null;
+  const quota = quotaLabel(runtimeOf(data));
+  footCtx.title = quota;
   const held = threadId ? threadFacts.get(threadId) : null;
   const money = (value) => (value > 0 ? `$${value < 0.01 ? value.toFixed(4) : value.toFixed(3)}` : "");
   const counts = (stats) => [stats.messages ? `${stats.messages} msgs` : "", stats.tools ? `${stats.tools} tools` : ""].filter(Boolean).join(" · ");
@@ -4253,7 +4260,8 @@ function paintFooter() {
     model.title = where;
     tokens.innerHTML = stats.input || stats.output ? `↑${shortNum(stats.input)} ↓${shortNum(stats.output)}${stats.cacheRead ? ` cache ${shortNum(stats.cacheRead)}` : ""}` : "";
     cost.textContent = money(stats.cost);
-    footCtx.textContent = stats.context ? `ctx ${compact(stats.context)}${stats.contextMax ? `/${compact(stats.contextMax)} · ${Math.round((stats.context / stats.contextMax) * 100)}%` : ""}` : "";
+    const ctx = stats.context ? `ctx ${compact(stats.context)}${stats.contextMax ? `/${compact(stats.contextMax)} · ${Math.round((stats.context / stats.contextMax) * 100)}%` : ""}` : "";
+    footCtx.textContent = [ctx, quota].filter(Boolean).join(" · ");
     footRun.textContent = held.running ? "running" : counts(stats);
     return;
   }
@@ -4545,8 +4553,9 @@ function rememberThread(data) {
   const role = data.role || "";
   const parent = data.parentThread || "";
   const status = data.status || "";
-  if (known.title === title && known.role === role && known.parent === parent && known.status === status) return;
-  threadMeta.set(data.id, { title, role, parent, status });
+  const transcript = data.capabilities?.transcript;
+  if (known.title === title && known.role === role && known.parent === parent && known.status === status && known.transcript === transcript) return;
+  threadMeta.set(data.id, { title, role, parent, status, transcript });
   // A master's sub line says which child it is waiting on, so a child that starts or settles repaints the
   // card above it. One level is all the depth rule allows, so this cannot walk a chain.
   if (parent && known.status !== status) {
@@ -4988,7 +4997,12 @@ function closeCard(entry) {
  * copy landed. A thread comes back as a new card of its own with a new id; the cards the original owns
  * stay bound to it, and the copy carries the conversation it was forked with.
  */
+function canDuplicateCard(data) {
+  return data?.type !== "sticky" || data.capabilities?.duplicate !== false;
+}
+
 async function duplicateCard(entry) {
+  if (!canDuplicateCard(entry.data)) return;
   try {
     const response = await fetch(`/duplicate?${auth}`, {
       method: "POST",
@@ -7946,19 +7960,29 @@ function trEntryNode(entry) {
 }
 
 async function trLoad() {
-  if (!trThread) return;
+  const threadId = trThread;
+  if (!threadId) return;
   let data;
   try {
-    const res = await fetch(`/transcript/${encodeURIComponent(trThread)}?${auth}`);
+    const res = await fetch(`/transcript/${encodeURIComponent(threadId)}?${auth}`);
+    if (threadId !== trThread) return;
+    if (res.status === 409) {
+      // A closed row from a fresh snapshot does not include capabilities.
+      threadMeta.set(threadId, { ...threadMeta.get(threadId), transcript: false });
+      trClose();
+      footNote("transcripts are not available for this thread", true);
+      return;
+    }
     if (!res.ok) {
       trNoteEl.textContent = res.status === 404 ? "no session file yet" : `error ${res.status}`;
       return;
     }
     data = await res.json();
   } catch {
-    trNoteEl.textContent = "the daemon did not answer";
+    if (threadId === trThread) trNoteEl.textContent = "the daemon did not answer";
     return;
   }
+  if (threadId !== trThread) return;
   trTitleEl.textContent = data.title || data.threadId.slice(0, 8);
   trNoteEl.textContent = [data.status, data.branch || (data.base ? `detached on ${data.base}` : "")]
     .filter(Boolean)
@@ -8033,13 +8057,22 @@ function actOpenMenu(event, rowEl) {
   if (!id) return;
   const closedInfo = railClosedData.get(id);
   const entry = byId.get(id);
-  const isThread = Boolean(closedInfo) || entry?.data?.type === "sticky";
+  const runtime = runtimeOf(entry?.data);
+  const threadId = entry?.data.type === "sticky" ? id : runtime?.thread;
   const items = [];
   if (closedInfo) {
     items.push(actMenuItem("reopen", () => reopenCard(closedInfo.row, closedInfo.name)));
   }
-  if (isThread) {
+  if (threadId && runtime?.capabilities?.transcript !== false) {
+    items.push(actMenuItem("debug", () => trOpen(threadId)));
+  } else if (closedInfo && (closedInfo.row.capabilities?.transcript ?? threadMeta.get(id)?.transcript) !== false) {
     items.push(actMenuItem("debug", () => trOpen(id)));
+  }
+  if (entry?.data.answersWith) {
+    items.push(actMenuItem("model", () => openPick("model", rowEl, false, null, null, entry)));
+    if (runtime.capabilities?.thinkingLevels?.length) {
+      items.push(actMenuItem("thinking effort", () => openPick("thinking", rowEl, false, null, null, entry)));
+    }
   }
   if (!items.length) return;
   event.preventDefault();
@@ -9435,6 +9468,12 @@ function makeComposer(entry) {
     pending: [],
     picked: new Map(),
   };
+  inst.quota = el("span", "quota-summary");
+  inst.quota.hidden = true;
+  inst.ctxBtn.after(inst.quota);
+  inst.commandOutput = el("pre", "command-output");
+  inst.commandOutput.hidden = true;
+  root.querySelector(".type").append(inst.commandOutput);
   wireComposer(inst);
   composers.set(key, inst);
   return inst;
@@ -9613,6 +9652,7 @@ function wireComposer(inst) {
   // A command runs in the thread behind a card, so a field with no card of its own has none to offer.
   inst.cmdBtn.hidden = !cardOf(inst);
   inst.cmdBtn.addEventListener("click", () => {
+    if (!allowsCommandChips(inst)) return;
     // The menu answers this field, so it becomes the one the board is working with, the way the files
     // chip makes its own field current: a hint that lands while the list is up then lands here.
     activeComposer = inst;
@@ -9676,13 +9716,15 @@ function paintHint(inst) {
   // thread card stops its own run, the bottom bar has no card and stops the whole board.
   inst.stopBtn.hidden = !running;
   inst.stopBtn.title = cardOf(inst) ? "stop this card's run — press again to kill it" : "stop every run on this board";
-  inst.modeBtn.textContent = inst.sendMode;
-  inst.modeBtn.classList.toggle("steer", inst.sendMode === "steer");
-  inst.modeBtn.title = running
-    ? inst.sendMode === "steer"
-      ? "steer: this message interrupts the run in flight — click for queue"
-      : "queue: this message waits for the run in flight — click for steer"
-    : "nothing is running, so this message goes now — click to choose steer next time";
+  const queuesSteer = (answeringRuntime(inst) ?? boardConfig).capabilities?.steer === "queue"
+    || (!held && boardConfig.harness === "agy");
+  const steerLabel = queuesSteer ? "queue next" : "steer";
+  inst.modeBtn.textContent = inst.sendMode === "steer" ? steerLabel : "queue";
+  inst.modeBtn.classList.toggle("steer", inst.sendMode === "steer" && !queuesSteer);
+  inst.modeBtn.title = inst.sendMode === "steer"
+    ? `${queuesSteer ? "queue next: put this message ahead of ordinary queued messages" : "steer: send this message into the run in flight"} — click for queue`
+    : running ? `queue: wait for the run in flight — click for ${steerLabel}`
+      : `nothing is running, so this message goes now — click to choose ${steerLabel} next time`;
   sayHint(inst, linkUp ? "" : "offline", !linkUp);
 }
 
@@ -9775,26 +9817,72 @@ const CTX_FULL = 80;
  * What answers this field. A thread card carries its own runtime; the bottom bar of a one-session
  * board has nothing under it, and its chips speak for the board's defaults instead.
  */
+function runtimeOf(data) {
+  return data?.type === "sticky" ? data : data?.answersWith ?? null;
+}
+
 function answeringRuntime(inst = activeComposer) {
-  return cardOf(inst)?.data ?? null;
+  return runtimeOf(cardOf(inst)?.data);
+}
+
+function allowsCommandChips(inst) {
+  const runtime = answeringRuntime(inst) ?? boardConfig;
+  return runtime.capabilities?.commandChips ?? runtime.harness !== "agy";
+}
+
+// Quota is account-wide: all cards and the model picker share one read.
+let quotaSummary = "";
+let quotaRead;
+let quotaReadAt = -Infinity;
+
+function rememberQuota(summary) {
+  quotaReadAt = Date.now();
+  quotaSummary = summary;
+  for (const inst of composers.values()) paintComposerQuota(inst);
+  paintFooter();
+  return summary;
+}
+
+function readAgyQuota() {
+  if (quotaRead) return quotaRead;
+  if (Date.now() - quotaReadAt < 60_000) return Promise.resolve(quotaSummary);
+  quotaRead = fetch(usageUrl({ harness: "agy", auth })).then(async (response) => {
+    await checkResponse(response);
+    return formatQuotaSummary(await response.json()) || "No quota reported";
+  }).catch(error => `Could not read quota: ${error.message || error}`)
+    .then(rememberQuota).finally(() => { quotaRead = null; });
+  return quotaRead;
+}
+
+function quotaLabel(runtime) {
+  if (!runtime?.capabilities?.quota) return "";
+  void readAgyQuota();
+  return `Ultra · ${quotaSummary || "loading quota…"}`;
+}
+
+function paintComposerQuota(inst) {
+  const label = quotaLabel(answeringRuntime(inst));
+  inst.quota.hidden = !label;
+  inst.quota.textContent = label;
+  inst.quota.title = label;
 }
 
 /** The context of the thread this field talks to, against the window it talks into. */
 function answeringCtx(inst) {
   const held = cardOf(inst);
   if (!held) return null;
-  const stats = held.data.stats ?? {};
+  const runtime = runtimeOf(held.data);
+  if (!runtime) return null;
+  const stats = runtime.stats ?? {};
   const context = Number(stats.context) || 0;
   const max = Number(stats.contextMax) || 0;
   // The daemon divides for the same reason the footer does; the ratio is the fallback for a board
   // written before it worked out the percentage itself.
-  const said = Number(stats.contextPercent);
+  const said = stats.contextPercent ?? NaN;
   const percent = Number.isFinite(said) ? said : context && max ? (context / max) * 100 : NaN;
-  // A thread nobody has asked anything has no figure at all, and then there is nothing to draw. A
-  // thread whose window pi has not reported is different: it has a size, and pressing the button is
-  // still the thing to do, so it says the size and leaves the fill out.
-  if (!context) return null;
-  return { threadId: held.id, context, max, percent, running: held.data.status === "sent" };
+  const canCompact = runtime.capabilities?.compact ?? Boolean(context);
+  if (!context && !canCompact) return null;
+  return { cardId: held.id, context, max, percent, canCompact };
 }
 
 function paintCtx(inst) {
@@ -9803,18 +9891,17 @@ function paintCtx(inst) {
   if (!held) return;
   const known = Number.isFinite(held.percent);
   const percent = known ? Math.round(held.percent) : 0;
-  const busy = inst.compacting === held.threadId;
+  const busy = inst.compacting === held.cardId;
   const shown = Math.max(0, Math.min(100, percent));
-  inst.ctxLabel.textContent = busy ? "compacting…" : known ? `ctx ${percent}%` : `ctx ${compact(held.context)}`;
+  inst.ctxBtn.disabled = busy || !held.canCompact;
+  inst.ctxLabel.textContent = busy ? "compacting…" : known ? `ctx ${percent}%` : held.context ? `ctx ${compact(held.context)}` : "compact";
   inst.ctxBtn.style.setProperty("--fill", `${known ? shown : 0}%`);
   inst.ctxBtn.classList.toggle("hot", known && percent >= CTX_HOT && percent < CTX_FULL);
   inst.ctxBtn.classList.toggle("full", known && percent >= CTX_FULL);
   inst.ctxBtn.classList.toggle("working", busy);
-  const size = held.context && held.max ? `ctx ${compact(held.context)}/${compact(held.max)}` : `${compact(held.context)} tokens in this thread, window not reported yet`;
-  inst.ctxBtn.title = held.running
-    ? `${size} · compaction waits until this thread stops answering`
-    : `${size} · compact the context, the same as /compact`;
-  inst.ctxBtn.setAttribute("aria-label", known ? `context ${percent}% used, compact it` : `compact the context, ${compact(held.context)} tokens`);
+  const size = held.context && held.max ? `ctx ${compact(held.context)}/${compact(held.max)}` : held.context ? `${compact(held.context)} context tokens` : "context usage not reported";
+  inst.ctxBtn.title = `${size} · ${held.canCompact ? "compact the context while idle" : "manual compaction unavailable"}`;
+  inst.ctxBtn.setAttribute("aria-label", inst.ctxBtn.title);
 }
 
 /**
@@ -9829,7 +9916,7 @@ function paintUsage(inst) {
   const held = cardOf(inst);
   let stats;
   if (held) {
-    stats = held.data.stats ?? held.data.answersWith?.stats ?? {};
+    stats = answeringRuntime(inst)?.stats ?? {};
   } else {
     stats = { input: 0, output: 0, messages: 0, cost: 0 };
     for (const thread of threadFacts.values()) {
@@ -9845,23 +9932,25 @@ function paintUsage(inst) {
   const requests = Number(stats.messages) || 0;
   const cost = Number(stats.cost) || 0;
   const money = cost > 0 && cost < 0.01 ? `$${cost.toFixed(4)}` : `$${cost.toFixed(2)}`;
-  inst.usage.textContent = `${compact(input)}/${compact(output)} tok. (${compact(requests)} req.) ~ ${money}`;
-  inst.usage.title = `Input ${input} tok · Output ${output} tok · ${requests} requests · ${money}`;
+  const showCost = cost > 0 || (held ? !answeringRuntime(inst)?.capabilities?.quota
+    : boardConfig.harness !== "agy" && ![...threadFacts.values()].some(thread => thread.hasQuota));
+  inst.usage.textContent = `${compact(input)}/${compact(output)} tok. (${compact(requests)} req.)${showCost ? ` ~ ${money}` : ""}`;
+  inst.usage.title = `Input ${input} tok · Output ${output} tok · ${requests} requests${showCost ? ` · ${money}` : ""}`;
 }
 
 async function compactField(inst) {
   const held = answeringCtx(inst);
   // One thread at a time, and only the button that is waiting says so: a compaction in another card
   // leaves this one working.
-  if (!held || inst.compacting === held.threadId) return;
-  inst.compacting = held.threadId;
+  if (!held?.canCompact || inst.compacting === held.cardId) return;
+  inst.compacting = held.cardId;
   paintCtx(inst);
   footNote("compacting the context…");
   try {
     const response = await fetch(`/compact?${auth}`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ cardId: held.threadId }),
+      body: JSON.stringify({ cardId: held.cardId }),
     });
     if (!response.ok) throw new Error((await response.text()).trim() || response.statusText);
     const payload = await response.json();
@@ -9961,7 +10050,8 @@ function paintRefs(inst) {
   // A card that has not arrived yet keeps its place: a reconnect may rebuild a field before the card
   // it names, and the chip is drawn once the card is here.
   const shown = inst.named.filter((id) => byId.has(id));
-  inst.refRow.hidden = shown.length === 0 && inst.commands.length === 0;
+  const commands = allowsCommandChips(inst) ? inst.commands : [];
+  inst.refRow.hidden = shown.length === 0 && commands.length === 0;
   inst.refRow.replaceChildren(
     ...shown.map((id) => {
       const entry = byId.get(id);
@@ -9984,7 +10074,7 @@ function paintRefs(inst) {
     }),
     // A command the message carries takes a chip in the same row, so three skills and a sentence cost
     // one line of chips above the words.
-    ...inst.commands.map((name) => cmdChip(inst, name)),
+    ...commands.map((name) => cmdChip(inst, name)),
   );
   paintFork(inst);
   paintHint(inst);
@@ -10153,13 +10243,13 @@ function paintMode(inst) {
 function forkTarget(inst) {
   for (const id of inst.named) {
     const held = byId.get(id);
-    if (held && held.data.type !== "sticky" && held.data.answersWith) return held;
+    if (held?.data.answersWith) return held.data.answersWith.capabilities?.duplicate === false ? null : held;
   }
   return null;
 }
 
 function paintFork(inst) {
-  const owned = Boolean(forkTarget(inst));
+  const owned = answeringRuntime(inst)?.capabilities?.duplicate !== false && Boolean(forkTarget(inst));
   inst.forkBtn.hidden = !owned;
   inst.forkBtn.disabled = !owned;
   inst.forkBtn.classList.toggle("on", owned && inst.forkNext);
@@ -10175,8 +10265,18 @@ function paintFork(inst) {
 const runtimePick = document.getElementById("runtimePick");
 const runtimeSearch = document.getElementById("runtimeSearch");
 const runtimeList = document.getElementById("runtimeList");
-/** {models, levels} from the daemon, read on the first open of either chip. */
+const runtimeTabs = el("div");
+const runtimeQuota = el("div", "pick-note quota-summary");
+const runtimeError = el("div", "pick-note is-trouble");
+runtimeSearch.before(runtimeTabs);
+runtimeList.before(runtimeQuota, runtimeError);
 let catalog = null;
+let piCatalog = null;
+let pickRevision = 0;
+let pickHarness = "";
+let pickTabState = "";
+let pickLevelState = "";
+let savingRuntime = false;
 /**
  * Whether the picker shows the whole catalogue instead of the scope pi cycles. A taste about this
  * browser, so it lives here rather than in the board's settings.
@@ -10195,6 +10295,8 @@ let pickAnchor = null;
 let pickBoard = false;
 /** The field whose chip opened the picker, when it was one: the board's settings are nobody's. */
 let pickInst = null;
+/** The card being configured, captured when the picker opens. */
+let pickTarget = null;
 /** The settings leaf whose row opened the picker, when it was one: its value is what the list marks as chosen. */
 let pickField = null;
 
@@ -10209,11 +10311,10 @@ function pickRuntime() {
   // A model leaf other than the board's own model (the helper model) is worth what its own value says:
   // the list has to mark that one as chosen, not the model a new thread starts with.
   if (picking === "model" && pickField && pickField.id !== "model") {
-    const text = String(pickField.value ?? "");
-    const at = text.indexOf("/");
-    return at < 0 ? { provider: "", model: text } : { provider: text.slice(0, at), model: text.slice(at + 1) };
+    return { harness: pickField.harness ?? "pi", ...parseModelValue(pickField.value) };
   }
-  return pickBoard ? boardConfig : (answeringRuntime(pickInst) ?? boardConfig);
+  if (pickTarget) return runtimeOf(byId.get(pickTarget.id)?.data) ?? {};
+  return boardConfig;
 }
 
 function shortModel(model) {
@@ -10283,20 +10384,31 @@ function paintRuntime(inst) {
   if (!inst) {
     for (const one of composers.values()) paintRuntime(one);
     paintBoardFacts();
+    if (picking === "model") syncModelTabs();
+    if (picking === "thinking" && pickTarget && pickRuntime().capabilities?.thinkingLevels) drawLevels();
     return;
   }
   const held = cardOf(inst);
-  const runtime = (held ? held.data : boardConfig) ?? {};
+  const runtime = answeringRuntime(inst) ?? boardConfig;
+  const effort = runtime.thinking || (runtime.harness === "agy" ? "" : "off");
   inst.modelBtn.textContent = shortModel(runtime.model);
-  inst.thinkBtn.textContent = runtime.thinking ? `think ${runtime.thinking}` : "think off";
+  inst.thinkBtn.textContent = effort ? `think ${thinkingLabel(effort)}` : "think";
+  inst.thinkBtn.disabled = runtime.capabilities?.thinkingLevels?.length === 0;
   paintHeat(inst, runtime.thinking);
   const where = held ? `“${cardName(held)}” answers with` : "a new thread starts with";
   inst.modelBtn.title = runtime.provider && runtime.model
-    ? `${where} ${runtime.provider}/${runtime.model}`
+    ? `${where} ${harnessLabel(runtime.harness ?? "pi")} · ${runtime.provider}/${runtime.model}`
     : "no model assigned — choose one";
-  inst.thinkBtn.title = `${held ? "this card" : "a new thread"} thinks at ${runtime.thinking || "off"}`;
+  inst.thinkBtn.title = effort ? `thinking effort: ${thinkingLabel(effort)}` : "choose thinking effort";
   paintCtx(inst);
+  paintComposerQuota(inst);
   paintUsage(inst);
+  const chips = allowsCommandChips(inst);
+  const changed = inst.commandChips !== chips;
+  inst.commandChips = chips;
+  inst.cmdBtn.hidden = !held || !chips;
+  if (changed && inst.commands.length) paintRefs(inst);
+  paintFork(inst);
   paintMode(inst);
   paintHint(inst);
 }
@@ -10309,12 +10421,14 @@ function paintBoardFacts() {
   threadFacts.clear();
   for (const entry of byId.values()) {
     const data = entry.data || {};
+    entry.duplicateBtn.hidden = !canDuplicateCard(data);
     const id = data.type === "sticky" ? entry.id : data.answersWith?.thread;
     if (!id) continue;
-    const runtime = data.type === "sticky" ? data : (data.answersWith ?? {});
+    const runtime = runtimeOf(data);
     threadFacts.set(id, {
       cardId: entry.id,
       stats: runtime.stats,
+      hasQuota: runtime.capabilities?.quota,
       running: data.type === "sticky" ? data.status === "sent" : runtime.running === true,
       provider: runtime.provider,
       model: runtime.model,
@@ -10335,7 +10449,9 @@ function closePick() {
   pickAnchor = null;
   pickBoard = false;
   pickInst = null;
+  pickTarget = null;
   pickField = null;
+  pickRevision += 1;
   runtimePick.hidden = true;
   runtimeSearch.value = "";
   // A picker opened from the board's settings has written the daemon's copy by now, through a route of
@@ -10447,9 +10563,10 @@ function pickHead(text) {
 /** One model, with the provider that offers it when the list has no provider heading, and the rest. */
 function modelRow(one, aside) {
   const here = pickRuntime();
-  const on = one.provider === here.provider && one.model === here.model;
+  const on = pickHarness === (here.harness ?? "pi") && one.provider === here.provider && one.model === here.model;
   const meta = [aside, one.context, one.thinking ? "thinks" : "", one.images ? "images" : ""].filter(Boolean).join(" · ");
-  return pickRow(one.model, meta, on, () => void chooseRuntime("model", one));
+  const body = formatModelPayload({ harness: pickHarness, provider: one.provider, model: one.model });
+  return pickRow(one.name ?? one.model, meta, on, () => void chooseRuntime("model", body));
 }
 
 /** A pattern pi holds that this machine has no model for: said in the list, never passed over. */
@@ -10484,13 +10601,13 @@ function drawModels(query) {
   const all = catalog?.models ?? [];
   // What pi cycles, from `enabledModels` in its settings: the one list the human edits with
   // /scoped-models, so nothing here is stored a second time.
-  const scoped = catalog?.scoped ?? [];
+  const scoped = pickHarness === "pi" ? catalog?.scoped ?? [] : [];
   const rows = [];
   if (catalogStale) rows.push(pickNote(catalogStale));
   // The daemon could not read pi's list and is showing what it knew before: said here so a scope row
   // that resolves to nothing reads as a list that may be out of date rather than as a machine without
   // that model.
-  if (catalog?.trouble) rows.push(pickNote(`pi would not list its models: ${catalog.trouble}`));
+  if (catalog?.trouble) rows.push(pickNote(`${harnessLabel(pickHarness)} would not list its models: ${catalog.trouble}`));
   // A search is a question about one model, so it asks the whole catalogue whatever the row below
   // says. The scope decides what browsing starts from, not what can be found.
   if (scoped.length && !showAllModels && !needle) {
@@ -10511,7 +10628,7 @@ function drawModels(query) {
     return;
   }
   if (needle) {
-    const hits = all.filter((one) => one.model.toLowerCase().includes(needle) || one.provider.toLowerCase().includes(needle));
+    const hits = all.filter((one) => [one.model, one.provider, one.name].some(value => value?.toLowerCase().includes(needle)));
     if (hits.length) rows.push(pickHead(hits.length > 200 ? `matches · first 200 of ${hits.length}` : "matches"));
     for (const one of hits.slice(0, 200)) rows.push(modelRow(one, one.provider));
   } else {
@@ -10603,25 +10720,86 @@ async function setTools(patch) {
   }
 }
 
-function drawLevels() {
+function drawLevels(catalogue) {
   const here = pickRuntime();
-  const chosen = (catalog?.models ?? []).find((one) => one.provider === here.provider && one.model === here.model);
-  // Pi clamps whatever it is given, so a model without reasoning only offers being off.
-  const levels = chosen && chosen.thinking === false ? ["off"] : (catalog?.levels ?? []);
-  // No level is stored until one is chosen, and that means pi's own default, which reads as off.
-  const current = here.thinking || "off";
-  const rows = levels.map((level) => pickRow(level, "", level === current, () => void chooseRuntime("thinking", level)));
-  if (chosen && chosen.thinking === false) rows.push(pickNote(`${shortModel(here.model)} does not think`));
+  const chosen = catalogue?.models?.find((one) => one.provider === here.provider && (one.model ?? one.id) === here.model);
+  const levels = here.capabilities?.thinkingLevels
+    ?? (chosen?.thinking === false ? ["off"] : chosen?.thinkingLevels ?? catalogue?.levels ?? []);
+  const current = here.thinking || ((here.harness ?? "pi") === "pi" ? "off" : "");
+  const state = JSON.stringify([levels, current]);
+  if (state === pickLevelState) return;
+  pickLevelState = state;
+  const rows = levels.map((level) => pickRow(thinkingLabel(level), "", level === current, () => void chooseRuntime("thinking", level)));
   runtimeList.replaceChildren(...(rows.length ? rows : [pickNote("no level to choose")]));
 }
 
-async function openPick(which, anchor = null, forBoard = false, inst = null, field = null) {
-  if (picking === which && pickBoard === forBoard && pickInst === inst && pickField === field) {
+function syncModelTabs() {
+  const runtime = pickRuntime();
+  const allowedHarnesses = pickField?.allowedHarnesses ?? (pickField && pickField.id !== "model" ? ["pi"] : HARNESSES);
+  const active = allowedHarnesses.includes(runtime.harness) ? runtime.harness : allowedHarnesses[0];
+  const locked = Boolean(runtime.harnessLocked);
+  const browsed = locked || !allowedHarnesses.includes(pickHarness) ? active : pickHarness;
+  const state = `${locked}:${browsed}`;
+  if (state === pickTabState) return;
+  pickTabState = state;
+  runtimeTabs.hidden = allowedHarnesses.length < 2;
+  runtimeTabs.replaceChildren(createHarnessTabs({ allowedHarnesses, activeHarness: browsed, locked,
+    lockedReason: "Start a new thread to change harness.", onSelect: harness => {
+      pickTabState = `${locked}:${harness}`;
+      void browseModels(harness);
+    } }));
+  if (browsed !== pickHarness) void browseModels(browsed);
+}
+
+async function readModels(harness, card) {
+  const response = await fetch(modelsUrl({ harness, workspace, card, auth }));
+  await checkResponse(response);
+  return response.json();
+}
+
+async function browseModels(harness) {
+  const revision = ++pickRevision;
+  pickHarness = harness;
+  runtimeError.hidden = true;
+  catalog = null;
+  catalogStale = "";
+  runtimeList.replaceChildren(pickNote("reading what this machine has…"));
+  runtimeQuota.hidden = harness !== "agy";
+  if (harness === "agy") {
+    runtimeQuota.textContent = `Ultra · ${quotaSummary || "loading quota…"}`;
+    void readAgyQuota().then(summary => {
+      if (revision !== pickRevision) return;
+      runtimeQuota.textContent = `Ultra · ${summary}`;
+      placeRuntimePick();
+    });
+  }
+  placeRuntimePick();
+  try {
+    const data = await readModels(harness, pickTarget?.id);
+    if (revision !== pickRevision) return;
+    catalog = { ...data, models: data.models?.map(row => ({ ...row, model: row.model ?? row.id })) };
+    if (harness === "pi") piCatalog = catalog;
+  } catch (error) {
+    if (revision !== pickRevision) return;
+    catalog = harness === "pi" ? piCatalog : null;
+    catalogStale = `could not read ${harnessLabel(harness)} models: ${error.message || error}`;
+  }
+  drawModels(runtimeSearch.value);
+  placeRuntimePick();
+}
+
+async function openPick(which, anchor = null, forBoard = false, inst = null, field = null, target = cardOf(inst)) {
+  if (picking === which && pickBoard === forBoard && pickInst === inst && pickField === field && pickTarget === target) {
     closePick();
     return;
   }
+  const revision = ++pickRevision;
   picking = which;
   pickAnchor = anchor;
+  pickTarget = forBoard ? null : target;
+  pickHarness = pickTabState = pickLevelState = "";
+  runtimeTabs.hidden = runtimeQuota.hidden = runtimeError.hidden = true;
+  runtimeSearch.value = "";
   // A picker opens where a drawing sits, so a drawing that is up steps aside for it, and the rule holds
   // whichever of the two the human reaches first.
   hideFlowPeek();
@@ -10659,74 +10837,81 @@ async function openPick(which, anchor = null, forBoard = false, inst = null, fie
       pickNote(toolsTrouble ? `the tool list is unavailable: ${toolsTrouble}` : "asking the daemon for its tools…"),
     );
     await loadTools();
-    if (picking !== "tools") return; // closed while the list was loading
+    if (revision !== pickRevision) return;
     drawTools("");
     placeRuntimePick();
     runtimeSearch.focus();
     return;
   }
-  runtimeList.replaceChildren(pickNote("reading what this machine has…"));
-  // Read on every open, not once per page: the scope is pi's, and the human edits it in a console pi
-  // while this tab is open. The catalogue behind it is cached by the daemon, so this is one cheap
-  // request. A failed read keeps what the panel already had, because an old list beats an empty one.
-  try {
-    const response = await fetch(`/models?${auth}`);
-    if (!response.ok) throw new Error("the daemon would not list models");
-    catalog = await response.json();
-    catalogStale = "";
-  } catch (error) {
-    if (!catalog) {
-      runtimeList.replaceChildren(pickNote(error.message || "could not read the models"));
-      return;
-    }
-    // An old list beats an empty panel, but not silently: the scope on screen may not be pi's any more.
-    catalogStale = `could not reread pi's scope: ${error.message || error}`;
-  }
-  if (picking !== which) return; // closed while the catalog was loading
   if (which === "model") {
-    runtimeSearch.value = "";
-    drawModels("");
+    syncModelTabs();
     runtimeSearch.focus();
-  } else {
+    return;
+  }
+  const runtime = pickRuntime();
+  if (runtime.capabilities?.thinkingLevels) {
     drawLevels();
+  } else {
+    // Board defaults have no live capabilities; use the catalogue for their selected harness.
+    runtimeList.replaceChildren(pickNote("reading thinking levels…"));
+    placeRuntimePick();
+    try {
+      const catalogue = await readModels(runtime.harness ?? "pi", pickTarget?.id);
+      if (revision !== pickRevision) return;
+      drawLevels(catalogue);
+    } catch (error) {
+      if (revision !== pickRevision) return;
+      runtimeList.replaceChildren(pickNote(`could not read thinking levels: ${error.message || error}`));
+    }
   }
   placeRuntimePick();
 }
 
 /** Hand the choice to the daemon: the thread behind one card, or the default for a new one. */
 async function chooseRuntime(kind, value) {
-  // A settings leaf that is not the board's own model writes through its own template: the helper model
-  // goes to the crossroads' defaults, not to `/model`, which would change what a new thread starts with.
-  if (kind === "model" && pickField && pickField.id !== "model") {
-    const field = pickField;
-    const wrote = await writeLeaf(field, `${value.provider}/${value.model}`);
-    if (!wrote) {
-      closePick();
+  if (savingRuntime || picking !== kind) return;
+  const runtime = pickRuntime();
+  const levels = runtime.capabilities?.thinkingLevels;
+  if (pickTarget && !runtimeOf(byId.get(pickTarget.id)?.data)) return;
+  if (kind === "model" && (value.harness !== pickHarness || (runtime.harnessLocked && value.harness !== (runtime.harness ?? "pi")))) return;
+  if (kind === "thinking" && levels && !levels.includes(value)) return;
+  const revision = pickRevision;
+  const inst = pickInst;
+  savingRuntime = true;
+  runtimeError.hidden = true;
+  try {
+    // The helper model is Pi-only and lives in Home defaults, not in this board's runtime config.
+    if (kind === "model" && pickField && pickField.id !== "model") {
+      if (value.harness !== "pi") return;
+      if (await writeLeaf(pickField, `${value.provider}/${value.model}`)) {
+        hintLine(`helper model: ${shortModel(value.model)}`);
+        if (revision === pickRevision) closePick();
+      }
       return;
     }
-    hintLine(`helper model: ${shortModel(value.model)}`, false, pickInst);
-    closePick();
-    return;
-  }
-  const body = kind === "model" ? { provider: value.provider, model: value.model } : { level: value };
-  // A field's own card is what the daemon resolves to a thread. Editing the board's defaults from the
-  // settings panel sends no card, which is what makes it the default.
-  const target = pickBoard ? null : cardOf(pickInst);
-  if (target) body.cardId = target.id;
-  try {
-    const response = await fetch(`/${kind === "model" ? "model" : "thinking"}?${auth}`, {
+    const body = kind === "model" ? { ...value } : { level: value };
+    // An exact thread ID prevents a plain card whose owner changed from retargeting the write.
+    if (pickTarget) Object.assign(body, { cardId: runtime.thread ?? pickTarget.id, threadOnly: true });
+    const response = await fetch(`/${kind}?${auth}`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(body),
     });
     await checkResponse(response);
     const payload = await response.json();
-    if (payload.config) boardConfig = payload.config;
-    hintLine(kind === "model" ? `model: ${shortModel(value.model)}` : `thinking: ${value}`, false, pickInst);
-    closePick();
-    paintRuntime();
+    if (revision === pickRevision) closePick();
+    if (payload.config) applyConfig(payload.config);
+    const message = kind === "model" ? `model: ${shortModel(value.model)}` : `thinking: ${thinkingLabel(value)}`;
+    hintLine(payload.pendingNextTurn ? `${message} · applies on the next turn` : message, false, inst);
   } catch (error) {
-    hintLine(`could not set it: ${error.message || error}`, true);
+    const message = `could not set it: ${error.message || error}`;
+    if (revision === pickRevision) {
+      runtimeError.textContent = message;
+      runtimeError.hidden = false;
+      placeRuntimePick();
+    } else hintLine(message, true, inst);
+  } finally {
+    savingRuntime = false;
   }
 }
 
@@ -15283,6 +15468,7 @@ const CMD_CHIP_LIMIT = 5;
 /** One heading per source, in the order the list reads: what the board's extensions add first. */
 const CMD_GROUPS = [
   ["studio", "Studio"],
+  ["agy", "agy commands"],
   ["extension", "commands from extensions"],
   ["prompt", "prompt templates"],
   ["skill", "skills"],
@@ -15367,10 +15553,10 @@ function drawCmds(inst) {
   // A list with nothing in it says why it is empty: a list that could not be read offers the one thing
   // to do about it, and a filter that matched nothing says so rather than looking like a dead panel.
   if (inst.cmdTrouble) {
-    rows.push(pickNote(`pi would not list its commands: ${inst.cmdTrouble}`));
+    rows.push(pickNote(`${harnessLabel(answeringRuntime(inst)?.harness ?? "pi")} would not list its commands: ${inst.cmdTrouble}`));
     const again = pickRow("try again", "", false, () => void loadCmds(inst, true));
     again.tabIndex = -1;
-    again.title = "ask pi again, reading its list afresh";
+    again.title = "read the thread's command list again";
     rows.push(again);
   } else if (!matches.length) {
     rows.push(pickNote("no command matches"));
@@ -15449,7 +15635,7 @@ async function loadCmds(inst, fresh) {
  */
 function openCmdPick(inst, fromChip) {
   // A command runs in a thread, and a board with no thread card has none to run it in.
-  if (!cardOf(inst)) return;
+  if (!answeringRuntime(inst) || (fromChip && !allowsCommandChips(inst))) return;
   cmdInst = inst;
   inst.cmds = [];
   inst.cmdTrouble = "";
@@ -15471,6 +15657,15 @@ function openCmdPick(inst, fromChip) {
 function takeCmdRow(one) {
   const inst = cmdInst;
   if (!inst) return;
+  if (!allowsCommandChips(inst)) {
+    if (cmdQuery(inst) === null) return;
+    inst.msg.value = `/${one.name} `;
+    inst.cmdMute = false;
+    closeCmdPick();
+    growComposer(inst);
+    inst.msg.focus();
+    return;
+  }
   if (one.source === "studio" && one.name === "reload") {
     if (inst.send.disabled || dictation.owns(inst)) return;
     if (cmdQuery(inst) !== null) {
@@ -15649,29 +15844,29 @@ async function sendMessage(inst = activeComposer) {
     if (inst.pending.length) await Promise.allSettled([...inst.pending]);
     const draft = inst.msg.value;
     const typed = draft.trim();
-    if (!typed && inst.images.length === 0 && inst.picked.size === 0 && inst.commands.length === 0) return;
+    const sentCmds = allowsCommandChips(inst) ? [...inst.commands] : [];
+    if (!typed && inst.images.length === 0 && inst.picked.size === 0 && sentCmds.length === 0) return;
     // A `!` at the very front of a one-line draft is the shell, the way it is in a console pi. A draft with a
     // newline in it is prose that happens to start with `!` — nobody types a two-line command — and stays a
     // message, and a space before the `!` is a message too, so "!important" in a sentence is never run.
     if (!inst.dictated && draft.startsWith("!") && !draft.includes("\n")) return await runCommand(inst, draft, draft.slice(1).trim());
-    // A `/` at the very front of a one-line draft is a command pi runs in this thread, the way its own
-    // console reads it. A draft with a newline stays a message, and so does one written in a bar that has
-    // no thread behind it: there is nothing there to run a command in, which is why the chip is hidden too.
-    if (!inst.dictated && cardOf(inst) && draft.startsWith("/") && !draft.includes("\n")) return await runSlash(inst, draft);
+    // A one-line slash command needs an answering thread; on the board bar it stays a message.
+    if (!inst.dictated && answeringRuntime(inst) && draft.startsWith("/") && !draft.includes("\n")) return await runSlash(inst, draft);
     const text = inst.picked.size === 0 ? typed : `${typed}${typed ? "\n\n" : ""}${pickedPathsText(inst)}`;
     // What this message carries, so a pick or a keystroke made while it travels is still there.
     const sentPaths = [...inst.picked.keys()];
     const sentImages = [...inst.images];
     const sentNamed = [...inst.named];
-    // The commands the chips name, in the order they sit, so the daemon runs them as this one turn.
-    const sentCmds = [...inst.commands];
     // A picture on its own is a message. A message is read as words, so an empty draft with images on it
     // goes as the one line that names them, and the agent finds the picture beside it.
     const words = text || (sentImages.length ? IMAGE_ONLY_TEXT : "");
     // A fork is the human's choice for this one send, and is asked on behalf of a card the message names:
     // it is answered in a card the board has not drawn yet, so the caret follows the new card when it arrives.
-    const sentFork = inst.forkNext ? forkTarget(inst) : null;
+    const runtime = answeringRuntime(inst);
+    const sentFork = inst.forkNext && runtime?.capabilities?.duplicate !== false ? forkTarget(inst) : null;
     const card = cardOf(inst);
+    const wasRunning = !sentFork && (runtime ? (runtime.running ?? runtime.status === "sent") : metaRunning === true);
+    const wasCompacting = !sentFork && Boolean(inst.compacting);
     // The daemon refuses a body over about a megabyte as no body at all, so the pictures are stepped down
     // until the message fits. One that cannot be made to fit stays in the field, where the human still has
     // it: a message that went without its pictures would say something else.
@@ -15712,8 +15907,7 @@ async function sendMessage(inst = activeComposer) {
       }
     }
     await checkResponse(response);
-    // Which thread answered: a fork is a new one, drawn as a card of its own, and the answer is read there.
-    const made = sentFork ? await response.json().catch(() => null) : null;
+    const made = await response.json().catch(() => null);
     // Only what was sent leaves the field: a keystroke or a pick made while it travelled stays.
     if (inst.msg.value === draft) {
       inst.msg.value = "";
@@ -15737,13 +15931,15 @@ async function sendMessage(inst = activeComposer) {
     closeAtPick();
     // A fork is one send's choice, so the next comment goes to the thread of the card again.
     inst.forkNext = false;
-    if (made?.id) {
+    inst.commandOutput.hidden = true;
+    if (sentFork && made?.id) {
       // A fork answers in its own card, so the caret follows the answer instead of staying behind.
       focusThread(made.id);
     }
     // With no run in flight the message is being sent, not queued behind one. A compaction in flight
     // in this field queues it the same way, so the line says so rather than claiming it went.
-    sayHint(inst, inst.compacting ? "queued · waits for the compaction" : metaRunning !== true ? "sent" : inst.sendMode === "steer" ? "steered" : "queued");
+    sayHint(inst, made?.disposition === "queued_next" ? "queued next" : made?.disposition === "steered" ? "steered"
+      : wasCompacting ? "queued · waits for the compaction" : wasRunning ? "queued" : "sent");
     // The footer says where the message went when that is not simply this card: a fork is answered in a
     // new card, and a message about another card is worth naming.
     if (sentFork && made?.id) footNote(`a new thread answers ↳ ${cardName(sentFork)}`);
@@ -15851,6 +16047,9 @@ async function runCommand(inst, draft, command) {
  * where it stands, so the next thing done with it is a fix rather than a retype.
  */
 async function runSlash(inst, draft) {
+  const runtime = answeringRuntime(inst);
+  const threadId = runtime?.thread ?? cardOf(inst)?.id;
+  if (!threadId) return;
   // The first word is the command, the rest is its arguments, both as typed. A name that survives the
   // split is what the daemon is asked about; `etc/hosts` from `/etc/hosts is wrong` is one of those, and
   // its refusal is what turns a line written as prose back into a draft.
@@ -15870,7 +16069,7 @@ async function runSlash(inst, draft) {
     const response = await fetch(`/command?${auth}`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ cardId: cardOf(inst).id, name, args }),
+      body: JSON.stringify({ cardId: threadId, name, args }),
     });
     if (!response.ok) {
       // The daemon answers in plain text: it is the reason, so it is what the hint gives, and the draft
@@ -15888,12 +16087,15 @@ async function runSlash(inst, draft) {
     }
     // The `/` draft is spent with the menu that led to it, so the next slash opens a fresh one.
     inst.cmdMute = false;
+    if (ran.usage && runtime?.capabilities?.quota) rememberQuota(formatQuotaSummary(ran.usage) || "No quota reported");
+    inst.commandOutput.textContent = typeof ran.text === "string" ? ran.text : "";
+    inst.commandOutput.hidden = !inst.commandOutput.textContent;
     if (reload) {
       if (cmdInst === inst) void loadCmds(inst, false);
       hintLine("Slash menu refreshed · Pi will reload on next use", false, inst);
     } else {
       closeCmdPick();
-      hintLine(`/${name.slice(0, 32)} · ${ran.disposition || "sent"}`, false, inst);
+      hintLine(inst.commandOutput.hidden ? `/${name.slice(0, 32)} · ${ran.disposition || "sent"}` : "", false, inst);
     }
   } catch (error) {
     const gone = error instanceof TypeError; // fetch rejects like this when nothing answers

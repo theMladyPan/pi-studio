@@ -451,6 +451,7 @@
   .card .duplicate { border: 0; background: transparent; color: var(--muted); cursor: pointer;
     padding: 2px 4px; border-radius: 4px; display: flex; align-items: center; }
   .card .duplicate:hover { background: #21262d; color: var(--text); }
+  .card .duplicate[hidden] { display: none; }
   .card .duplicate svg { width: 11px; height: 11px; display: block; fill: none; stroke: currentColor;
     stroke-width: 1.2; stroke-linejoin: round; }
   /* A floor, because a textarea has no height of its own: without one the card would collapse to its
@@ -1138,6 +1139,20 @@
     border: 1px solid var(--border); border-radius: 6px; padding: 3px 8px; --fill: 0%; }
   /* `display` on the class beats the user agent's [hidden] rule, so hiding is spelled out. */
   .composer .ctx-btn[hidden] { display: none; }
+  .composer .ctx-btn:disabled, .composer .think-pick:disabled {
+    opacity: var(--studio-disabled-opacity); cursor: default;
+  }
+  .composer .quota-summary {
+    align-self: center; min-width: 0; max-width: min(100%, 48ch);
+    color: var(--studio-color-text-muted); font: var(--studio-type-label) var(--studio-font-mono);
+    overflow: hidden; white-space: nowrap; text-overflow: ellipsis;
+  }
+  .composer .command-output {
+    max-height: 12em; overflow: auto; margin: 0; padding: var(--studio-space-s);
+    border-radius: var(--studio-radius-control); background: var(--studio-color-inset);
+    color: var(--studio-color-text); font: var(--studio-type-label)/var(--studio-leading-code) var(--studio-font-mono);
+    white-space: pre-wrap; overflow-wrap: anywhere;
+  }
   /* One width is the whole meter: the fill is a wash over the button's own ground, so the label stays
      readable at every percentage and no second element has to be kept in step. */
   .composer .ctx-btn::before { content: ""; position: absolute; top: 0; bottom: 0; left: 0; width: var(--fill);
@@ -1205,6 +1220,26 @@
     border: 1px solid var(--border); border-radius: 6px; padding: 6px 8px; }
   #runtimePick input:focus, #cmdPick input:focus { outline: none; border-color: var(--accent-dim); }
   #runtimePick input[hidden] { display: none; }
+  #runtimePick .harness-tabs { display: flex; gap: var(--studio-space-xs); }
+  #runtimePick .harness-tabs button {
+    padding: var(--studio-space-xs) var(--studio-space-s);
+    border: var(--studio-border-width) solid var(--studio-color-control-border);
+    border-radius: var(--studio-radius-control); background: var(--studio-color-raised);
+    color: var(--studio-color-text); font: var(--studio-type-label) var(--studio-font-mono); cursor: pointer;
+  }
+  #runtimePick .harness-tabs button[aria-pressed="true"] {
+    border-color: var(--studio-color-accent); background: var(--studio-color-accent-subtle); color: var(--studio-color-accent);
+  }
+  #runtimePick .harness-tabs button:hover:enabled { border-color: var(--studio-color-accent); }
+  #runtimePick .harness-tabs button:focus-visible {
+    outline: var(--studio-focus-width) solid var(--studio-color-accent); outline-offset: var(--studio-focus-offset);
+  }
+  #runtimePick .harness-tabs button:disabled { opacity: var(--studio-disabled-opacity); cursor: default; }
+  #runtimePick > .pick-note {
+    color: var(--studio-color-text-muted); font: var(--studio-type-label) var(--studio-font-mono);
+    padding: var(--studio-space-xs); max-height: 8em; overflow: auto; overflow-wrap: anywhere;
+  }
+  #runtimePick > .pick-note.is-trouble { color: var(--studio-color-danger-text); }
   #runtimeList, #cmdList { overflow-y: auto; display: flex; flex-direction: column; gap: 2px; }
   #runtimeList:empty, #cmdList:empty { display: none; }
   #runtimeList .pick-group, #cmdList .pick-group { font: 10.5px var(--mono); color: var(--muted); text-transform: uppercase;
