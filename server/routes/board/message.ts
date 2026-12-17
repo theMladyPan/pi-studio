@@ -368,6 +368,80 @@ export async function onMessageDrop(req, res, board) {
 
 
 /**
+ * Promoting a message that is still waiting behind a live run into a steer on that run. On Pi the
+ * message leaves the queue and joins the run's answering turn, the same way a steer sent directly
+ * does; its old queued turn is marked `withdrawn` so the client hides it without shifting any later
+ * queued turn's index. On agy, which cannot steer a live prompt, it moves ahead of ordinary queued
+ * messages as `queued_next`.
+ */
+export async function onMessageSteer(req, res, board) {
+	const body = await readJson(req, res);
+	if (!body) return;
+	const { thread, target, entry } = waitingMessage(board, body);
+	if (!thread) return void fail(res, 409, "no such thread");
+	if (!entry) return void fail(res, 409, "that message is not waiting: the child has it");
+	const images = Array.isArray(entry.images) ? entry.images : [];
+	if (thread.harness === "agy") {
+		if (thread.status !== "running" && !isCompacting(thread)) {
+			return void fail(res, 409, "no run in flight to steer");
+		}
+		thread.queued.splice(thread.queued.indexOf(entry), 1);
+		const turn = queuedTurn(board, thread, target);
+		if (turn) turn.mode = "steer";
+		const { disposition } = steerThread(board, thread, entry.message, images, {
+			text: entry.text,
+			preamble: entry.preamble,
+			naming: entry.naming,
+			threads: entry.threads,
+			skills: entry.skills,
+			target,
+		});
+		answer(res, 200, { steered: target.turn, turn: target.turn, disposition });
+		return;
+	}
+	if (thread.status !== "running") {
+		return void fail(res, 409, isCompacting(thread) ? "cannot steer while compacting" : "no run in flight to steer");
+	}
+	const child = board.children.get(thread.id);
+	if (!child?.stdin?.writable) {
+		return void fail(res, 409, "no live child to steer");
+	}
+	const { disposition } = steerThread(board, thread, entry.message, images);
+	thread.queued.splice(thread.queued.indexOf(entry), 1);
+	const turn = queuedTurn(board, thread, target);
+	const thumbs = thumbImages(images);
+	const joined = thread.answering ? liveTurn(board, thread) : null;
+	let steeredTurn = target.turn;
+	if (joined?.turn) {
+		const answering = joined.turn;
+		const steer = {
+			text: String(entry.text ?? "").slice(0, 4000),
+			at: Date.now(),
+			...(thumbs.length ? { images: thumbs } : {}),
+		};
+		answering.steers = [...(answering.steers ?? []), steer];
+		appendTimelineSteer(answering, steer);
+		steeredTurn = thread.answering.turn;
+		if (turn) {
+			turn.status = "stopped";
+			turn.error = "withdrawn";
+		}
+		if (joined.card) updateCard(board, joined.card);
+		else update(board, thread);
+		if ((joined.card?.id ?? "") !== (target.cardId ?? "")) showQueue(board, thread, target);
+	} else {
+		if (turn) {
+			turn.status = "sent";
+			turn.mode = "steer";
+		}
+		showQueue(board, thread, target);
+	}
+	answer(res, 200, { steered: target.turn, turn: steeredTurn, disposition });
+}
+
+
+
+/**
  * Every card this thread answers for carries its runtime, so a model or level change has to reach those
  * cards as well as the thread's own card. A card that is not told keeps showing the old model.
  */

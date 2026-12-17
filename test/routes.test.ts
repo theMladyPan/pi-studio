@@ -2285,6 +2285,54 @@ describe("routes", { concurrency: 8 }, () => {
 		}
 	});
 
+	test("a message waiting behind a run can be nudged into a steer on the run in flight", async () => {
+		const stateHome = mkdtempSync(join(tmpdir(), "pi-studio-queue-steer-"));
+		const folder = mkdtempSync(join(tmpdir(), "pi-studio-queue-steer-work-"));
+		const stub = stubPi(mkdtempSync(join(tmpdir(), "pi-studio-stub-pi-")));
+		const flags = dirname(stub.envFile);
+		const daemon = await bootWithModel(stateHome, stub.root);
+		try {
+			const board = JSON.parse((await post(daemon, "/workspace", { folder })).body).board;
+			const threadId = JSON.parse((await postTo(daemon, board.id, "/thread", {})).body).threadId;
+
+			writeFileSync(join(flags, "hold"), "1");
+			assert.equal((await postTo(daemon, board.id, "/message", { cardId: threadId, text: "the first words" })).status, 200);
+			const firstQueued = JSON.parse((await postTo(daemon, board.id, "/message", { cardId: threadId, text: "stays queued" })).body).turn as number;
+			const secondQueued = JSON.parse((await postTo(daemon, board.id, "/message", { cardId: threadId, text: "nudge draft" })).body).turn as number;
+			assert.equal((await postTo(daemon, board.id, "/message/edit", { cardId: threadId, turn: secondQueued, text: "nudge now" })).status, 200);
+
+			const nudged = await postTo(daemon, board.id, "/message/steer", { cardId: threadId, turn: secondQueued });
+			assert.equal(nudged.status, 200, nudged.body);
+			assert.deepEqual(JSON.parse(nudged.body), { steered: secondQueued, turn: 0, disposition: "steered" });
+
+			for (let tries = 0; tries < 100 && !framesOf(stub).some((frame) => frame.type === "steer"); tries++) {
+				await new Promise((done) => setTimeout(done, 20));
+			}
+			const steerFrames = framesOf(stub).filter((frame) => frame.type === "steer");
+			assert.equal(steerFrames.length, 1, "expected exactly one steer frame for the nudged message");
+			assert.ok(String(steerFrames[0].message).includes("nudge now"), "the steer frame did not carry the edited queued words");
+
+			const after = await threadState(daemon, board.id, threadId);
+			assert.equal(after.queued.length, 1, "the unsteered queued message should remain waiting");
+			assert.equal(after.queued[0].text, "stays queued");
+			assert.equal(after.turns[firstQueued].status, "queued");
+			assert.equal(after.turns[secondQueued].status, "stopped");
+			assert.equal(after.turns[secondQueued].error, "withdrawn");
+			assert.equal(after.turns[0].steers?.[0]?.text, "nudge now", "the answering turn did not record the nudged steer");
+			assert.ok(
+				after.turns[0].timeline?.some((entry: any) => entry.kind === "steer" && entry.text === "nudge now"),
+				"the answering turn timeline did not record the nudged steer",
+			);
+
+			// Steering a turn that is already sent or already promoted is refused.
+			assert.equal((await postTo(daemon, board.id, "/message/steer", { cardId: threadId, turn: 0 })).status, 409);
+			assert.equal((await postTo(daemon, board.id, "/message/steer", { cardId: threadId, turn: secondQueued })).status, 409);
+		} finally {
+			daemon.child.kill();
+			for (const gone of [stateHome, folder, stub.root]) await removeTree(gone);
+		}
+	});
+
 	test("a run that read a steer keeps the steer's words on its own turn, ahead of the answer", async () => {
 		const stateHome = mkdtempSync(join(tmpdir(), "pi-studio-steer-spent-"));
 		const folder = mkdtempSync(join(tmpdir(), "pi-studio-steer-spent-work-"));

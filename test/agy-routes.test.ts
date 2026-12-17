@@ -203,6 +203,24 @@ test("agy steers run next in arrival order, with their own turns", { timeout: 15
 		.map(frame => frame.params.prompt[0].text.split("[user message]\n").at(-1)), ["first", "steer one", "steer two", "ordinary"]);
 });
 
+test("agy queued message nudged via /message/steer runs ahead of ordinary queued messages", { timeout: 15_000 }, async t => {
+	const { api, thread, frames } = await fixture(t, { AGY_STUB_DELAY_MS: "600" });
+	await api("/config", agy);
+	const first = await api("/message", { text: "first" });
+	const ordinary = await api("/message", { cardId: first.id, text: "ordinary", mode: "queue" });
+	const promoted = await api("/message", { cardId: first.id, text: "promote me", mode: "queue" });
+	const nudged = await api("/message/steer", { cardId: first.id, turn: promoted.turn });
+	assert.deepEqual(nudged, { steered: promoted.turn, turn: promoted.turn, disposition: "queued_next" });
+	const finished = await until(async () => {
+		const row = await thread(first.id);
+		return row.status === "idle" ? row : undefined;
+	});
+	assert.equal(finished.turns[ordinary.turn].mode, "queue");
+	assert.equal(finished.turns[promoted.turn].mode, "steer");
+	assert.deepEqual(frames().filter(frame => frame.method === "session/prompt")
+		.map(frame => frame.params.prompt[0].text.split("[user message]\n").at(-1)), ["first", "promote me", "ordinary"]);
+});
+
 test("mixed delegation checks the target harness and refuses cross-harness defaults", { timeout: 15_000 }, async t => {
 	const { api, mcp, state, thread, agyToken, piSession } = await fixture(t);
 	await api("/config", pi);

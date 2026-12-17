@@ -3199,7 +3199,7 @@ function turnNode(entry, turn, index) {
       label.textContent = turn.error;
       status.appendChild(label);
     }
-    if (turn.status === "queued") status.appendChild(queuedActs(entry, wrap, index));
+    if (turn.status === "queued") status.appendChild(queuedActs(entry, wrap, index, turn));
     // A connection error fits on this line; a longer reason is readable in full on hover.
     if (turn.error) status.title = turn.error;
     wrap.appendChild(status);
@@ -3224,9 +3224,40 @@ function turnNode(entry, turn, index) {
   return wrap;
 }
 
-/** The two things a message the child has not read may still be given: new words, or none. */
-function queuedActs(entry, wrap, index) {
+/**
+ * A bolt drawn at twelve pixels: the press that nudges a queued message into the run in flight as a
+ * steer, keeping a single monochrome shape across platforms.
+ */
+const STEER_GLYPH =
+  '<svg viewBox="0 0 12 12" aria-hidden="true"><path d="M6.8 1.5 2.8 6.5h3l-.6 4 4-5h-3z"/></svg>';
+
+/** What a message the child has not read may still be given: nudged as a steer, rewritten, or taken back. */
+function queuedActs(entry, wrap, index, turn) {
   const acts = el("div", "turn-acts");
+  const queuesSteer = (entry.data?.answersWith ?? entry.data)?.capabilities?.steer === "queue";
+  if (!(queuesSteer && turn?.mode === "steer")) {
+    const steer = el("button", "turn-act steer");
+    steer.type = "button";
+    const icon = el("span", "turn-act-icon");
+    icon.innerHTML = STEER_GLYPH;
+    const label = el("span", "turn-act-label");
+    label.textContent = queuesSteer ? "queue next" : "steer";
+    steer.append(icon, label);
+    steer.title = queuesSteer
+      ? "move this message ahead of ordinary queued messages"
+      : "nudge this message into the run in flight as a steer";
+    steer.setAttribute(
+      "aria-label",
+      queuesSteer ? "move this queued message ahead of ordinary queued messages" : "steer this queued message into the run",
+    );
+    steer.addEventListener("pointerdown", (event) => event.preventDefault());
+    steer.addEventListener("click", (event) => {
+      event.stopPropagation();
+      entry.finishTurnEdit?.();
+      void steerQueued(entry, index, steer);
+    });
+    acts.append(steer);
+  }
   const edit = el("button", "turn-act");
   edit.type = "button";
   edit.textContent = "edit";
@@ -3360,6 +3391,25 @@ async function dropQueued(entry, index) {
     footNote("queued message withdrawn");
   } catch (error) {
     footNote(`could not withdraw the queued message: ${error.message || error}`, true);
+  }
+}
+
+/** Promote a queued message into a steer on the run in flight (or ahead of ordinary queued messages on agy). */
+async function steerQueued(entry, index, button) {
+  if (button?.disabled) return;
+  if (button) button.disabled = true;
+  try {
+    const response = await fetch(`/message/steer?${auth}`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ cardId: entry.id, turn: index }),
+    });
+    if (!response.ok) throw new Error((await response.text()).slice(0, 120) || response.statusText);
+    const done = await response.json?.().catch(() => null);
+    footNote(done?.disposition === "queued_next" ? "queued message moved to run next" : "queued message steered into the run");
+  } catch (error) {
+    if (button) button.disabled = false;
+    footNote(`could not steer the queued message: ${error.message || error}`, true);
   }
 }
 
@@ -9415,7 +9465,6 @@ function makeComposer(entry) {
     refRow: root.querySelector(".refs"),
     paths: root.querySelector(".paths"),
     shots: root.querySelector(".shots"),
-    modeBtn: root.querySelector(".mode-toggle"),
     forkBtn: root.querySelector(".fork"),
     pickModeBtn: root.querySelector(".mode-pick"),
     pickPathBtn: root.querySelector(".path-pick"),
@@ -9424,8 +9473,6 @@ function makeComposer(entry) {
     ctxBtn: root.querySelector(".ctx-btn"),
     ctxLabel: root.querySelector(".ctx-label"),
     cmdBtn: root.querySelector(".cmd-pick"),
-    // Steering cuts a run short, so it is a choice about this message rather than about the board.
-    sendMode: "queue",
     // A fork asks a new thread instead of the one that answers the card, and is one send's choice.
     forkNext: false,
     // Whether the human dragged the field's corner: their height wins over the one the words ask for.
@@ -9626,10 +9673,6 @@ function wireComposer(inst) {
   if (inst.entry) dictation.bindButton(inst, inst.mic, mobileOn);
   inst.send.addEventListener("click", () => void sendMessage(inst));
   inst.stopBtn.addEventListener("click", () => void stopRun(inst));
-  inst.modeBtn.addEventListener("click", () => {
-    inst.sendMode = inst.sendMode === "steer" ? "queue" : "steer";
-    paintHint(inst);
-  });
   inst.forkBtn.addEventListener("click", () => {
     inst.forkNext = !inst.forkNext;
     paintFork(inst);
@@ -9717,15 +9760,6 @@ function paintHint(inst) {
   // thread card stops its own run, the bottom bar has no card and stops the whole board.
   inst.stopBtn.hidden = !running;
   inst.stopBtn.title = cardOf(inst) ? "stop this card's run — press again to kill it" : "stop every run on this board";
-  const queuesSteer = (answeringRuntime(inst) ?? boardConfig).capabilities?.steer === "queue"
-    || (!held && boardConfig.harness === "agy");
-  const steerLabel = queuesSteer ? "queue next" : "steer";
-  inst.modeBtn.textContent = inst.sendMode === "steer" ? steerLabel : "queue";
-  inst.modeBtn.classList.toggle("steer", inst.sendMode === "steer" && !queuesSteer);
-  inst.modeBtn.title = inst.sendMode === "steer"
-    ? `${queuesSteer ? "queue next: put this message ahead of ordinary queued messages" : "steer: send this message into the run in flight"} — click for queue`
-    : running ? `queue: wait for the run in flight — click for ${steerLabel}`
-      : `nothing is running, so this message goes now — click to choose ${steerLabel} next time`;
   sayHint(inst, linkUp ? "" : "offline", !linkUp);
 }
 
@@ -15888,7 +15922,7 @@ async function sendMessage(inst = activeComposer) {
         commands: sentCmds.length ? sentCmds : undefined,
         fork: Boolean(sentFork) || undefined,
         text: words,
-        mode: inst.sendMode,
+        mode: "queue",
       },
       sentImages,
     );
@@ -15994,7 +16028,7 @@ function nameCardWhenDrawn(inst, id) {
  * it quoted into the prompt ahead of the human's own words — the prepend a console pi does for its `!` line —
  * so there is no other plumbing and nothing is sent twice.
  *
- * A command is not a message to an agent, so the queue and steer choice does not reach it: it runs now, whether
+ * A command is not a message to an agent, so the message queue does not hold it: it runs now, whether
  * or not a run is in flight, and the only thing that waits is this field's own button.
  */
 async function runCommand(inst, draft, command) {

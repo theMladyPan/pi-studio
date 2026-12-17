@@ -33,7 +33,7 @@ import { LOOPBACK, bindHosts, bindSource, boardLinks, childBaseUrl as childBaseU
 import { onMode, onPath, onThread, onThreadSpawn, onThreadWait } from "./routes/board/thread.ts";
 import { onBoardStatus, onStatus } from "./routes/board/status.ts";
 import { onAnswer, onAsk, onPause } from "./routes/board/answer.ts";
-import { onMessage, onMessageDrop, onMessageEdit } from "./routes/board/message.ts";
+import { onMessage, onMessageDrop, onMessageEdit, onMessageSteer } from "./routes/board/message.ts";
 import { onDrop } from "./routes/board/drop.ts";
 import { onCompact, onConfig, onLayout, onModel, onSticker, onThinking } from "./routes/board/config.ts";
 import { onPrompt, onPromptWrite, onPrompts, onWorkspacePrompt, onWorkspacePromptWrite } from "./routes/board/prompts.ts";
@@ -1140,6 +1140,7 @@ function requestHandler(req, res) {
 				"/message": onMessage,
 				"/message/edit": onMessageEdit,
 				"/message/drop": onMessageDrop,
+				"/message/steer": onMessageSteer,
 				"/layout": onLayout,
 				"/card/sticker": onSticker,
 				"/close": onClose,

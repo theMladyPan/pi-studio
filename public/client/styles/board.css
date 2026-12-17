@@ -286,12 +286,18 @@
   .turn-steer { display: flex; flex-direction: column; gap: 3px; }
   .turn-steer-q { color: #f0e6d2; background: rgba(88,166,255,.08); border-left: 3px solid var(--accent);
     padding: 6px 9px; border-radius: 4px; white-space: pre-wrap; font-size: 13px; }
-  /* What a waiting message may still be given: its words rewritten, or itself taken back. */
-  .turn-acts { margin-left: auto; display: flex; gap: 2px; }
+  /* What a waiting message may still be given: nudged as a steer, rewritten, or taken back. */
+  .turn-acts { margin-left: auto; display: flex; align-items: center; gap: 2px; }
   .turn-act { border: 0; background: transparent; color: var(--muted); font: 11px var(--mono);
-    text-transform: uppercase; letter-spacing: .5px; cursor: pointer; padding: 1px 5px; border-radius: 4px; }
-  .turn-act:hover { background: #21262d; color: var(--text); }
-  .turn-act.drop:hover { color: #f85149; }
+    text-transform: uppercase; letter-spacing: .5px; cursor: pointer; padding: 1px 5px; border-radius: 4px;
+    display: inline-flex; align-items: center; gap: 3px; }
+  .turn-act:hover { background: var(--studio-color-surface-hover); color: var(--text); }
+  .turn-act:disabled { opacity: var(--studio-disabled-opacity); cursor: default; }
+  .turn-act-icon { display: inline-flex; align-items: center; }
+  .turn-act-icon svg { width: 11px; height: 11px; display: block; fill: none; stroke: currentColor;
+    stroke-width: 1.4; stroke-linecap: round; stroke-linejoin: round; }
+  .turn-act.steer:hover { color: var(--studio-color-warning); }
+  .turn-act.drop:hover { color: var(--studio-color-danger-strong); }
   /* The words of a waiting message while they are being rewritten: the same mono rows the composer uses. */
   .turn-edit { display: block; width: 100%; box-sizing: border-box; resize: none; overflow: hidden;
     background: #0d1117; color: var(--text); border: 1px solid var(--accent); border-radius: 4px;
@@ -1112,8 +1118,6 @@
     border-color: var(--heat-tint, var(--border));
     box-shadow: 0 0 3px var(--heat-haze, transparent), 0 0 11px var(--heat-haze, transparent);
   }
-  /* Steering cuts a run short, so the button wears the warning colour while that is what it would do. */
-  .composer .modes button.steer { color: #0d1117; background: var(--amber); border-color: var(--amber); }
   /* Send and stop wear the box every other chip in the row wears, and say what they do with the colour
      of their words alone. A solid block stood out of a strip of quiet presses and grew taller than all
      of them; this pair keeps the row level, and the green and the red still name the two actions. */
@@ -1122,7 +1126,7 @@
   .composer .send:hover:not(:disabled), .composer .send:focus-visible { border-color: var(--border-bright); }
   .composer .send:disabled { opacity: .5; cursor: default; }
   /* The stop is the send's twin in the run's own colour, and is there only while there is a run
-     to end, so the field can still steer or queue a message beside it. */
+     to end, so the field can still queue a message beside it. */
   .composer .stop { font: 11px var(--mono); color: var(--red-soft); background: #161b22;
     border: 1px solid var(--border); border-radius: 6px; padding: 3px 9px; cursor: pointer; }
   .composer .stop:hover:not(:disabled), .composer .stop:focus-visible { border-color: var(--border-bright); }
