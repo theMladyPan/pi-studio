@@ -93,7 +93,7 @@
   body.map-on #minimap { display: block; }
 
   .card {
-    position: absolute; display: flex; flex-direction: column; overflow: hidden;
+    position: absolute; display: flex; flex-direction: column; overflow: hidden; overflow: clip;
     background: var(--card); border: var(--studio-border-width) solid var(--border); border-radius: var(--studio-radius-panel);
     box-shadow: var(--studio-shadow-card); min-width: 220px; min-height: 120px;
     transition: opacity .12s ease;
@@ -150,7 +150,8 @@
     background: #0d1117; border: 1px solid var(--accent); border-radius: 4px;
     padding: 1px 5px; outline: none; }
   .sub { color: var(--muted); font: 12px var(--mono); white-space: nowrap;
-    overflow: hidden; text-overflow: ellipsis; }
+    overflow: hidden; text-overflow: ellipsis; min-width: 0; flex-shrink: 4; }
+  .sub:empty { display: none; }
   .sub.expired { color: var(--red); }
   /* The role a child was spawned under. Smaller than the line chip a source card can wear beside it,
      because it says what the thread is rather than what it is showing. */
@@ -985,18 +986,18 @@
   /* A narrow card cannot hold the chips and the field's own line side by side, so the row wraps. What
      must not wrap is that line and the two buttons: they are one group, so the send is never stranded
      on a line of its own below the stop. The chips keep the whole of the first line to fold into. */
-  .composer .side { order: 2; flex: 1 1 100%; display: flex; flex-wrap: wrap;
+  .composer .side { order: 2; flex: 1 1 100%; min-width: 0; max-width: 100%; display: flex; flex-wrap: wrap;
     justify-content: flex-end; align-items: center; gap: 6px 8px; }
   /* A file dragged over the field: the composer takes the accent frame, so the drop reads as landing in
      the message rather than anywhere on the board. The bottom bar paints itself `background: none` under an
      id, which outranks the rule above, so its own tint is set again here. */
   .composer.dropping { box-shadow: inset 0 0 0 1px var(--accent-dim); background: rgba(88,166,255,.08); }
   #composerHome .composer.dropping { background: rgba(88,166,255,.08); }
-  .composer .modes { display: flex; gap: 5px; flex-wrap: wrap; margin-right: auto; }
+  .composer .modes { display: flex; align-items: center; gap: 5px; flex-wrap: wrap; margin-right: auto; min-width: 0; max-width: 100%; }
   /* The group holds the hint and the two buttons, and never breaks: it sits at the right end of the
      row while the chips leave it room, and drops to the next line whole when they do not. Inside it
      the hint is the only thing that gives up width, so both buttons keep their size. */
-  .composer .acts { display: flex; align-items: center; gap: 6px 8px; min-width: 0; }
+  .composer .acts { display: flex; align-items: center; gap: 6px 8px; min-width: 0; max-width: 100%; }
   .composer .acts > button { flex: none; }
   /* A board of threads has no single session to message, so its field lives inside a card and the
      bottom bar is gone. The same client serves a one-session board, which keeps both. */
@@ -1143,10 +1144,11 @@
     opacity: var(--studio-disabled-opacity); cursor: default;
   }
   .composer .quota-summary {
-    align-self: center; min-width: 0; max-width: min(100%, 48ch);
+    order: 3; flex: 1 1 100%; min-width: 0; max-width: 100%;
     color: var(--studio-color-text-muted); font: var(--studio-type-label) var(--studio-font-mono);
     overflow: hidden; white-space: nowrap; text-overflow: ellipsis;
   }
+  .composer .quota-summary[hidden] { display: none; }
   .composer .command-output {
     max-height: 12em; overflow: auto; margin: 0; padding: var(--studio-space-s);
     border-radius: var(--studio-radius-control); background: var(--studio-color-inset);
@@ -1345,6 +1347,7 @@
 
   /* sticky card */
   .sticky-body { padding: 10px 12px; display: flex; flex-direction: column; gap: 8px; }
+  .sticky-body:empty { display: none; }
   .sticky-text { color: #f0e6d2; background: #2a2415; border-left: 3px solid #d29922;
     padding: 8px 10px; border-radius: 4px; white-space: pre-wrap; overflow-wrap: anywhere;
     font-size: 13px; }

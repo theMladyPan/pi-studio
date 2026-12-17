@@ -9,6 +9,7 @@
 - fix: Relative links in Markdown previews open files from the current document’s folder. Linked Markdown stays in Preview, and unsaved edits block navigation. [t-545e60c7]
 - fix: Rebalance the implement and review role prompts to flag trade-offs openly instead of adding unrequested defensive restrictions or speculative hardening findings. [t-8dce8f09]
 - feat: Use Pi or Google Antigravity CLI (agy) on the same board. Mobile Quick lets you choose the harness and model, check agy Ultra quota, and queue a follow-up without interrupting an agy run. [t-37866558]
+- fix: Thread card headers now show the working Git branch (with worktree details on hover) instead of repeating "sent", and agy quota summaries in the Classic composer sit on their own truncated row so long quota labels no longer overflow or clip composer controls. [t-6ffeb761]
 
 ## [0.14.0] - 2026-12-10
 
