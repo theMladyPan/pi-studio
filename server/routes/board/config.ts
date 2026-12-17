@@ -4,153 +4,155 @@
  * cards sit.
  */
 import { answer, fail, readJson } from "../../http.ts";
-import { field, liveThreadById } from "./thread.ts";
-import { BUILTIN_TOOLS, CHILD_EXTENSIONS, THINKING_LEVELS, modelCatalog } from "../../models.ts";
+import { liveThreadById, refusal } from "./thread.ts";
+import { AGY_PROVIDER, BUILTIN_TOOLS, CHILD_EXTENSIONS, modelCatalog, normalizeHarness, thinkingLevelsForHarness, updateRuntime } from "../../models.ts";
+import { agyCatalog } from "../../child/agy-catalog.ts";
 import { CARD_AUDIENCE, CARD_LEVELS, CARD_SHOWS, CARD_VERBOSITY } from "../../card-settings.ts";
 import { CHILD_INTEGRATION } from "../../integration.ts";
 import { PATH_NAMES } from "../../child/modes.ts";
 import { threadForRuntime } from "./lifecycle.ts";
 import { scheduleSave } from "../../store.ts";
-import { broadcast, card, update } from "../../bus.ts";
+import { broadcast } from "../../bus.ts";
 import { activeConfig } from "../../workspaces.ts";
-import { randomUUID } from "node:crypto";
-import { COMPACT_TIMEOUT_MS } from "../../limits.ts";
-import { drainQueue, ensureChild } from "../../child/run.ts";
-import { beginCompact, endCompact, whenCompacted } from "../../waiters.ts";
-import { homeCard, refreshOwned } from "./message.ts";
+import { applyRuntimeConfig, compactThread } from "../../child/run.ts";
+import { hasThreadInput, isCompacting } from "../../waiters.ts";
+import { homeCard } from "./message.ts";
 import { cardFor, plainCardFor } from "../../cards.ts";
-import { join } from "node:path";
 import { isStickerKind } from "../../card-stickers.ts";
 
 
 
-/**
- * Choosing the model a thread answers with. Without a `cardId` the choice belongs to the board
- * instead, which is what the next thread starts with; with one it is written on the thread and sent
- * to a live child, which uses it for its next request.
- */
-export async function onModel(req, res, board) {
-	const body = await readJson(req, res);
-	if (!body) return;
-	const provider = field(body.provider, 80);
-	const model = field(body.model, 120);
-	if (!provider || !model) return void fail(res, 400, "provider and model are required");
-	const { models } = await modelCatalog();
-	if (models.length && !models.some((one) => one.provider === provider && one.model === model)) {
-		return void fail(res, 409, `${provider}/${model} is not a model this machine has`);
+export function readRuntimePatch(body) {
+	const patch = {};
+	if (body.harness !== undefined) {
+		if (body.harness !== "pi" && body.harness !== "agy") throw refusal(400, "a harness is pi or agy");
+		patch.harness = body.harness;
 	}
-	// Resolve after the catalogue read: the thread may have ended while validation was in flight.
-	const threadOnly = body.threadOnly === true;
-	const thread = threadOnly ? liveThreadById(board, body.cardId) : threadForRuntime(board, body.cardId);
-	if (!thread || thread.status === "dead") {
-		if (threadOnly) return void fail(res, 409, "no live thread with that id");
-		// Nothing answers this card any more, so the choice belongs where the next child comes from.
-		board.config = { ...(board.config ?? {}), provider, model };
-		scheduleSave(board);
-		broadcast(board, { type: "config", config: activeConfig(board) });
-		return void answer(res, 200, { config: activeConfig(board) });
+	if (body.provider !== undefined || body.model !== undefined) {
+		const provider = typeof body.provider === "string" ? body.provider.trim() : "";
+		const model = typeof body.model === "string" ? body.model.trim() : "";
+		if (!provider || provider.length > 80 || !model || model.length > 120) throw refusal(400, "a valid provider and model are required");
+		Object.assign(patch, { provider, model });
 	}
-	thread.provider = provider;
-	thread.model = model;
-	// A child whose stdin is closing is not this thread's voice any more; the next one starts with the
-	// choice. Writing to it would end the thread with "write after end".
-	const child = board.children.get(thread.id);
-	if (child?.stdin?.writable) {
-		child.stdin.write(`${JSON.stringify({ id: randomUUID(), type: "set_model", provider, modelId: model })}\n`);
+	if (body.thinking !== undefined) patch.thinking = body.thinking;
+	return patch;
+}
+
+export function runtimeChoice(current, patch) {
+	const harness = normalizeHarness(patch.harness ?? current?.harness);
+	if (patch.provider && (harness === "agy") !== (patch.provider === AGY_PROVIDER)) throw refusal(400, `the model must belong to the ${harness} harness`);
+	const levels = thinkingLevelsForHarness(harness);
+	if ("thinking" in patch && !levels.includes(patch.thinking)) throw refusal(400, `a level is one of ${levels.join(", ")}`);
+	return updateRuntime(current ?? {}, patch);
+}
+
+export async function validateRuntimeModel({ harness, provider, model }, strictPi = false) {
+	if (harness === "agy") {
+		const { models, trouble } = await agyCatalog();
+		if (!models.some(one => one.id === model)) throw refusal(409, trouble || `agy does not advertise ${model}`);
+	} else {
+		const { models } = await modelCatalog();
+		if ((strictPi || models.length) && !models.some(one => one.provider === provider && one.model === model)) {
+			throw refusal(409, `${provider}/${model} is not a model this machine has`);
+		}
 	}
-	update(board, thread);
-	refreshOwned(board, thread);
+}
+
+function checkHarnessLock(board, thread, harness) {
+	if (!thread || normalizeHarness(thread.harness) === harness) return;
+	if (thread.harnessLocked || thread.sessionId || thread.turns?.length || thread.status === "running"
+		|| board.children.has(thread.id) || isCompacting(thread) || hasThreadInput(thread)
+		|| [...board.cards.values()].some(card => card.ownerThread === thread.id && card.turns?.length)) {
+		throw refusal(409, "this thread's harness is locked; start a new thread to change it");
+	}
+}
+
+function chosenThread(board, body) {
+	const thread = body.threadOnly === true ? liveThreadById(board, body.cardId) : threadForRuntime(board, body.cardId);
+	if (thread?.status === "dead") throw refusal(409, "this thread has ended");
+	if (!thread && body.threadOnly === true) throw refusal(409, "no live thread with that id");
+	return thread;
+}
+
+function saveBoardConfig(res, board, config) {
+	board.config = config;
 	scheduleSave(board);
-	const home = thread.hidden ? homeCard(board, thread) : undefined;
-	answer(res, 200, { card: home ? plainCardFor(home, board) : cardFor(thread, board) });
+	broadcast(board, { type: "config", config: activeConfig(board) });
+	answer(res, 200, { config: activeConfig(board) });
 }
 
+export function runtimeFields({ harness, provider, model, thinking }) {
+	return { harness, provider, model, thinking };
+}
 
-
-/** The thinking level, with the same shape: a thread's own, or the board's default for new ones. */
-export async function onThinking(req, res, board) {
+async function configureRuntime(req, res, board, setting) {
 	const body = await readJson(req, res);
 	if (!body) return;
-	const level = field(body.level, 20);
-	if (!THINKING_LEVELS.includes(level)) return void fail(res, 400, `a level is one of ${THINKING_LEVELS.join(", ")}`);
-	const thread = threadForRuntime(board, body.cardId);
-	if (!thread || thread.status === "dead") {
-		board.config = { ...(board.config ?? {}), thinking: level };
-		scheduleSave(board);
-		broadcast(board, { type: "config", config: activeConfig(board) });
-		return void answer(res, 200, { config: activeConfig(board) });
+	try {
+		const patch = readRuntimePatch(setting === "thinking" ? { thinking: body.level } : body);
+		if (setting === "model" && !patch.model && !patch.harness) throw refusal(400, "provider and model are required");
+		if (setting === "thinking" && body.level === undefined) throw refusal(400, "a thinking level is required");
+		const thread = chosenThread(board, body);
+		const current = thread ?? board.config;
+		const before = normalizeHarness(current?.harness);
+		checkHarnessLock(board, thread, patch.harness ?? before);
+		let next = runtimeChoice(current, patch);
+		if (patch.model) {
+			await validateRuntimeModel(next);
+			// Do not retarget a card after a thread started, ended or changed while validation was pending.
+			if (chosenThread(board, body) !== thread) throw refusal(409, "the thread answering this card changed; retry the setting");
+			checkHarnessLock(board, thread, next.harness);
+			const latest = thread ?? board.config;
+			if (!patch.harness && normalizeHarness(latest?.harness) !== before) throw refusal(409, "the harness changed; retry the setting");
+			next = runtimeChoice(latest, patch);
+		}
+		if (!thread) return saveBoardConfig(res, board, { ...board.config, ...runtimeFields(next) });
+		const switched = normalizeHarness(thread.harness) !== next.harness;
+		thread.harness = next.harness;
+		thread.provider = next.provider;
+		if (switched) {
+			delete thread.model;
+			delete thread.thinking;
+		}
+		const inFlight = thread.status === "running" || isCompacting(thread);
+		const result = await applyRuntimeConfig(board, thread, { model: patch.model, thinking: patch.thinking });
+		const home = thread.hidden ? homeCard(board, thread) : undefined;
+		answer(res, 200, { card: home ? plainCardFor(home, board) : cardFor(thread, board),
+			...(inFlight && result.pendingNextTurn ? { pendingNextTurn: true } : {}) });
+	} catch (error) {
+		fail(res, error.status ?? 409, error.message);
 	}
-	thread.thinking = level;
-	const child = board.children.get(thread.id);
-	if (child?.stdin?.writable) {
-		child.stdin.write(`${JSON.stringify({ id: randomUUID(), type: "set_thinking_level", level })}\n`);
-	}
-	update(board, thread);
-	refreshOwned(board, thread);
-	const home = thread.hidden ? homeCard(board, thread) : undefined;
-	answer(res, 200, { card: home ? plainCardFor(home, board) : cardFor(thread, board) });
 }
 
+export function onModel(req, res, board) {
+	return configureRuntime(req, res, board, "model");
+}
 
+export function onThinking(req, res, board) {
+	return configureRuntime(req, res, board, "thinking");
+}
 
-/**
- * The one piece of housekeeping a human presses: squeeze the thread's context before it fills the
- * window. pi owns compaction, so the board asks the child and reads the answer back; the figures the
- * button is about come from the stats read that follows, which is the same path a settled run uses.
- */
+/** Both the button and the agy slash command compact the same idle session. */
+export async function compactForRoute(board, thread) {
+	if (thread.status === "dead") throw refusal(409, "this thread has ended");
+	if (thread.status === "running") throw refusal(409, "this thread is answering: compact when it is idle");
+	if (!thread.sessionId) throw refusal(409, "this thread has not run yet, so there is nothing to compact");
+	if (thread.pendingClose) throw refusal(409, "this thread is finishing its run: try again in a moment");
+	if (isCompacting(thread)) throw refusal(409, "a compaction is already running for this thread");
+	const { ok, ...result } = await compactThread(board, thread);
+	if (!ok) throw refusal(result.error === "the child has not answered the compaction yet" ? 504 : 409, result.error);
+	return result;
+}
+
 export async function onCompact(req, res, board) {
 	const body = await readJson(req, res);
 	if (!body) return;
 	const thread = body.threadOnly === true ? liveThreadById(board, body.cardId) : threadForRuntime(board, body.cardId);
 	if (!thread) return void fail(res, 409, "no thread answers this card");
-	if (thread.status === "dead") return void fail(res, 409, "this thread has ended");
-	// Compaction while the agent is writing would cut the answer in half, so the button waits for idle.
-	if (thread.status === "running") return void fail(res, 409, "this thread is answering: compact when it is idle");
-	// A thread nobody has asked anything has no session, and therefore no context to squeeze.
-	if (!thread.sessionId) return void fail(res, 409, "this thread has not run yet, so there is nothing to compact");
-	// The run that just ended is still reading its last stats, and its close is already on the way: a
-	// frame written now would be dropped by the child as it goes.
-	if (thread.pendingClose) return void fail(res, 409, "this thread is finishing its run: try again in a moment");
-	// Two tabs are one human, and a summarising call twice over is money for the same summary.
-	if (!beginCompact(thread)) return void fail(res, 409, "a compaction is already running for this thread");
 	try {
-		// The child between two runs is gone, so a compaction starts one for the same session: nothing is
-		// asked of a model but the summary itself.
-		const ask = () => {
-			const child = ensureChild(board, thread);
-			child.stdin.write(`${JSON.stringify({ id: randomUUID(), type: "compact" })}\n`);
-		};
-		const heard = whenCompacted(thread, COMPACT_TIMEOUT_MS);
-		try {
-			ask();
-		} catch {
-			// A child whose pipe has broken is not this thread's voice any more; a fresh one resumes the
-			// same session, and that is the one the compaction belongs to.
-			board.children.delete(thread.id);
-			try {
-				ask();
-			} catch (error) {
-				return void fail(res, 409, `could not send the compaction: ${error.message}`);
-			}
-		}
-		const result = await heard;
-		if (result?.timedOut) {
-			// A child that was started only to compact and never answered is not kept: the next prompt would
-			// write into a wedged process. A run of its own keeps it.
-			const held = board.children.get(thread.id);
-			if (thread.status !== "running" && held?.stdin?.writable) held.stdin.end();
-			return void fail(res, 504, "the child has not answered the compaction yet");
-		}
-		if (result?.error) return void fail(res, 409, result.error);
-		// The figure the button reads next comes over the board's own stream, from the stats the child's
-		// answer asks for, so this route has nothing left to wait on.
-		answer(res, 200, { threadId: thread.id, ...result });
-	} finally {
-		endCompact(thread);
-		// The summary is over, one way or another, and a message that arrived during it is still
-		// waiting: it goes now, the way one queued behind a run goes when the run settles. A compaction
-		// that failed leaves the thread idle too, and the words are still the human's to send.
-		drainQueue(board, thread);
+		answer(res, 200, { threadId: thread.id, ...await compactForRoute(board, thread) });
+	} catch (error) {
+		fail(res, error.status ?? 409, error.message);
 	}
 }
 
@@ -197,18 +199,27 @@ export async function onLayout(req, res, board) {
 
 
 
-/**
- * Change what the board is configured with. Only the switches live here: the model and the thinking
- * level keep their own routes, which already know how to validate against the catalog and how to tell
- * a running child.
- *
- * A body may carry any of the three, so one checkbox is one request and never has to repeat the rest.
- */
+/** Change board defaults without altering the runtime of existing threads. */
 export async function onConfig(req, res, board) {
 	const body = await readJson(req, res);
 	if (!body) return;
-	const next = { ...(board.config ?? {}) };
-	let changed = false;
+	let runtime;
+	try {
+		const patch = readRuntimePatch(body);
+		if (Object.keys(patch).length) {
+			const before = normalizeHarness(board.config?.harness);
+			runtime = runtimeChoice(board.config, patch);
+			if (patch.model) {
+				await validateRuntimeModel(runtime);
+				if (!patch.harness && normalizeHarness(board.config?.harness) !== before) throw refusal(409, "the harness changed; retry the setting");
+				runtime = runtimeChoice(board.config, patch);
+			}
+		}
+	} catch (error) {
+		return void fail(res, error.status ?? 409, error.message);
+	}
+	const next = { ...board.config, ...(runtime ? runtimeFields(runtime) : {}) };
+	let changed = Boolean(runtime);
 	if (typeof body.dimOthers === "boolean") {
 		next.dimOthers = body.dimOthers;
 		changed = true;
@@ -268,10 +279,7 @@ export async function onConfig(req, res, board) {
 		return void fail(
 			res,
 			400,
-			"nothing to change: dimOthers, toolsOff, extensionsOff, path, cardsVerbosity, cardsAudience, a card switch or childIntegration",
+			"nothing to change: runtime, dimOthers, toolsOff, extensionsOff, path, cardsVerbosity, cardsAudience, a card switch or childIntegration",
 		);
-	board.config = next;
-	scheduleSave(board);
-	broadcast(board, { type: "config", config: activeConfig(board) });
-	answer(res, 200, { config: activeConfig(board) });
+	saveBoardConfig(res, board, next);
 }
