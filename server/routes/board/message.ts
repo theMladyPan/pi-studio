@@ -4,15 +4,14 @@
  */
 import { answer, fail, readJson } from "../../http.ts";
 import { cardIndex } from "./index.ts";
-import { withCardLinks } from "../../card-links.ts";
 import { boardStatusBlock } from "./status.ts";
 import { cardPreamble, field, refusal, threadPreamble } from "./thread.ts";
 import { randomUUID } from "node:crypto";
 import { runtimeDefaults } from "../../workspaces.ts";
-import { MODEL_UNASSIGNED } from "../../models.ts";
+import { MODEL_UNASSIGNED, normalizeRuntime } from "../../models.ts";
 import { card, update, updateCard } from "../../bus.ts";
-import { acceptedImages, promptImages, thumbImages, threadError } from "../../cards.ts";
-import { appendTimelineSteer, liveTurn, prompt } from "../../child/run.ts";
+import { acceptedImages, thumbImages } from "../../cards.ts";
+import { appendTimelineSteer, liveTurn, prompt, steerThread } from "../../child/run.ts";
 import { holdThreadInput, isCompacting } from "../../waiters.ts";
 import { cancelAutoClose } from "./lifecycle.ts";
 import { chipSections, MAX_CHIPS } from "./chips.ts";
@@ -117,17 +116,19 @@ export async function messageOnBoard(board, body) {
 	// Only the thread that already answers for a card keeps the question on that card. A fork, or a card
 	// nobody answers for, gets a thread of its own, and a thread card is where its turns belong.
 	let answeredByOwner = false;
+	let owner;
 	if (askedCard && !fork) {
 		// Boards written before ownership was its own field have only the thread that made the card.
 		const ownerId = askedCard.ownerThread ?? askedCard.threadRoot;
-		const owner = ownerId ? board.threads.get(ownerId) : undefined;
+		owner = ownerId ? board.threads.get(ownerId) : undefined;
 		if (owner && owner.status !== "dead") {
 			thread = owner;
 			answeredByOwner = true;
 		}
 	}
 	if (thread?.status === "dead") throw refusal(409, "thread ended");
-	const runtime = thread ?? runtimeDefaults(board);
+	const runtime = thread ?? (owner ? normalizeRuntime(owner) : runtimeDefaults(board));
+	if (runtime.harness === "agy" && picked.length) throw refusal(409, "command chips are only available in Pi threads");
 	if (!runtime.provider || !runtime.model) throw refusal(409, MODEL_UNASSIGNED);
 	const preamble = askedCard ? cardPreamble(askedCard, !answeredByOwner) : "";
 	// What the message names, in the order the human named it: the agent reads the same words the board
@@ -222,7 +223,8 @@ export async function messageOnBoard(board, body) {
 	// no answering turn named it falls back to the newest turn — so this asks for the run's own turn
 	// by name, and a steer with no run naming one keeps a turn of its own below rather than lose its
 	// words onto a turn no run is answering.
-	const joined = running && mode === "steer" && thread.answering ? liveTurn(board, thread) : null;
+	const steersLive = running && mode === "steer" && thread.harness !== "agy";
+	const joined = steersLive && thread.answering ? liveTurn(board, thread) : null;
 	if (joined?.turn) {
 		const answering = joined.turn;
 		const steer = { text: said.slice(0, 4000), at: Date.now(), ...(thumbs.length ? { images: thumbs } : {}) };
@@ -238,7 +240,7 @@ export async function messageOnBoard(board, body) {
 		// A steer during a compaction has no run to join, so it waits like any queued message.
 		holding.turns.push({
 			text: said.slice(0, 4000),
-			status: mode === "steer" && running ? "sent" : "queued",
+			status: steersLive ? "sent" : "queued",
 			mode,
 			at: Date.now(),
 			...(thumbs.length ? { images: thumbs } : {}),
@@ -249,7 +251,7 @@ export async function messageOnBoard(board, body) {
 	} else {
 		thread.turns.push({
 			text: said.slice(0, 4000),
-			status: mode === "steer" && running ? "sent" : "queued",
+			status: steersLive ? "sent" : "queued",
 			mode,
 			at: Date.now(),
 			...(thumbs.length ? { images: thumbs } : {}),
@@ -259,18 +261,9 @@ export async function messageOnBoard(board, body) {
 		target = { turn: index };
 		update(board, thread);
 	}
-	if (running && mode === "steer") {
-		// A steer joins the run in flight instead of waiting behind it.
-		try {
-			const pictures = promptImages(images);
-			board.children
-				.get(thread.id)
-				?.stdin?.write(
-					`${JSON.stringify({ id: randomUUID(), type: "steer", message: withCardLinks(board, message), ...(pictures.length ? { images: pictures } : {}) })}\n`,
-				);
-		} catch (error) {
-			threadError(board, thread, `could not steer the child: ${error.message}`);
-		}
+	if (steersLive || (thread.harness === "agy" && mode === "steer" && (running || compactingNow))) {
+		const { disposition } = steerThread(board, thread, message, images, { text: said, preamble, naming, threads: opening, skills: chipped.sections, target });
+		return { id: thread.id, turn: index, disposition };
 	} else if (running || compactingNow) {
 		// The card quote is kept beside the words the human typed, so a message still waiting can be
 		// rewritten without losing what the child needs to know about the card it is about.
