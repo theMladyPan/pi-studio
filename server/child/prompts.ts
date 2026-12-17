@@ -6,7 +6,8 @@
 import { AGENTS_DIR, shortId, workdirOf } from "../worktrees/make.ts";
 import { cardsBlock } from "../card-settings.ts";
 import { CHERRY_PICK_GUIDANCE, INTEGRATION_PROMPT, integrationOf } from "../integration.ts";
-import { promptText } from "./modes.ts";
+import { modeSystemPrompt, promptText } from "./modes.ts";
+import { roleSystemPrompt } from "./roles.ts";
 import { STUDIO_FILE, workspacePromptText } from "../workspace-prompt.ts";
 import { existsSync } from "node:fs";
 import { join } from "node:path";
@@ -70,6 +71,14 @@ export function worktreePrompt(board, thread) {
  */
 const NO_CONVENTIONS =
 	"The board's conventions file is missing (prompts/board/conventions.md): answer in the thread by default; reserve cards for artifacts worth revisiting or keeping visible, and give each a key and enough context to stand alone.";
+
+
+
+export function threadSystemPrompt(board, thread, scratch?) {
+	return [roleSystemPrompt(thread.role), modeSystemPrompt(thread.mode, thread.path), boardPrompt(board, thread, scratch)]
+		.filter(Boolean)
+		.join("\n\n");
+}
 
 
 

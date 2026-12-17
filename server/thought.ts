@@ -7,13 +7,14 @@ import { refreshOwned } from "./routes/board/message.ts";
 import { autoCloseChild } from "./routes/board/lifecycle.ts";
 import { start } from "./main.ts";
 import { addRow, card, patchRow, threadRef, threadSettled, update, updateCard } from "./bus.ts";
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
+import type { AcpToolCallUpdate, AcpUsage } from "./child/acp.ts";
 import { MAX_ROW_CHARS } from "./limits.ts";
 import { scheduleSave } from "./store.ts";
 import { threadError } from "./cards.ts";
-import { STREAM_MS, afterMessage, clearTimelineAssistant, drainQueue, dropFailedTimelineEntry, failedTimelineEntry, liveTurn, reconcileTimelineAssistant, retryRun, stopStream, streamTick, streamTimers, timelineAssistant } from "./child/run.ts";
+import { STREAM_MS, afterMessage, clearTimelineAssistant, closeThreadChild, drainQueue, dropFailedTimelineEntry, failedTimelineEntry, liveTurn, reconcileTimelineAssistant, retryRun, runText, stopStream, streamTick, streamTimers, timelineAssistant } from "./child/run.ts";
 import { keptArgs } from "./child/argv.ts";
-import { describeTool, firstLine, headline, rowResult } from "./child/describe.ts";
+import { ceiling, describeTool, firstLine, headline, rowResult } from "./child/describe.ts";
 import { join } from "node:path";
 import { settleTreeBranch } from "./worktrees/name.ts";
 import { finished, compacted, statsArrived } from "./waiters.ts";
@@ -265,6 +266,110 @@ export function accumulateTurnUsage(thread, message) {
 
 
 
+/** Both harnesses feed the same text stream and assistant timeline. */
+export function assistantText(board, thread, index, text, append = true) {
+	if (thread.status !== "running") return;
+	thread.streamParts ??= new Map();
+	const said = append ? `${thread.streamParts.get(index) ?? ""}${text}` : text;
+	thread.streamParts.set(index, said);
+	// The entry lands before the throttled flush, in time to keep any steer in order.
+	timelineAssistant(thread, liveTurn(board, thread).turn, [...thread.streamParts.values()].join(""));
+	if (streamTimers.has(thread)) return;
+	const pending = setTimeout(() => streamTick(board, thread), STREAM_MS);
+	pending.unref?.();
+	streamTimers.set(thread, pending);
+}
+
+/** ACP streams one thought at a time; the next message or tool ends that block. */
+export function acpThought(board, thread, text?: string) {
+	const open = thinkingRuns.get(thread)?.blocks.has("0:0");
+	if (text === undefined) {
+		if (open) thoughtEvent(board, thread, { type: "thinking_end" }, 0);
+		return;
+	}
+	if (!open) thoughtEvent(board, thread, { type: "thinking_start" }, 0);
+	thoughtEvent(board, thread, { type: "thinking_delta", delta: text }, 0);
+}
+
+/** Fold successive ACP snapshots as deltas; the final usage can report the same tokens again. */
+export function acpUsage(thread, previous: AcpUsage, usage?: AcpUsage) {
+	if (!usage || typeof usage !== "object") return;
+	const fields = { inputTokens: "input", outputTokens: "output", thoughtTokens: "thought", cachedReadTokens: "cacheRead", cachedWriteTokens: "cacheWrite" } as const;
+	const total = (value: AcpUsage) => value.totalTokens ?? Object.keys(fields).reduce((sum, key) => sum + (value[key] ?? 0), 0);
+	const before = total(previous);
+	for (const [key, stat] of Object.entries(fields)) {
+		const tokens = usage[key];
+		if (!Number.isFinite(tokens) || tokens < 0) continue;
+		thread.stats ??= {};
+		thread.stats[stat] = (thread.stats[stat] ?? 0) + tokens - (previous[key] ?? 0);
+		previous[key] = tokens;
+	}
+	if (Number.isFinite(usage.totalTokens) && usage.totalTokens >= 0) previous.totalTokens = usage.totalTokens;
+	const change = total(previous) - before;
+	if (change) {
+		thread.stats ??= {};
+		thread.stats.total = (thread.stats.total ?? 0) + change;
+	}
+}
+
+export function acpToolActivity(board, thread, generation: string, event: AcpToolCallUpdate) {
+	if (typeof event.toolCallId !== "string") return;
+	const id = `${generation}-${createHash("sha256").update(event.toolCallId).digest("hex")}`;
+	const row = board.activity.find(candidate => candidate.id === id);
+	const patch = {};
+	if (typeof event.title === "string") patch.label = event.title.slice(0, 160);
+	if (event.rawInput !== undefined) {
+		const args = ceiling(typeof event.rawInput === "string" ? event.rawInput : JSON.stringify(event.rawInput));
+		patch.args = { input: args.text };
+		if (args.cut) patch.cut = ["args"];
+	}
+	const contentText = Array.isArray(event.content) ? event.content
+		.filter(part => part?.type === "content" && part.content?.type === "text")
+		.map(part => part.content.text).join("\n") : "";
+	const output = event.rawOutput ?? (contentText || event.content);
+	if (output !== undefined) {
+		const held = ceiling(typeof output === "string" ? output : JSON.stringify(output));
+		patch.output = held.text;
+		patch.summary = held.text.split("\n", 1)[0].slice(0, 140);
+		if (held.cut) patch.cut = [...(patch.cut ?? []), "output"];
+	}
+	if (event.status === "completed" || event.status === "failed") {
+		patch.status = event.status === "failed" ? "error" : "ok";
+		patch.durationMs = row ? Date.now() - row.startedAt : 0;
+	} else if (event.status) {
+		patch.status = "running";
+	}
+	if (row) patchRow(board, id, patch);
+	else addRow(board, {
+		id, kind: "tool", tool: typeof event.kind === "string" ? event.kind.slice(0, 120) : "tool",
+		label: "tool", status: "running", startedAt: Date.now(), thread: threadRef(thread), ...patch,
+	});
+}
+
+/** Keep ACP narration before a tool separate from the answer that follows it. */
+export function acpInterim(board, thread) {
+	const text = [...thread.streamParts.values()].join("");
+	if (!text.trim()) return;
+	reconcileTimelineAssistant(thread, liveTurn(board, thread).turn, text, true);
+	afterMessage(thread, text, true);
+	thread.streamParts.clear();
+}
+
+export function settleAcpTurn(board, thread, { stopped, error }) {
+	if (thread.status !== "running") return;
+	const { turn } = liveTurn(board, thread);
+	const { reply, interim } = runText(thread);
+	reconcileTimelineAssistant(thread, turn, reply, false);
+	if (!stopped) acpThought(board, thread);
+	if (turn) Object.assign(turn, { reply, interim, status: stopped || !reply.trim() ? "stopped" : "answered", error });
+	if (reply || error) addRow(board, {
+		id: randomUUID(), kind: "reply", status: error ? "error" : stopped ? "stopped" : "ok", startedAt: Date.now(),
+		text: (error || reply).slice(0, 4000), thread: threadRef(thread),
+	});
+	settleRun(board, thread);
+	scheduleSave(board);
+}
+
 export function handleChildLine(board, thread, line) {
 	let event;
 	try {
@@ -420,20 +525,8 @@ export function handleChildLine(board, thread, line) {
 			// answering falls back to the newest turn, which is a queued prompt, and the words
 			// would land on it. A run that is not running streams nothing; the guard stands
 			// before `liveTurn` is ever resolved.
-			if (thread.status !== "running") return;
-			thread.streamParts ??= new Map();
-			const said = next.type === "text_end" ? String(next.content ?? "") : `${thread.streamParts.get(at) ?? ""}${String(next.delta ?? "")}`;
-			thread.streamParts.set(at, said);
-			// The entry lands now, before the throttled flush: a steer that arrives in the
-			// next 100ms is after this message on the timeline, not before all of it.
-			timelineAssistant(thread, liveTurn(board, thread).turn, [...thread.streamParts.values()].join(""));
-		} else {
-			return;
-		}
-		if (!streamTimers.has(thread)) {
-			const pending = setTimeout(() => streamTick(board, thread), STREAM_MS);
-			pending.unref?.();
-			streamTimers.set(thread, pending);
+			const append = next.type === "text_delta";
+			assistantText(board, thread, at, String((append ? next.delta : next.content) ?? ""), append);
 		}
 		return;
 	}
@@ -581,53 +674,56 @@ export function handleChildLine(board, thread, line) {
 		}
 		return;
 	}
-	if (event.type === "agent_settled") {
-		thread.status = "idle";
-		thread.abortWanted = false;
-		stopStream(thread);
-		clearTimelineAssistant(thread);
-		settleThoughts(board, thread);
-		settleRows(board, thread);
-		// A run that edited has either cut its own branch or committed on the detached base, and this is
-		// the moment the board learns which and puts a name on the work.
-		settleTreeBranch(board, thread);
-		// A turn whose run was stopped, or whose message was redirected, never gets a reply of its own. It
-		// reads as stopped rather than as a message still being worked on, and the caret goes because
-		// nothing is being written any more.
-		//
-		// One turn keeps its words: the one this run was answering, when it is a steer of its own. The
-		// composer sends `steer` whether a run is live or not, so a steer on an idle thread is the run's
-		// own turn and is swept like any other. A steer that joined a live run is kept on that run's
-		// turn, ahead of its reply, so there is no turn of its own to sweep; the same exception below
-		// still covers a steer turn written before that, or one with no run naming a turn. The run's
-		// own turn is the one `thread.answering` names, read here before the pointer is cleared.
-		const { turn: reached } = liveTurn(board, thread);
-		for (const turn of thread.turns) {
+	if (event.type === "agent_settled") settleRun(board, thread);
+}
+
+
+
+function settleRun(board, thread) {
+	thread.status = "idle";
+	thread.abortWanted = false;
+	stopStream(thread);
+	clearTimelineAssistant(thread);
+	settleThoughts(board, thread);
+	settleRows(board, thread);
+	// A run that edited has either cut its own branch or committed on the detached base, and this is
+	// the moment the board learns which and puts a name on the work.
+	settleTreeBranch(board, thread);
+	// A turn whose run was stopped, or whose message was redirected, never gets a reply of its own. It
+	// reads as stopped rather than as a message still being worked on, and the caret goes because
+	// nothing is being written any more.
+	//
+	// One turn keeps its words: the one this run was answering, when it is a steer of its own. The
+	// composer sends `steer` whether a run is live or not, so a steer on an idle thread is the run's
+	// own turn and is swept like any other. A steer that joined a live run is kept on that run's
+	// turn, ahead of its reply, so there is no turn of its own to sweep; the same exception below
+	// still covers a steer turn written before that, or one with no run naming a turn. The run's
+	// own turn is the one `thread.answering` names, read here before the pointer is cleared.
+	const { turn: reached } = liveTurn(board, thread);
+	for (const turn of thread.turns) {
+		turn.streaming = false;
+		if (turn.status === "sent" && !(turn.mode === "steer" && turn !== reached)) turn.status = "stopped";
+	}
+	const parked = thread.answering?.cardId ? board.cards.get(thread.answering.cardId) : undefined;
+	if (parked) {
+		for (const turn of parked.turns ?? []) {
 			turn.streaming = false;
 			if (turn.status === "sent" && !(turn.mode === "steer" && turn !== reached)) turn.status = "stopped";
 		}
-		const parked = thread.answering?.cardId ? board.cards.get(thread.answering.cardId) : undefined;
-		if (parked) {
-			for (const turn of parked.turns ?? []) {
-				turn.streaming = false;
-				if (turn.status === "sent" && !(turn.mode === "steer" && turn !== reached)) turn.status = "stopped";
-			}
-			updateCard(board, parked);
-		}
-		thread.answering = null;
-		update(board, thread);
-		// The cards this thread answers through carried `answersWith.running` while it ran, and a card
-		// still offering a stop for a run that has finished is a button that cannot work.
-		refreshOwned(board, thread);
-		// A run that settles with a message waiting behind it is not the end of the thread: the next
-		// message starts at once, so the thread keeps running and keeps its phase and its waiters until
-		// it is truly idle — finished() would settle a report a follower is still working under.
-		if (drainQueue(board, thread)) return;
-		// A run that died of the provider's own weather is sent again before the card is left reading
-		// stopped, and the same words go out up to three times before the human is told it failed.
-		if (retryRun(board, thread, reached, () => endRun(board, thread, reached))) return;
-		endRun(board, thread, reached);
+		updateCard(board, parked);
 	}
+	thread.answering = null;
+	update(board, thread);
+	// The cards this thread answers through carried `answersWith.running` while it ran, and a card
+	// still offering a stop for a run that has finished is a button that cannot work.
+	refreshOwned(board, thread);
+	// A run that settles with a message waiting behind it is not the end of the thread: the next
+	// message starts at once, so the thread keeps running and keeps its phase and its waiters until
+	// it is truly idle — finished() would settle a report a follower is still working under.
+	if (drainQueue(board, thread)) return;
+	// Only Pi retries provider failures. ACP cannot confirm whether a rejected request ran.
+	if (thread.harness !== "agy" && retryRun(board, thread, reached, () => endRun(board, thread, reached))) return;
+	endRun(board, thread, reached);
 }
 
 
@@ -656,6 +752,11 @@ function endRun(board, thread, reached) {
 	// one captured above, before the answering pointer went: a message taken back after the answer is
 	// the newest turn, and it is not the turn that ended this run.
 	if (reached?.status === "answered") autoCloseChild(board, thread);
+	if (thread.harness === "agy") {
+		// Collection waits for the process to leave before it can touch a delegated child's tree.
+		if (thread.parentThread && thread.status === "idle") void closeThreadChild(board, thread);
+		return;
+	}
 	// What the run spent is only known to the child, so it is asked before stdin closes. The close
 	// waits for the answer.
 	const child = board.children.get(thread.id);
