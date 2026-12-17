@@ -3730,10 +3730,28 @@ function stickyBody(data) {
     reply.appendChild(renderMarkdown(data.reply));
     holder.appendChild(reply);
   }
-  // The tree this thread works in, so its branch can be found without reading what the agent was
-  // told. A thread with no tree says why: the folder is not a repository, or git refused.
-  if (data.worktree) holder.appendChild(worktreeLine(data.worktree));
+  // The tree's branch lives in the card head; the body only keeps the worktree line when there is a
+  // skip reason or an ignore warning that needs room beyond the head's subtitle.
+  if (data.worktree && (data.worktree.skipped || data.worktree.ignored === false)) {
+    holder.appendChild(worktreeLine(data.worktree));
+  }
   return holder;
+}
+
+/** The branch name a thread commits on, or its detached base before it cuts one. */
+function worktreeLabel(tree) {
+  if (!tree || tree.skipped) return "";
+  return tree.branch ?? (tree.base ? `detached on ${tree.base}` : "");
+}
+
+/** Full tooltip text for a thread's worktree: branch (if named), path, and base branch. */
+function worktreeTitle(tree) {
+  if (!tree || tree.skipped) return "";
+  const parts = [];
+  if (tree.branch) parts.push(tree.branch);
+  if (tree.path) parts.push(tree.path);
+  if (tree.base) parts.push(`cut from ${tree.base}`);
+  return parts.join("\n");
 }
 
 /** The branch a thread commits on, and the path its work sits at, in one muted line. */
@@ -3747,7 +3765,7 @@ function worktreeLine(tree) {
   const branch = el("span", "tree-branch");
   // A tree on its detached base has no branch until the child cuts one, and the line says which base
   // it is standing on rather than leaving an empty slot the human has to interpret.
-  branch.textContent = tree.branch ?? `detached on ${tree.base}`;
+  branch.textContent = worktreeLabel(tree);
   line.appendChild(branch);
   if (tree.ignored === false) {
     const warn = el("span", "tree-warn");
@@ -3755,7 +3773,7 @@ function worktreeLine(tree) {
     warn.title = `${tree.path}\n.gitignore does not cover .agents/, so this tree shows in git status`;
     line.appendChild(warn);
   }
-  line.title = tree.path ? `${tree.path}\ncut from ${tree.base}` : "";
+  line.title = worktreeTitle(tree);
   return line;
 }
 
@@ -4628,15 +4646,30 @@ function masterTitle(threadId) {
 }
 
 /**
- * A spawned card says who spawned it. Its own status follows, because a child that has not spoken
- * yet has no body line to carry it, and `queued` is the one word a human needs there.
+ * A thread's head subtitle carries its working branch once it has a worktree, instead of repeating
+ * `sent` while the live border and activity strip already say the run is active. A spawned child
+ * names its master beside the branch, and a brand-new card with no worktree yet keeps `queued`.
  */
 function stickySub(data) {
-  const status = data.status || "queued";
-  if (!data.parentThread) return status;
   // A hidden master has no card on the board, so the child carries its name in the payload.
-  const master = masterTitle(data.parentThread) || data.parentTitle || "";
-  return master ? `spawned by ${master} · ${status}` : `spawned · ${status}`;
+  const master = data.parentThread ? (masterTitle(data.parentThread) || data.parentTitle || "") : "";
+  const origin = data.parentThread ? (master ? `spawned by ${master}` : "spawned") : "";
+  const branch = worktreeLabel(data.worktree);
+  if (branch) {
+    const text = origin ? `${branch} · ${origin}` : branch;
+    const title = [origin, worktreeTitle(data.worktree)].filter(Boolean).join("\n");
+    return { text, title };
+  }
+  if (data.worktree?.skipped) {
+    const text = origin ? `${origin} · no worktree` : "no worktree";
+    const title = [origin, `no worktree: ${data.worktree.skipped}`].filter(Boolean).join("\n");
+    return { text, title };
+  }
+  const status = data.status || "queued";
+  const shown = status === "sent" ? "" : status;
+  if (!origin) return { text: shown, title: "" };
+  const text = shown ? `${origin} · ${shown}` : origin;
+  return { text, title: text };
 }
 
 /**
@@ -4646,7 +4679,11 @@ function stickySub(data) {
 function bossSub(data, entry) {
   if (data.mode === "boss") {
     const waiting = runningChild(entry.id);
-    if (waiting) return `waiting on ${waiting}`;
+    if (waiting) {
+      const text = `waiting on ${waiting}`;
+      const title = [text, worktreeTitle(data.worktree)].filter(Boolean).join("\n");
+      return { text, title };
+    }
   }
   return stickySub(data);
 }
@@ -4753,13 +4790,15 @@ function paintCard(entry, data) {
   // The thread is remembered before the sub line is written: a boss's line asks which of its children is
   // still running, and that answer comes from what the cards have said so far.
   rememberThread(data);
-  entry.subEl.textContent = isHtml
-    ? `${(data.html ?? "").split("\n").length} lines`
+  const sub = isHtml
+    ? { text: `${(data.html ?? "").split("\n").length} lines`, title: "" }
     : data.type === "question"
-      ? questionSub(data)
+      ? { text: questionSub(data), title: "" }
       : data.type === "sticky"
         ? bossSub(data, entry)
-        : noteSub(data, entry);
+        : { text: noteSub(data, entry), title: "" };
+  entry.subEl.textContent = sub.text;
+  entry.subEl.title = sub.title;
   // The role is the promise a child was started under, so the card wears it as a chip. A thread the
   // human made has no role and the chip takes no space.
   const role = data.type === "sticky" ? data.role || "" : "";
@@ -9518,7 +9557,7 @@ function makeComposer(entry) {
   };
   inst.quota = el("span", "quota-summary");
   inst.quota.hidden = true;
-  inst.ctxBtn.after(inst.quota);
+  root.append(inst.quota);
   inst.commandOutput = el("pre", "command-output");
   inst.commandOutput.hidden = true;
   root.querySelector(".type").append(inst.commandOutput);
