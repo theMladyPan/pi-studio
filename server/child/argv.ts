@@ -5,15 +5,15 @@
  */
 import { join } from "node:path";
 import { existsSync } from "node:fs";
-import { boardPrompt } from "./prompts.ts";
+import { threadSystemPrompt } from "./prompts.ts";
 import { ceiling } from "./describe.ts";
 import { BUILTIN_TOOLS, CHILD_EXTENSIONS, TOOLS } from "../models.ts";
 import { workdirOf } from "../worktrees/make.ts";
 import { sessionCwd, sessionDir } from "../session.ts";
 import { sameFolder } from "../worktrees/retire.ts";
 import { BRIDGE } from "../paths.ts";
-import { ROLE_THINKING, ROLE_TOOLS_OFF, roleSystemPrompt } from "./roles.ts";
-import { MODE_TOOLS_OFF, modeSystemPrompt } from "./modes.ts";
+import { ROLE_THINKING, ROLE_TOOLS_OFF } from "./roles.ts";
+import { MODE_TOOLS_OFF } from "./modes.ts";
 
 
 
@@ -116,9 +116,7 @@ export function childArgv(board, thread, scratch?) {
 		// or a reviewer reads and runs checks, and never edits the tree it is judging.
 		...(toolsOff.length ? ["--exclude-tools", toolsOff.join(",")] : []),
 		"--append-system-prompt",
-		[roleSystemPrompt(thread.role), modeSystemPrompt(thread.mode, thread.path), boardPrompt(board, thread, scratch)]
-			.filter(Boolean)
-			.join("\n\n"),
+		threadSystemPrompt(board, thread, scratch),
 		"--provider",
 		thread.provider,
 		"--model",

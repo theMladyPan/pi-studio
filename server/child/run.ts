@@ -1,22 +1,27 @@
 // @ts-nocheck -- lifted byte for byte; annotating it is its own commit.
 /**
- * The child itself: one `pi --mode rpc` per thread, the prompt that becomes a turn, and the stream a
- * turn answers with.
+ * The process behind a thread, the prompt that becomes a turn, and the stream it answers with.
  */
 import { childArgv, piCli } from "./argv.ts";
 import { CARD_SHOWS, cardSettings } from "../card-settings.ts";
 import { withCardLinks } from "../card-links.ts";
 import { spawn } from "node:child_process";
+import type { ChildProcess } from "node:child_process";
+import { AcpClient, spawnAcpProcess } from "./acp.ts";
+import type { AcpCommand, AcpConfigOption, AcpModel, AcpSessionUpdate, AcpUsage } from "./acp.ts";
+import { refreshAgyCatalogFromSession } from "./agy-catalog.ts";
+import { threadSystemPrompt } from "./prompts.ts";
 import { ensureWorktree, shortId, workdirOf } from "../worktrees/make.ts";
-import { handleChildLine, thinkingRuns } from "../thought.ts";
-import { homeCard } from "../routes/board/message.ts";
+import { acpInterim, acpThought, acpToolActivity, acpUsage, assistantText, handleChildLine, settleAcpTurn, settleRows, thinkingRuns } from "../thought.ts";
+import { homeCard, refreshOwned } from "../routes/board/message.ts";
 import { childBaseUrl } from "../main.ts";
-import { cardFor, plainCardFor, promptImages, threadError, thumbImages } from "../cards.ts";
+import { cardFor, plainCardFor, promptImages, stopQueue, threadError, thumbImages } from "../cards.ts";
 import { StringDecoder } from "node:string_decoder";
-import { lastLine, transientFailure } from "./describe.ts";
+import { headline, lastLine, transientFailure } from "./describe.ts";
 import { nameThread, titleFromRequest } from "../worktrees/name.ts";
 import { broadcast, card, threadStream, update, updateCard } from "../bus.ts";
-import { compacted } from "../waiters.ts";
+import { beginCompact, compacted, endCompact, isCompacting, whenCompacted } from "../waiters.ts";
+import { COMPACT_TIMEOUT_MS, SPAWN_ABORT_GRACE_MS } from "../limits.ts";
 import { modeChangeNote } from "./modes.ts";
 import { MODEL_UNASSIGNED } from "../models.ts";
 import { logChild } from "../logs.ts";
@@ -27,14 +32,253 @@ import { randomUUID } from "node:crypto";
 import { randomToken } from "../paths.ts";
 import { join } from "node:path";
 import { sessionFile } from "../session.ts";
-import { scheduleSave } from "../store.ts";
+import { saveBoard, scheduleSave } from "../store.ts";
 import { agentScratch, isolateAgentProcessGroup } from "../agent-scratch.ts";
 
 // A fresh child used only for standalone commands can have a session ID but no saved session.
 const commandOnlyChildren = new WeakSet();
 
+type AcpRun = { chat: boolean; sent: boolean; cancelled: boolean; usage: AcpUsage; cancelTimer?: NodeJS.Timeout };
+type RuntimeResult = { ok: true; tokensBefore?: number; estimatedTokensAfter?: number } | { ok: false; error: string };
+type TurnTarget = { turn: number; cardId?: string };
+type QueuedSteer = { text?: string; target?: TurnTarget; preamble?: string; naming?: string; threads?: string; skills?: string };
+type PromptImage = { mimeType: string; data: string; thumb?: string };
+type AcpChild = {
+	client: AcpClient;
+	ready: Promise<string>;
+	sessionId?: string;
+	models?: AcpModel[];
+	generation: string;
+	active?: AcpRun;
+	config: Promise<void>;
+	closing?: Promise<void>;
+};
+const acpChildren = new WeakMap<ChildProcess, AcpChild>();
+const liveOptions = new WeakMap<object, AcpConfigOption[]>();
+const liveCommands = new WeakMap<object, AcpCommand[]>();
+
+export function threadCommands(thread): AcpCommand[] {
+	return thread.harness === "agy" ? liveCommands.get(thread) ?? [] : [];
+}
+
+export function threadLiveOptions(thread): AcpConfigOption[] | null {
+	return thread.harness === "agy" ? liveOptions.get(thread) ?? null : null;
+}
+
+function repaintRuntime(board, thread) {
+	update(board, thread);
+	refreshOwned(board, thread);
+}
+
+function rememberAcpOptions(board, thread, state: AcpChild, options: AcpConfigOption[] | undefined) {
+	if (Array.isArray(options)) liveOptions.set(thread, options);
+	refreshAgyCatalogFromSession(threadLiveOptions(thread) ?? undefined, state.models);
+	repaintRuntime(board, thread);
+}
+
+function onAcpUpdate(board, thread, state: AcpChild, event: AcpSessionUpdate) {
+	const active = state.active;
+	switch (event.sessionUpdate) {
+		case "config_option_update":
+			rememberAcpOptions(board, thread, state, event.configOptions);
+			break;
+		case "available_commands_update":
+			if (Array.isArray(event.availableCommands)) liveCommands.set(thread, event.availableCommands);
+			break;
+		case "usage_update": {
+			const stats = thread.stats ??= {};
+			if (Number.isFinite(event.used) && event.used >= 0) stats.context = event.used;
+			if (Number.isFinite(event.size) && event.size >= 0) stats.contextMax = event.size;
+			stats.contextPercent = stats.contextMax > 0 && Number.isFinite(stats.context)
+				? Math.round(stats.context / stats.contextMax * 100) : undefined;
+			if (active?.sent) acpUsage(thread, active.usage, event._meta?.antigravity?.turnUsage);
+			repaintRuntime(board, thread);
+			break;
+		}
+		case "agent_thought_chunk":
+			if (active?.sent && active.chat && event.content?.type === "text") acpThought(board, thread, event.content.text);
+			break;
+		case "agent_message_chunk":
+			if (active?.sent && active.chat && event.content?.type === "text") {
+				acpThought(board, thread);
+				assistantText(board, thread, 0, event.content.text);
+			}
+			break;
+		case "tool_call":
+		case "tool_call_update":
+			if (!active?.sent) break;
+			if (active.chat && event.sessionUpdate === "tool_call") {
+				acpThought(board, thread);
+				acpInterim(board, thread);
+			}
+			acpToolActivity(board, thread, state.generation, event);
+			break;
+	}
+}
+
+function stopAcpChild(state: AcpChild, closeSession = false) {
+	return state.closing ??= (closeSession && state.sessionId
+		? state.client.close(state.sessionId).catch(() => {})
+		: state.client.terminate());
+}
+
+function ensureAcpChild(board, thread) {
+	const existing = board.children.get(thread.id);
+	const previous = acpChildren.get(existing);
+	if (previous) {
+		if (!previous.closing && existing.exitCode === null && existing.signalCode === null && existing.stdin?.writable
+			&& thread.runMode === thread.mode) return existing;
+		void stopAcpChild(previous, true);
+	}
+	const cwd = workdirOf(board, thread);
+	const scratch = agentScratch().prepare(thread.id);
+	const token = thread.token ??= randomToken();
+	const child = spawnAcpProcess({ cwd, env: {
+		...process.env, TMPDIR: scratch.tmp, TMP: scratch.tmp, TEMP: scratch.tmp, PI_STUDIO_LARGE_TMP: scratch.large,
+	} });
+	const mine = () => board.children.get(thread.id) === child;
+	const early = new Map<string, { event: AcpSessionUpdate; sessionId: string }>();
+	const client = new AcpClient(child, { onUpdate(event, sessionId) {
+		if (!mine() || state.closing || thread.status === "dead") return;
+		if (state.sessionId === sessionId) onAcpUpdate(board, thread, state, event);
+		else if (!state.sessionId && ["config_option_update", "available_commands_update", "usage_update"].includes(event.sessionUpdate)) {
+			early.set(event.sessionUpdate, { event, sessionId });
+		}
+	} });
+	const state: AcpChild = {
+		client, generation: randomUUID(), config: Promise.resolve(),
+		ready: Promise.resolve().then(async () => {
+			await client.initialize();
+			if (!mine() || state.closing) throw new Error("agy startup was interrupted");
+			const session = await client.openSession({
+				sessionId: thread.sessionId ?? undefined, cwd,
+				mcpServers: thread.parentThread ? [] : [{ type: "http", name: "studio-board", url: `${childBaseUrl()}/mcp/board`, headers: [{ name: "Authorization", value: `Bearer ${token}` }] }],
+				eagerMcpServers: thread.parentThread ? undefined : ["studio-board"],
+				systemPromptAppend: threadSystemPrompt(board, thread, scratch),
+			});
+			if (!mine() || state.closing) throw new Error("agy startup was interrupted");
+			state.sessionId = thread.sessionId = session.sessionId;
+			thread.harnessLocked = true;
+			state.models = session.models?.availableModels;
+			rememberAcpOptions(board, thread, state, session.configOptions);
+			for (const { event, sessionId } of early.values()) {
+				if (sessionId === state.sessionId) onAcpUpdate(board, thread, state, event);
+			}
+			early.clear();
+			saveBoard(board);
+			return state.sessionId;
+		}).catch(error => {
+			void stopAcpChild(state);
+			throw error;
+		}),
+	};
+	// ensureChild can start a process on its own; its first consumer still sees any error.
+	void state.ready.catch(() => {});
+	acpChildren.set(child, state);
+	board.children.set(thread.id, child);
+	liveOptions.delete(thread);
+	liveCommands.delete(thread);
+	const changedMode = thread.runMode !== thread.mode;
+	thread.runMode = thread.mode;
+	if (changedMode) update(board, thread);
+	child.stderr.on("data", text => logChild(thread.id, String(text)));
+	child.once("close", () => {
+		scratch.closed();
+		// An outstanding prompt gets first claim on its last frames and close error.
+		if (mine() && !state.active) board.children.delete(thread.id);
+	});
+	try {
+		scratch.launched(child.pid);
+	} catch (error) {
+		void stopAcpChild(state);
+		throw error;
+	}
+	return child;
+}
+
+function configureAcp(board, thread, child, state: AcpChild, sessionId: string, choice: { model?: string; thinking?: string }) {
+	// An idle config write can overlap the start of a turn, but never its config or prompt frames.
+	const applying = state.config.catch(() => {}).then(async () => {
+		if (board.children.get(thread.id) !== child || state.closing) throw new Error("agy session is closing");
+		const before = threadLiveOptions(thread) ?? undefined;
+		const options = await state.client.applyConfig({ sessionId, ...choice, configOptions: before });
+		const current = (options !== before ? options : threadLiveOptions(thread)) ?? options;
+		for (const [id, value] of [["model", choice.model], ["thought_level", choice.thinking]]) {
+			const option = current?.find(option => option.id === id);
+			// The legacy model setter acknowledges success without a model config option.
+			if (value !== undefined && (option || id === "thought_level") && option?.currentValue !== value) {
+				throw new Error(`agy ACP did not apply ${id}=${value}`);
+			}
+		}
+		if (board.children.get(thread.id) === child && !state.closing) rememberAcpOptions(board, thread, state, current);
+	});
+	state.config = applying;
+	return applying;
+}
+
+async function runAcpPrompt(board, thread, text: string, images: PromptImage[], chat: boolean): Promise<RuntimeResult> {
+	let child: ChildProcess | undefined;
+	let state: AcpChild | undefined;
+	const active: AcpRun = { chat, sent: false, cancelled: false, usage: {} };
+	let stopped = true;
+	let failure: string | undefined;
+	let deadline: NodeJS.Timeout | undefined;
+	const mine = () => (!child || board.children.get(thread.id) === child) && thread.status !== "dead";
+	try {
+		child = ensureChild(board, thread);
+		state = acpChildren.get(child)!;
+		state.active = active;
+		if (!chat) {
+			deadline = setTimeout(() => {
+				failure = "agy did not answer the command in time";
+				void stopAcpChild(state!);
+			}, COMPACT_TIMEOUT_MS);
+			deadline.unref?.();
+		}
+		const sessionId = await state.ready;
+		if (mine() && !active.cancelled && !thread.abortWanted && !state.closing) {
+			await configureAcp(board, thread, child, state, sessionId, { model: thread.model, thinking: thread.thinking });
+			if (mine() && !active.cancelled && !thread.abortWanted && !state.closing) {
+				active.sent = true;
+				const result = await state.client.prompt({ sessionId, text, images });
+				if (mine()) {
+					acpUsage(thread, active.usage, result.usage);
+					stopped = active.cancelled || thread.abortWanted || result.stopReason !== "end_turn";
+					if (chat && !stopped) thread.runTurns = (thread.runTurns ?? 0) + 1;
+					if (stopped && !active.cancelled && !thread.abortWanted && result.stopReason !== "cancelled") {
+						failure = `agy stopped: ${headline(result.stopReason)}`;
+					}
+				}
+			}
+		}
+	} catch (error) {
+		if (!active.cancelled && !thread.abortWanted) {
+			const detail = error instanceof Error ? error.message : String(error);
+			failure ??= headline(detail);
+			logChild(thread.id, detail, "error");
+		}
+		// A failed request may already have reached the agent. Retire this process, never resend it.
+		if (state) void stopAcpChild(state);
+	} finally {
+		clearTimeout(active.cancelTimer);
+		clearTimeout(deadline);
+		if (state) state.active = undefined;
+		if (mine()) {
+			if (child && (child.exitCode !== null || child.signalCode !== null || !child.stdin?.writable)) board.children.delete(thread.id);
+			if (chat) settleAcpTurn(board, thread, { stopped, error: failure });
+			else {
+				settleRows(board, thread);
+				repaintRuntime(board, thread);
+				scheduleSave(board);
+			}
+		}
+	}
+	return stopped ? { ok: false as const, error: failure ?? "agy stopped" } : { ok: true as const };
+}
+
 export function closeIdleChildForReload(board, thread) {
 	const child = board.children.get(thread.id);
+	if (acpChildren.has(child)) return closeThreadChild(board, thread);
 	if (!child?.stdin?.writable) return;
 	if (commandOnlyChildren.has(child) && thread.sessionId && !sessionFile(board, thread.sessionId)) {
 		// Never discard an established session ID: a missing transcript with history must stay an error.
@@ -53,6 +297,7 @@ export function ensureChild(board, thread) {
 	// Every child starts with a tree of its own, whatever brought it here: a thread whose tree was retired
 	// must never fall back to the folder the human works in.
 	ensureWorktree(board, thread);
+	if (thread.harness === "agy") return ensureAcpChild(board, thread);
 	const existing = board.children.get(thread.id);
 	if (existing && existing.exitCode === null && existing.stdin?.writable) {
 		// A mode reaches a thread as the prompt the process is started with and as the tools it is denied,
@@ -211,6 +456,14 @@ export function prompt(board, thread, text, target = null, images = [], said = t
 	const answers = target ?? (thread.turns.length ? { turn: thread.turns.length - 1 } : null);
 	// The pictures ride beside the words, as pi's RPC takes them: the base64 and the type it is.
 	const pictures = promptImages(images);
+	if (thread.harness === "agy") {
+		if (thread.status === "running" || isCompacting(thread)) {
+			(thread.queued ??= []).push({ message: text, text: said, target: answers, images });
+			return;
+		}
+		beginRun(board, thread, answers);
+		return runAcpPrompt(board, thread, message, pictures, true);
+	}
 	// What was sent, so the same words can go out again without being composed a second time.
 	sentPrompts.set(thread.id, { message, images: pictures, target: answers, attempts: 0, timer: null });
 	beginRun(board, thread, answers);
@@ -233,7 +486,7 @@ export function prompt(board, thread, text, target = null, images = [], said = t
  * whether a message was sent, so a caller with its own ending knows whether it still owes one.
  */
 export function drainQueue(board, thread) {
-	if (thread.status === "running" || thread.status === "dead") return false;
+	if (thread.status === "running" || thread.status === "dead" || (thread.harness === "agy" && isCompacting(thread))) return false;
 	const next = thread.queued?.shift();
 	if (!next) return false;
 	// An older board file queued plain strings; a card quote travels with the message now.
@@ -252,7 +505,8 @@ export function drainQueue(board, thread) {
 		thread.turns.push({ text, status: "queued", mode: "queue", at: Date.now() });
 		update(board, thread);
 	}
-	prompt(board, thread, typeof next === "string" ? next : next.message, target, typeof next === "string" ? [] : next.images);
+	prompt(board, thread, typeof next === "string" ? next : next.message, target, typeof next === "string" ? [] : next.images,
+		thread.harness === "agy" ? text : undefined);
 	return true;
 }
 
@@ -422,6 +676,128 @@ export function sendCommand(board, thread, text) {
 		settleCommand(id, { error: `could not send the command: ${error.message}`, status: 409 });
 	}
 	return { id, outcome };
+}
+
+
+
+const queuedSteers = new WeakSet();
+
+/** Agy cannot steer a live prompt. Give each steer its own queued turn before ordinary input. */
+export function steerThread(board, thread, message: string, images: PromptImage[] = [], queued: QueuedSteer = {}) {
+	if (thread.harness !== "agy") {
+		const pictures = promptImages(images);
+		try {
+			board.children.get(thread.id)?.stdin?.write(`${JSON.stringify({ id: randomUUID(), type: "steer", message: withCardLinks(board, message), ...(pictures.length ? { images: pictures } : {}) })}\n`);
+		} catch (error) {
+			threadError(board, thread, `could not steer the child: ${error.message}`);
+		}
+		return { disposition: "steered" as const };
+	}
+	// The composer can supply the turn it created (including a plain card's), plus its edit metadata.
+	const text = queued.text ?? message;
+	const target = queued.target ?? { turn: thread.turns.length };
+	const held = target.cardId ? board.cards.get(target.cardId) : undefined;
+	if (!queued.target) thread.turns.push({ text: text.slice(0, 4000), status: "queued", mode: "steer", at: Date.now(), images: thumbImages(images) });
+	const turn = (held ? held.turns : thread.turns)?.[target.turn];
+	if (turn) turn.status = "queued";
+	const entry = { ...queued, message, text, target, images };
+	queuedSteers.add(entry);
+	const queue = thread.queued ??= [];
+	const next = queue.findIndex(one => !queuedSteers.has(one));
+	queue.splice(next < 0 ? queue.length : next, 0, entry);
+	if (held) updateCard(board, held);
+	else update(board, thread);
+	scheduleSave(board);
+	return { disposition: "queued_next" as const };
+}
+
+export function cancelThread(board, thread) {
+	const child = board.children.get(thread.id);
+	if (thread.harness !== "agy") {
+		thread.abortWanted = true;
+		try { child?.stdin?.write(`${JSON.stringify({ id: randomUUID(), type: "abort" })}\n`); }
+		catch { /* The child is gone; its exit says so. */ }
+		return;
+	}
+	const state = acpChildren.get(child);
+	const active = state?.active;
+	if (!active || active.cancelled) return;
+	active.cancelled = true;
+	if (!state.sessionId) return stopAcpChild(state);
+	if (!active.sent) return;
+	active.cancelTimer = setTimeout(() => { void stopAcpChild(state); }, SPAWN_ABORT_GRACE_MS);
+	active.cancelTimer.unref?.();
+	return state.client.cancel(state.sessionId).catch(() => stopAcpChild(state));
+}
+
+export async function closeThreadChild(board, thread) {
+	const child = board.children.get(thread.id);
+	const state = acpChildren.get(child);
+	if (!state) {
+		child?.stdin?.end();
+		return;
+	}
+	if (state.active) {
+		state.active.cancelled = true;
+		stopQueue(board, thread);
+	}
+	await stopAcpChild(state, true);
+	if (board.children.get(thread.id) === child && !state.active) board.children.delete(thread.id);
+}
+
+export async function applyRuntimeConfig(board, thread, { model, thinking }: { model?: string; thinking?: string }) {
+	if (model !== undefined) thread.model = model;
+	if (thinking !== undefined) thread.thinking = thinking;
+	repaintRuntime(board, thread);
+	scheduleSave(board);
+	const child = board.children.get(thread.id);
+	if (thread.harness !== "agy") {
+		if (!child?.stdin?.writable) return { applied: false };
+		if (model !== undefined) child.stdin.write(`${JSON.stringify({ id: randomUUID(), type: "set_model", provider: thread.provider, modelId: model })}\n`);
+		if (thinking !== undefined) child.stdin.write(`${JSON.stringify({ id: randomUUID(), type: "set_thinking_level", level: thinking })}\n`);
+		return { applied: true };
+	}
+	const state = acpChildren.get(child);
+	if (!state?.sessionId || state.closing || state.active || thread.status === "running" || !child.stdin?.writable) {
+		return { applied: false, pendingNextTurn: true };
+	}
+	await configureAcp(board, thread, child, state, state.sessionId, { model, thinking });
+	return { applied: true };
+}
+
+function runExclusive(board, thread, run: () => Promise<RuntimeResult>): Promise<RuntimeResult> {
+	if (thread.status === "running" || thread.status === "dead" || !beginCompact(thread)) {
+		return Promise.resolve({ ok: false as const, error: "the thread is busy or has ended" });
+	}
+	return run().finally(() => {
+		endCompact(thread);
+		drainQueue(board, thread);
+	});
+}
+
+export function sendRawCommand(board, thread, text) {
+	if (thread.harness !== "agy") return sendCommand(board, thread, text);
+	return runExclusive(board, thread, () => runAcpPrompt(board, thread, text, [], false));
+}
+
+export function compactThread(board, thread): Promise<RuntimeResult> {
+	if (thread.harness === "agy") return runExclusive(board, thread, () => runAcpPrompt(board, thread, "/compact", [], false));
+	if (thread.pendingClose) return Promise.resolve({ ok: false as const, error: "the thread is finishing its run" });
+	return runExclusive(board, thread, async () => {
+		let child;
+		try {
+			child = ensureChild(board, thread);
+			child.stdin.write(`${JSON.stringify({ id: randomUUID(), type: "compact" })}\n`);
+		} catch (error) {
+			return { ok: false as const, error: `could not send the compaction: ${error.message}` };
+		}
+		const result = await whenCompacted(thread, COMPACT_TIMEOUT_MS);
+		if (result.timedOut) {
+			if (board.children.get(thread.id) === child && thread.status !== "running") child.stdin.end();
+			return { ok: false as const, error: "the child has not answered the compaction yet" };
+		}
+		return result.error ? { ok: false as const, error: result.error } : { ok: true as const, ...result };
+	});
 }
 
 
