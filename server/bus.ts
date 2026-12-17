@@ -8,6 +8,7 @@ import { boardMeta, cardFor, cardsFor, plainCardFor } from "./cards.ts";
 import { homeCard } from "./routes/board/message.ts";
 import { describeWorkspace, welcomeClients, workspaceList } from "./workspaces.ts";
 import { MAX_ACTIVITY, scheduleSave } from "./store.ts";
+import { capabilitiesForHarness } from "./types.ts";
 
 
 
@@ -213,5 +214,7 @@ export function closedCards(board) {
 			title: thread.title,
 			closedAt: thread.closedAt,
 			turns: thread.turns.length,
+			harness: thread.harness ?? "pi",
+			capabilities: { transcript: capabilitiesForHarness(thread.harness ?? "pi").transcript },
 		}));
 }

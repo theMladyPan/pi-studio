@@ -40,6 +40,7 @@ const commandOnlyChildren = new WeakSet();
 
 type AcpRun = { chat: boolean; sent: boolean; cancelled: boolean; usage: AcpUsage; cancelTimer?: NodeJS.Timeout };
 type RuntimeResult = { ok: true; tokensBefore?: number; estimatedTokensAfter?: number } | { ok: false; error: string };
+type RuntimeChoice = { model?: string; thinking?: string };
 type TurnTarget = { turn: number; cardId?: string };
 type QueuedSteer = { text?: string; target?: TurnTarget; preamble?: string; naming?: string; threads?: string; skills?: string };
 type PromptImage = { mimeType: string; data: string; thumb?: string };
@@ -56,6 +57,7 @@ type AcpChild = {
 const acpChildren = new WeakMap<ChildProcess, AcpChild>();
 const liveOptions = new WeakMap<object, AcpConfigOption[]>();
 const liveCommands = new WeakMap<object, AcpCommand[]>();
+const pendingAcpConfig = new WeakMap<object, RuntimeChoice>();
 
 export function threadCommands(thread): AcpCommand[] {
 	return thread.harness === "agy" ? liveCommands.get(thread) ?? [] : [];
@@ -196,7 +198,7 @@ function ensureAcpChild(board, thread) {
 	return child;
 }
 
-function configureAcp(board, thread, child, state: AcpChild, sessionId: string, choice: { model?: string; thinking?: string }) {
+function configureAcp(board, thread, child, state: AcpChild, sessionId: string, choice: RuntimeChoice, accepted?: RuntimeChoice) {
 	// An idle config write can overlap the start of a turn, but never its config or prompt frames.
 	const applying = state.config.catch(() => {}).then(async () => {
 		if (board.children.get(thread.id) !== child || state.closing) throw new Error("agy session is closing");
@@ -210,7 +212,12 @@ function configureAcp(board, thread, child, state: AcpChild, sessionId: string, 
 				throw new Error(`agy ACP did not apply ${id}=${value}`);
 			}
 		}
-		if (board.children.get(thread.id) === child && !state.closing) rememberAcpOptions(board, thread, state, current);
+		if (board.children.get(thread.id) !== child || state.closing) throw new Error("agy session is closing");
+		if (accepted) {
+			setThreadConfig(thread, accepted);
+			scheduleSave(board);
+		}
+		rememberAcpOptions(board, thread, state, current);
 	});
 	state.config = applying;
 	return applying;
@@ -236,8 +243,24 @@ async function runAcpPrompt(board, thread, text: string, images: PromptImage[], 
 			deadline.unref?.();
 		}
 		const sessionId = await state.ready;
+		// An idle write may have been accepted while this prompt was starting up.
+		await state.config.catch(() => {});
 		if (mine() && !active.cancelled && !thread.abortWanted && !state.closing) {
-			await configureAcp(board, thread, child, state, sessionId, { model: thread.model, thinking: thread.thinking });
+			const last = { model: thread.model, thinking: thread.thinking };
+			const pending = pendingAcpConfig.get(thread);
+			pendingAcpConfig.delete(thread);
+			if (pending) {
+				try {
+					await configureAcp(board, thread, child, state, sessionId, { ...last, ...pending }, pending);
+				} catch (error) {
+					logChild(thread.id, `Deferred agy setting refused: ${error.message}`, "error");
+					if (mine() && !active.cancelled && !thread.abortWanted && !state.closing) {
+						await configureAcp(board, thread, child, state, sessionId, last);
+					}
+				}
+			} else {
+				await configureAcp(board, thread, child, state, sessionId, last);
+			}
 			if (mine() && !active.cancelled && !thread.abortWanted && !state.closing) {
 				active.sent = true;
 				const result = await state.client.prompt({ sessionId, text, images });
@@ -745,23 +768,37 @@ export async function closeThreadChild(board, thread) {
 	if (board.children.get(thread.id) === child && !state.active) board.children.delete(thread.id);
 }
 
-export async function applyRuntimeConfig(board, thread, { model, thinking }: { model?: string; thinking?: string }) {
+function setThreadConfig(thread, { model, thinking }: RuntimeChoice) {
 	if (model !== undefined) thread.model = model;
 	if (thinking !== undefined) thread.thinking = thinking;
-	repaintRuntime(board, thread);
-	scheduleSave(board);
+}
+
+export async function applyRuntimeConfig(board, thread, { model, thinking }: RuntimeChoice) {
 	const child = board.children.get(thread.id);
-	if (thread.harness !== "agy") {
+	const choice = { ...(model !== undefined ? { model } : {}), ...(thinking !== undefined ? { thinking } : {}) };
+	// Before a first agy session, the thread needs an assignment to start at all.
+	if (thread.harness !== "agy" || (!child && !thread.sessionId && thread.status !== "running" && !isCompacting(thread))) {
+		setThreadConfig(thread, choice);
+		repaintRuntime(board, thread);
+		scheduleSave(board);
 		if (!child?.stdin?.writable) return { applied: false };
 		if (model !== undefined) child.stdin.write(`${JSON.stringify({ id: randomUUID(), type: "set_model", provider: thread.provider, modelId: model })}\n`);
 		if (thinking !== undefined) child.stdin.write(`${JSON.stringify({ id: randomUUID(), type: "set_thinking_level", level: thinking })}\n`);
 		return { applied: true };
 	}
 	const state = acpChildren.get(child);
+	const pending = pendingAcpConfig.get(thread);
 	if (!state?.sessionId || state.closing || state.active || thread.status === "running" || !child.stdin?.writable) {
+		pendingAcpConfig.set(thread, { ...pending, ...choice });
 		return { applied: false, pendingNextTurn: true };
 	}
-	await configureAcp(board, thread, child, state, state.sessionId, { model, thinking });
+	// An explicit idle write supersedes a deferred choice for the same setting.
+	if (pending) {
+		if (model !== undefined) delete pending.model;
+		if (thinking !== undefined) delete pending.thinking;
+		if (!Object.keys(pending).length) pendingAcpConfig.delete(thread);
+	}
+	await configureAcp(board, thread, child, state, state.sessionId, choice, choice);
 	return { applied: true };
 }
 

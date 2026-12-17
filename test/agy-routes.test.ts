@@ -8,6 +8,7 @@ import type { TestContext } from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { bootDaemon } from "../test-support/daemon.ts";
+import { STATE_VERSION } from "../server/paths.ts";
 import { git, scratchRepo } from "../test-support/git.ts";
 import { writeManagedPi } from "../test-support/pi-stub.ts";
 import { removeTree } from "../test-support/temp.ts";
@@ -25,7 +26,7 @@ async function until<T>(check: () => T | undefined | Promise<T | undefined>): Pr
 	assert.fail("the daemon did not reach the expected state");
 }
 
-async function fixture(t: TestContext, env: Record<string, string> = {}, repoFolder?: string) {
+async function fixture(t: TestContext, env: Record<string, string> = {}, repoFolder?: string, savedRuntime?: typeof agy) {
 	const root = mkdtempSync(join(tmpdir(), "studio-agy-routes-"));
 	const folder = repoFolder ?? join(root, "board");
 	const acpLog = join(root, "agy.jsonl");
@@ -34,6 +35,10 @@ async function fixture(t: TestContext, env: Record<string, string> = {}, repoFol
 	const probeStarted = join(root, "probe-started");
 	const releaseProbe = join(root, "release-probe");
 	if (!repoFolder) mkdirSync(folder);
+	if (savedRuntime) {
+		mkdirSync(join(folder, ".pi-studio"));
+		writeFileSync(join(folder, ".pi-studio", "board.json"), JSON.stringify({ version: STATE_VERSION, config: savedRuntime, threads: [] }));
+	}
 	mkdirSync(piDir);
 	writeFileSync(join(piDir, "settings.json"), JSON.stringify({ enabledModels: [`${pi.provider}/${pi.model}`] }));
 	const stub = writeManagedPi(join(root, "managed-pi"), `
@@ -257,3 +262,58 @@ test("cancelling board_thread during catalogue lookup leaves no child card", { t
 	assert.equal(existsSync(piSession), false);
 	assert.equal(git(folder, "worktree", "list", "--porcelain"), worktrees);
 });
+
+test("board_thread validates an inherited agy assignment before publishing a child", { timeout: 15_000 }, async t => {
+	const { api, state, piSession, frames } = await fixture(t, {}, undefined, { ...agy, model: "fictional-retired" });
+	const { threadId } = await api("/thread", pi);
+	await api("/message", { cardId: threadId, text: "Start Pi" });
+	const token = await until(() => existsSync(piSession) ? JSON.parse(readFileSync(piSession, "utf8")).token as string : undefined);
+	assert.match(await api("/thread/spawn", { harness: "agy", title: "Child", task: "Must never start" }, 409, token), /does not advertise fictional-retired/);
+	assert.deepEqual((await state()).threads.map(({ id }: any) => id), [threadId]);
+	assert.equal(frames().some(frame => frame.method === "session/prompt"), false);
+});
+
+for (const dirty of [false, true]) {
+	test(`cancelling board_thread during an ACP prompt ${dirty ? "keeps unfinished work" : "retires a clean child"}`, { timeout: 15_000 }, async t => {
+		const folder = scratchRepo();
+		const { api, mcp, state, thread, frames, piSession } = await fixture(t, { AGY_STUB_DELAY_MS: "8000" }, folder);
+		const { threadId } = await api("/thread", pi);
+		await api("/message", { cardId: threadId, text: "Start Pi" });
+		const token = await until(() => existsSync(piSession) ? JSON.parse(readFileSync(piSession, "utf8")).token as string : undefined);
+		const worktrees = git(folder, "worktree", "list", "--porcelain");
+		const pending = await mcp(token, { id: 1, method: "tools/call", params: {
+			name: "board_thread", arguments: { ...agy, title: "Cancelled child", task: "Wait for cancellation" },
+		} }, "text/event-stream");
+		assert.equal(pending.status, 200);
+		await until(() => frames().some(frame => frame.method === "session/prompt") ? true : undefined);
+		const child = (await state()).threads.find(({ parentThread }: any) => parentThread === threadId);
+		assert.equal(child.live, true);
+		assert.ok(existsSync(child.worktree.path));
+		const unfinished = join(child.worktree.path, "unfinished.txt");
+		let commit: string | undefined;
+		if (dirty) {
+			writeFileSync(join(child.worktree.path, "committed.txt"), "Keep this commit\n");
+			git(child.worktree.path, "add", "committed.txt");
+			git(child.worktree.path, "commit", "-m", "unfinished work");
+			commit = git(child.worktree.path, "rev-parse", "HEAD");
+			writeFileSync(unfinished, "Keep this work\n");
+		}
+		assert.equal((await mcp(token, { method: "notifications/cancelled", params: { requestId: 1 } })).status, 202);
+		assert.match(await pending.text(), /cancel|abort/i);
+		await until(() => frames().filter(frame => frame.method === "session/close").length === 2 ? true : undefined);
+		if (dirty) {
+			const kept = await until(async () => {
+				const row = await thread(child.id);
+				return row?.live === false && row.worktree.branch ? row : undefined;
+			});
+			assert.equal(git(folder, "rev-parse", kept.worktree.branch), commit);
+			assert.equal(readFileSync(unfinished, "utf8"), "Keep this work\n");
+			assert.ok((await state()).cards.some(({ id }: any) => id === child.id));
+		} else {
+			await until(async () => (await thread(child.id)) ? undefined : true);
+			assert.equal(existsSync(child.worktree.path), false);
+			assert.deepEqual((await state()).cards.map(({ id }: any) => id), [threadId]);
+			assert.equal(git(folder, "worktree", "list", "--porcelain"), worktrees);
+		}
+	});
+}

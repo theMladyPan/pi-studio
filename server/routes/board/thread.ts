@@ -16,7 +16,7 @@ import { homeCard } from "./message.ts";
 import { ROLE_NAMES, ROLE_THINKING, roleSystemPrompt } from "../../child/roles.ts";
 import { MODE_NAMES, PATH_NAMES, promptText } from "../../child/modes.ts";
 import { runSpawn } from "../../child/spawn.ts";
-import { killChild, threadForRuntime } from "./lifecycle.ts";
+import { killChild, retireCancelledSpawn, threadForRuntime } from "./lifecycle.ts";
 import { predecessorId } from "./content.ts";
 import { AGY_PROVIDER, MODEL_UNASSIGNED, normalizeHarness, thinkingLevelsForHarness, updateRuntime } from "../../models.ts";
 import { validateRuntimeModel } from "./config.ts";
@@ -117,9 +117,9 @@ async function chosenRuntime(board, body, spec, spawning = false) {
 		throw refusal(409, "provider and model belong together");
 	}
 	const runtime = updateRuntime(saved, { harness, ...(model ? { provider: provider || AGY_PROVIDER, model } : {}) });
-	if (model) await validateRuntimeModel(runtime, true);
 	// ADR 004: a child may use the board's saved assignment only for the same harness.
 	if (spawning && !runtime.model) throw refusal(saved.harness === harness ? 409 : 400, MODEL_UNASSIGNED);
+	if (model || spawning) await validateRuntimeModel(runtime, true);
 	return runtime;
 }
 
@@ -242,12 +242,14 @@ export async function onThreadSpawn(req, res, board, caller = { human: true }) {
 	}, 30_000);
 	keep.unref?.();
 	const release = publishThreadWait(board, caller, thread);
-	res.on("close", () => {
+	let retirement;
+	res.once("close", () => {
 		if (res.writableFinished) return;
 		release();
 		clearInterval(keep);
-		// No reader remains for this child, so end it instead of leaving it to spend its timeout.
-		killChild(board, thread);
+		retirement = retireCancelledSpawn(board, thread);
+		// The request may still be waiting on spawn stats; report cleanup errors in the finally below.
+		void retirement.catch(() => {});
 	});
 	try {
 		const result = await runSpawn(
@@ -265,6 +267,7 @@ export async function onThreadSpawn(req, res, board, caller = { human: true }) {
 	} finally {
 		clearInterval(keep);
 		release();
+		await retirement;
 	}
 }
 
