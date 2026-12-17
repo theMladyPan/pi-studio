@@ -1,5 +1,6 @@
 "use strict";
 import { groupPath, settingsWriteBody } from "./client/settings-tree.js";
+import { createSettingsModelPicker, thinkingLabel } from "./client/model-picker.js";
 import { dictationLanguageField, readDictationLanguage, subscribeToDictationLanguage, writeDictationLanguage } from "./client/dictation-preference.js";
 /**
  * The shelf: one column of workspaces, one dual-purpose omnibar, and a settings page rendered from the
@@ -1018,7 +1019,10 @@ import { dictationLanguageField, readDictationLanguage, subscribeToDictationLang
         return;
       }
       await response.json();
-      // The daemon keeps the bytes it was given, so what it accepted is what the field holds now.
+      if (field.pick === "model") {
+        field.harness = value.harness;
+        value = `${value.provider}/${value.model}`;
+      }
       entry.lastGood = value;
       field.value = value;
       clearFieldError(entry);
@@ -1026,6 +1030,7 @@ import { dictationLanguageField, readDictationLanguage, subscribeToDictationLang
       nodes.settingsReadout.textContent = `${method} ${write.route} → 200 · ${field.label}`;
       paint("saved", "saved");
       refreshPreviews();
+      return true;
     } catch (error) {
       showFieldError(entry, `${error.message || error}`);
       setSaved("error", `not saved · ${field.label}`);
@@ -1049,30 +1054,23 @@ import { dictationLanguageField, readDictationLanguage, subscribeToDictationLang
   let toolCatalogue = null;
   let toolsTrouble = "";
 
-  /** What `/models` answers, read on the first model field drawn and kept. */
-  let modelCatalogue = null;
-  let modelsTrouble = "";
-
-  async function loadModels() {
-    if (modelCatalogue || modelsTrouble) return modelCatalogue;
+  /** A saved harness change can reset the level and changes which levels the daemon accepts. */
+  async function refreshThinkingField() {
+    const entry = entries.get("thinking");
+    if (!entry) return;
+    for (const control of entry.row.querySelectorAll(".cfg-control-line button, .cfg-control-line select")) control.disabled = true;
     try {
-      const response = await fetch("/models");
-      if (!response.ok) throw new Error((await response.text()).slice(0, 160) || response.statusText);
-      modelCatalogue = await response.json();
-    } catch (error) {
-      modelsTrouble = error.message || String(error);
+      const response = await fetch("/settings/defaults");
+      if (!response.ok) throw new Error(response.statusText);
+      const next = leavesOf(await response.json()).find(field => field.id === entry.field.id);
+      if (!next) throw new Error("missing thinking settings");
+      if (entries.get("thinking") !== entry) return;
+      Object.assign(entry.field, next);
+      entry.row.replaceWith(fieldRow(entry.field));
+      refreshPreviews();
+    } catch {
+      if (entries.get("thinking") === entry) showFieldError(entry, "Reopen Settings to refresh the thinking choices.");
     }
-    return modelCatalogue;
-  }
-
-  /**
-   * The `provider/model` choices a model field offers: pi's scoped models when pi scopes any, otherwise
-   * every model this machine can run — the same list the board's model picker starts from.
-   */
-  function modelChoices() {
-    if (!modelCatalogue) return [];
-    const listed = Array.isArray(modelCatalogue.scoped) && modelCatalogue.scoped.length ? modelCatalogue.scoped : modelCatalogue.models || [];
-    return listed.map((one) => `${one.provider}/${one.model}`);
   }
 
   async function loadTools() {
@@ -1252,40 +1250,22 @@ import { dictationLanguageField, readDictationLanguage, subscribeToDictationLang
   function controlFor(field, entry) {
     if (field.type === "credential") return credentialControl(field, entry);
     const options = field.options || [];
+    const optionLabel = (option, index) => field.labels?.[index] ?? (field.pick === "thinking" ? thinkingLabel(option) : String(option));
     const disabled = Boolean(field.disabled);
     const line = el("div", "cfg-control-line");
 
     if (field.pick === "model") {
-      // A model is chosen from what this machine can run — the scoped list pi cycles — never typed.
-      const select = el("select", "cfg-select");
-      select.id = `field-${field.id}`;
-      select.disabled = disabled;
-      select.setAttribute("aria-label", field.label);
-      const paint = () => {
-        const current = String(field.value ?? "");
-        const choices = modelChoices();
-        // The current choice stays even when it is not scoped, so the control never lies about it.
-        const offered = current && !choices.includes(current) ? [current, ...choices] : choices;
-        select.replaceChildren(...offered.map((choice) => new Option(choice, choice)));
-        if (!current) {
-          const trouble = modelsTrouble || modelCatalogue?.trouble;
-          const label = offered.length ? field.placeholder || "choose a model"
-            : trouble ? `the model list is unavailable: ${trouble}`
-            : modelCatalogue ? "no models available" : "asking the daemon for its models…";
-          const placeholder = new Option(label, "");
-          placeholder.disabled = true;
-          select.prepend(placeholder);
-        }
-        select.value = current;
-      };
-      paint();
-      void loadModels().then(paint);
-      select.addEventListener("change", () => void commitWrite(entry, select.value));
+      const picker = createSettingsModelPicker(field, {
+        async onSave(value) {
+          const changedHarness = value.harness !== field.harness;
+          if (await commitWrite(entry, value) && changedHarness) await refreshThinkingField();
+        },
+      });
       entry.set = (value) => {
         field.value = value;
-        paint();
+        picker.reset();
       };
-      line.append(select);
+      line.append(picker.element);
     } else if (field.type === "combo") {
       const listId = `options-${field.id}`;
       const input = el("input", "cfg-input");
@@ -1316,7 +1296,7 @@ import { dictationLanguageField, readDictationLanguage, subscribeToDictationLang
       const select = el("select", "cfg-select");
       select.id = `field-${field.id}`;
       function paint(value) {
-        const choices = options.map((option, i) => new Option(field.labels?.[i] ?? option, option));
+        const choices = options.map((option, index) => new Option(optionLabel(option, index), option));
         if (!options.includes(value)) {
           const current = new Option(`${value} (current, not allowlisted)`, value);
           current.disabled = true;
@@ -1360,7 +1340,7 @@ import { dictationLanguageField, readDictationLanguage, subscribeToDictationLang
               [true, labels[labels.length - 1]],
               [false, labels[0]],
             ]
-          : options.map((option, index) => [option, field.labels?.[index] ?? String(option)]);
+          : options.map((option, index) => [option, optionLabel(option, index)]);
       const seg = el("div", "seg-row");
       seg.setAttribute("role", "group");
       seg.setAttribute("aria-label", field.label);

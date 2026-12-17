@@ -960,6 +960,62 @@ body[data-view="settings"] #settingsView {
   opacity: 0.6;
 }
 
+.settings-model-picker {
+  display: grid;
+  flex: 1;
+  gap: var(--studio-space-xs);
+  min-width: 0;
+}
+
+.harness-tabs {
+  display: inline-flex;
+  gap: var(--studio-space-xs);
+  padding: var(--studio-space-xs);
+  background: var(--studio-color-inset);
+  border: var(--studio-border-width) solid var(--studio-color-divider-emphasis);
+  border-radius: var(--studio-radius-control);
+}
+
+.harness-tabs button {
+  background: transparent;
+  border: 0;
+  border-radius: var(--studio-radius-small);
+  padding: var(--studio-space-xs) var(--studio-space-s);
+  font: var(--studio-type-label)/var(--studio-leading-ui) var(--studio-font-mono);
+  color: var(--studio-color-text-muted);
+  cursor: pointer;
+}
+
+.harness-tabs button[aria-pressed="true"] {
+  background: var(--studio-color-accent-subtle);
+  color: var(--studio-color-accent);
+}
+
+.harness-tabs button:hover:not(:disabled):not([aria-pressed="true"]) {
+  background: var(--studio-color-surface-hover);
+  color: var(--studio-color-text);
+}
+
+.harness-tabs button:focus-visible {
+  outline: var(--studio-focus-width) solid var(--studio-color-accent);
+  outline-offset: var(--studio-focus-offset);
+}
+
+.harness-tabs button:disabled {
+  cursor: not-allowed;
+  opacity: var(--studio-disabled-opacity);
+}
+
+.settings-model-note {
+  font: var(--studio-type-label)/var(--studio-leading-ui) var(--studio-font-ui);
+  color: var(--studio-color-text-muted);
+  overflow-wrap: anywhere;
+}
+
+.settings-model-note.is-trouble {
+  color: var(--studio-color-warning);
+}
+
 /* A `list` field's names as chips: one that is on reads in the accent, one that is off stays muted.
    The row keeps the segmented control's frame, its padding and its type size. */
 .cfg-chips button[aria-pressed="true"] {
