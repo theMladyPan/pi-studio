@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { Readable } from "node:stream";
 import { after, test } from "node:test";
 import type { TestContext } from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
@@ -15,12 +16,14 @@ process.env.PI_STUDIO_AGENT_SCRATCH_ROOT = join(root, "scratch");
 process.env.PI_STUDIO_AGY_BIN = fileURLToPath(new URL("../test-support/agy-stub.ts", import.meta.url));
 after(() => rmSync(root, { recursive: true, force: true }));
 
-const { applyRuntimeConfig, cancelThread, closeThreadChild, compactThread, prompt, steerThread, threadCommands, threadLiveOptions } = await import("../server/child/run.ts");
-const { onThreadSettled, onThreadStream } = await import("../server/bus.ts");
+const { applyRuntimeConfig, cancelThread, closeThreadChild, compactThread, ensureChild, prompt, steerThread, threadCommands, threadLiveOptions } = await import("../server/child/run.ts");
+const { closedCards, onThreadSettled, onThreadStream } = await import("../server/bus.ts");
 const { cardFor, plainCardFor } = await import("../server/cards.ts");
 const { runSpawn } = await import("../server/child/spawn.ts");
+const { killChild } = await import("../server/routes/board/lifecycle.ts");
 const { childBaseUrl } = await import("../server/main.ts");
 const { boardFile } = await import("../server/paths.ts");
+const { onModel } = await import("../server/routes/board/config.ts");
 const { isCompacting, whenFinished } = await import("../server/waiters.ts");
 
 function fixture(t: TestContext, env: NodeJS.ProcessEnv = {}) {
@@ -98,6 +101,18 @@ test("ACP opens with board tools, persists the lock before prompting, and settle
 	await closeThreadChild(board, thread);
 	assert.equal(frames().at(-1)?.method, "session/close");
 	assert.equal(board.children.has(thread.id), false);
+});
+
+test("killing an idle ACP child does not settle its last turn again", { timeout: 5000 }, async t => {
+	const { board, thread, frames, ask } = fixture(t);
+	const reached: unknown[] = [];
+	t.after(onThreadSettled((_board: unknown, one: unknown, turn: unknown) => { if (one === thread) reached.push(turn); }));
+	const { turn, done } = ask();
+	await done;
+	assert.equal(killChild(board, thread), true);
+	await until(() => frames().at(-1)?.method === "session/close");
+	assert.equal(turn.status, "answered");
+	assert.deepEqual(reached, [turn]);
 });
 
 test("ACP steers queue in arrival order ahead of normal prompts, carrying their own turns and images", async t => {
@@ -205,8 +220,75 @@ test("ACP changes live capabilities and defers config while a turn is running", 
 	assert.equal(thread.stats.total, 13);
 	assert.equal(frames().filter(frame => frame.params.value === "high").length, 0);
 	await ask("Next question").done;
+	assert.equal(thread.thinking, "high");
 	assert.deepEqual(frames().slice(-2).map(frame => [frame.method, frame.params.value]), [["session/set_config_option", "high"], ["session/prompt", undefined]]);
 	assert.equal(thread.stats.total, 26);
+});
+
+for (const deferred of [false, true]) {
+	test(`ACP keeps the last working settings when a ${deferred ? "deferred" : "live idle"} change is rejected`, { timeout: 5000 }, async t => {
+		const { board, thread, frames, ask } = fixture(t, { AGY_STUB_DELAY_MS: "150" });
+		thread.thinking = "high";
+		const first = ask();
+		await until(() => frames().some(frame => frame.method === "session/prompt"));
+		if (!deferred) await first.done;
+		const child = board.children.get(thread.id);
+		const write = child.stdin.write.bind(child.stdin);
+		let rejected = 0;
+		t.mock.method(child.stdin, "write", (chunk: string, callback: (error?: Error) => void) => {
+			const frame = JSON.parse(String(chunk));
+			if (frame.method !== "session/set_config_option" || frame.params.value !== "xhigh") return write(chunk, callback);
+			rejected++;
+			queueMicrotask(() => {
+				callback();
+				child.stdout.emit("data", Buffer.from(`${JSON.stringify({ jsonrpc: "2.0", id: frame.id, error: { code: -32602, message: "xhigh refused" } })}\n`));
+			});
+			return true;
+		});
+		const change = applyRuntimeConfig(board, thread, { thinking: "xhigh" });
+		if (deferred) assert.deepEqual(await change, { applied: false, pendingNextTurn: true });
+		else await assert.rejects(change, /xhigh refused/);
+		assert.equal(cardFor(thread, board).thinking, "high");
+		await first.done;
+		for (const text of ["Second question", "Third question"]) {
+			const next = ask(text);
+			await next.done;
+			assert.equal(next.turn.status, "answered");
+		}
+		assert.equal(thread.thinking, "high");
+		assert.equal(rejected, 1);
+		await until(() => !board.saveTimer);
+		assert.equal(JSON.parse(readFileSync(boardFile(board), "utf8")).threads[0].thinking, "high");
+	});
+}
+
+test("both card shapes report the same harness lock as the write route during ACP startup", async t => {
+	const { board, thread, frames } = fixture(t, { AGY_STUB_MODE: "hang-initialize" });
+	const note = { id: "note", type: "note", ownerThread: thread.id };
+	const plainLocked = () => {
+		const shown = plainCardFor(note, board);
+		assert.ok("answersWith" in shown);
+		return (shown.answersWith as PlainCardAnswersWith).harnessLocked;
+	};
+	assert.equal(cardFor(thread, board).harnessLocked, false);
+	assert.equal(plainLocked(), false);
+	ensureChild(board, thread);
+	await until(() => frames().some(frame => frame.method === "initialize"));
+	assert.equal(thread.sessionId, undefined);
+	const request = Readable.from([Buffer.from(JSON.stringify({ cardId: thread.id, harness: "pi" }))]);
+	const writeHead = t.mock.fn();
+	await onModel(request, { writeHead, end() {} }, board);
+	assert.equal(writeHead.mock.calls[0].arguments[0], 409);
+	assert.equal(cardFor(thread, board).harnessLocked, true);
+	assert.equal(plainLocked(), true);
+});
+
+test("closed rows include transcript capability before a client contacts the transcript route", async t => {
+	const { board, thread } = fixture(t);
+	thread.hidden = true;
+	thread.closedAt = 2;
+	board.threads.set("legacy-pi", { id: "legacy-pi", hidden: true, closedAt: 1, turns: [] });
+	assert.deepEqual(closedCards(board).map(row => [row.harness, row.capabilities.transcript]), [["agy", false], ["pi", true]]);
 });
 
 test("ACP compaction releases queued input only after the raw prompt finishes", { timeout: 5000 }, async t => {

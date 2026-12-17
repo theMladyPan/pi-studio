@@ -17,7 +17,7 @@ import { activeConfig } from "./workspaces.ts";
 import { dictationAvailable } from "./dictation.ts";
 import { scheduleSave } from "./store.ts";
 import { randomUUID } from "node:crypto";
-import { finished, threadWaitTargets } from "./waiters.ts";
+import { finished, hasThreadInput, isCompacting, threadWaitTargets } from "./waiters.ts";
 import type { ThreadCard } from "./types.ts";
 import { retireAgentScratch } from "./agent-scratch.ts";
 
@@ -89,17 +89,24 @@ function recentTurnStart(turns: { status?: string; streaming?: boolean }[]) {
 	return unfinished < 0 ? recent : Math.min(recent, unfinished);
 }
 
-function cardRuntime(thread) {
+function cardRuntime(thread, board: CardBoard | null) {
 	const harness = thread.harness ?? "pi";
 	const levels = threadLiveOptions(thread)?.find(option => option.id === "thought_level")?.options.map(option => option.value);
 	return {
 		harness,
-		harnessLocked: Boolean(thread.harnessLocked),
+		// Keep in step with the write guard in routes/board/config.ts.
+		harnessLocked: Boolean(thread.harnessLocked || thread.sessionId || thread.turns?.length || thread.status === "running"
+			|| board?.children?.has(thread.id) || isCompacting(thread) || hasThreadInput(thread)
+			|| (board?.cards && [...board.cards.values()].some(card => card.ownerThread === thread.id && card.turns?.length))),
 		capabilities: capabilitiesForHarness(harness, levels),
 	};
 }
 
-type CardBoard = { threads: ReadonlyMap<string, any> };
+type CardBoard = {
+	threads: ReadonlyMap<string, any>;
+	children?: ReadonlyMap<string, unknown>;
+	cards?: ReadonlyMap<string, any>;
+};
 
 /** A thread as the card the browser draws: a title, and the conversation under it. */
 export function cardFor(thread, board: CardBoard | null = null, recent = false): ThreadCard {
@@ -120,7 +127,7 @@ export function cardFor(thread, board: CardBoard | null = null, recent = false):
 		// The pictures travel on the turn that carried them, so the card itself counts nothing.
 		turns: thread.turns.slice(turnStart).map((turn) => ({ ...turn })),
 		...(turnStart ? { turnStart } : {}),
-		...cardRuntime(thread),
+		...cardRuntime(thread, board),
 	};
 	if (thread.rect) card.rect = thread.rect;
 	if (thread.mini) card.mini = true;
@@ -222,7 +229,7 @@ export function plainCardFor(card, board: CardBoard | null = null, recent = fals
 	const owner = board && ownerId ? board.threads.get(ownerId) : undefined;
 	if (owner && owner.status !== "dead") {
 		shown.answersWith = {
-			...cardRuntime(owner),
+			...cardRuntime(owner, board),
 			provider: owner.provider,
 			model: owner.model,
 			...(owner.thinking ? { thinking: owner.thinking } : {}),

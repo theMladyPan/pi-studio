@@ -118,7 +118,8 @@ export function killChild(board, thread) {
 		void closeThreadChild(board, thread).catch(() => {});
 	}
 	board.children.delete(thread.id);
-	const { turn, card: asked } = liveTurn(board, thread);
+	const running = thread.status === "running";
+	const { turn, card: asked } = running ? liveTurn(board, thread) : {};
 	if (turn) {
 		turn.streaming = false;
 		if (turn.status !== "answered") turn.status = "stopped";
@@ -136,12 +137,31 @@ export function killChild(board, thread) {
 	if (asked) updateCard(board, asked);
 	update(board, thread);
 	scheduleSave(board);
-	// A killed child is the end of its run, so whoever waits on it stops waiting.
-	finished(thread, turn);
-	// A plugin subscribed to the board's events hears this run end the way it hears any other. A child
-	// killed between two runs ended none, so there is nothing to announce.
-	if (turn) threadSettled(board, thread, turn);
+	// A child killed between runs did not end a turn.
+	if (running) {
+		finished(thread, turn);
+		threadSettled(board, thread, turn);
+	}
 	return true;
+}
+
+/** Stop a disconnected spawn before asking Git what can be retired. */
+export async function retireCancelledSpawn(board, thread) {
+	const child = board.children.get(thread.id);
+	const piClosed = thread.harness !== "agy" && child && child.exitCode === null && child.signalCode === null
+		? new Promise(resolve => child.once("close", resolve)) : undefined;
+	killChild(board, thread);
+	await (closingChildren.get(thread) ?? piClosed);
+	// ACP shutdown has a deadline; if the process did not exit, its tree still belongs to it.
+	if (child?.pid && child.exitCode === null && child.signalCode === null) return;
+	if (board.threads.get(thread.id) !== thread || board.children.has(thread.id) || closingChildren.has(thread)
+		|| thread.status === "running" || hasThreadInput(thread) || isCompacting(thread)) return;
+	settleTreeBranch(board, thread);
+	// A kept tree keeps its card so the human can inspect the unfinished work.
+	if (removeThreadWhole(board, thread, "retire").kept) {
+		update(board, thread);
+		scheduleSave(board);
+	}
 }
 
 
