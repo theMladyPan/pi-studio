@@ -15,10 +15,11 @@ import { CARD_AUDIENCE, CARD_DEFAULTS, CARD_LEVELS, CARD_VERBOSITY } from "./car
 import { PATH_NAMES, PROMPT_FOLDERS, promptFiles } from "./child/modes.ts";
 import { AGENTS_FILE, STUDIO_FILE } from "./workspace-prompt.ts";
 import { CHILD_INTEGRATION, integrationOf } from "./integration.ts";
-import { THINKING_LEVELS } from "./models.ts";
+import { assignedModelForHarness, normalizeRuntime, thinkingLevelsForHarness } from "./models.ts";
 import { programOnPath } from "./paths.ts";
 import { LOOPBACK, localAddresses } from "./listen.ts";
 import type { AudioSettings } from "./dictation.ts";
+import type { Harness } from "./types.ts";
 
 /**
  * The picker a leaf opens. A `select` says a value is one of a list, not what the list means, so the panel
@@ -55,6 +56,9 @@ export type SettingsField = {
 	type: "combo" | "select" | "toggle" | "list" | "prompt" | "prose" | "multi" | "button" | "credential";
 	value: string | boolean | string[];
 	pick?: SettingsPick;
+	/** The model picker's current harness and the harnesses this assignment may use. */
+	harness?: Harness;
+	allowedHarnesses?: Harness[];
 	/** The ids a picker offers, where the daemon already knows them. */
 	options?: string[];
 	/** Keep a dropdown even when there are few options. */
@@ -117,6 +121,7 @@ export type SettingsDocument = {
  * control that lies; where a scope leaves one out, the builder names the default.
  */
 type SettingsValues = Partial<{
+	harness: Harness;
 	provider: string;
 	model: string;
 	helperProvider: string;
@@ -195,11 +200,11 @@ function routeFor(scope: SettingsInput["scope"], id: string): string {
  * a key follows the route rather than the setting: a board's `/thinking` reads `level`, and `/defaults`
  * reads `thinking`.
  */
-function writeFor(scope: SettingsInput["scope"], id: string): { route: string; body: Record<string, string> } {
+function writeFor(scope: SettingsInput["scope"], id: string, harness: Harness): { route: string; body: Record<string, string> } {
 	const route = routeFor(scope, id);
 	if (id === "publishAddress") return { route, body: { hosts: "@value" } };
 	if (id === "publishAllowPlainHttp") return { route, body: { allowPlainHttp: "@value" } };
-	if (id === "model") return { route, body: { provider: "@head", model: "@rest" } };
+	if (id === "model") return { route, body: { harness, provider: "@head", model: "@rest" } };
 	if (id === "helperModel") return { route, body: { helperProvider: "@head", helperModel: "@rest" } };
 	if (id === "thinking") return { route, body: scope === "board" ? { level: "@value" } : { thinking: "@value" } };
 	return { route, body: { [id]: "@value" } };
@@ -376,7 +381,9 @@ function apiKeysGroup({ audio, openAiKeyHint }: SettingsValues): SettingsGroup {
 }
 
 export function settingsDocument({ scope, values, title, subtitle, foot }: SettingsInput): SettingsDocument {
-	const write = (id: string) => writeFor(scope, id);
+	const runtime = normalizeRuntime(values);
+	const helper = assignedModelForHarness("pi", values.helperProvider, values.helperModel);
+	const write = (id: string) => writeFor(scope, id, runtime.harness);
 	const modelValue = (provider?: string, model?: string) => provider && model ? `${provider}/${model}` : "";
 	return {
 		version: 1,
@@ -399,7 +406,9 @@ export function settingsDocument({ scope, values, title, subtitle, foot }: Setti
 						pick: "model",
 						source: "/models",
 						split: "/",
-						value: modelValue(values.provider, values.model),
+						harness: runtime.harness,
+						allowedHarnesses: ["pi", "agy"],
+						value: modelValue(runtime.provider, runtime.model),
 						placeholder: "choose a model",
 						write: write("model"),
 					},
@@ -410,7 +419,9 @@ export function settingsDocument({ scope, values, title, subtitle, foot }: Setti
 						pick: "model",
 						source: "/models",
 						split: "/",
-						value: modelValue(values.helperProvider, values.helperModel),
+						harness: "pi",
+						allowedHarnesses: ["pi"],
+						value: modelValue(helper?.provider, helper?.model),
 						placeholder: "not assigned",
 						help: "the model that names a thread and drafts a commit message",
 						write: write("helperModel"),
@@ -420,9 +431,9 @@ export function settingsDocument({ scope, values, title, subtitle, foot }: Setti
 						label: "thinking",
 						type: "select",
 						pick: "thinking",
-						options: THINKING_LEVELS,
-						// No level is stored until one is chosen, and that is pi's own default, which reads as off.
-						value: values.thinking ?? "off",
+						options: thinkingLevelsForHarness(runtime.harness),
+						// No level is stored until one is chosen. Pi's unset level reads as off.
+						value: runtime.thinking ?? (runtime.harness === "pi" ? "off" : ""),
 						write: write("thinking"),
 					},
 					{
@@ -466,7 +477,7 @@ export function settingsDocument({ scope, values, title, subtitle, foot }: Setti
 				fields: [
 					{
 						id: "toolsOff",
-						label: "built-in",
+						label: "built-in (Pi only)",
 						type: "list",
 						pick: "tools",
 						source: "/tools",
@@ -476,7 +487,7 @@ export function settingsDocument({ scope, values, title, subtitle, foot }: Setti
 					},
 					{
 						id: "extensionsOff",
-						label: "extensions",
+						label: "extensions (Pi only)",
 						type: "list",
 						pick: "tools",
 						source: "/tools",

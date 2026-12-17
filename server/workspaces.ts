@@ -8,7 +8,7 @@ import { legacyImportComplete } from "./state-storage.ts";
 import { boards } from "./store.ts";
 import { sessionFacts } from "./session.ts";
 import { basename, join } from "node:path";
-import { assignedModel, BUILTIN_TOOLS, CHILD_EXTENSIONS, THINKING_LEVELS, run } from "./models.ts";
+import { assignedModelForHarness, BUILTIN_TOOLS, CHILD_EXTENSIONS, normalizeRuntime, run } from "./models.ts";
 import { CARD_AUDIENCE, CARD_LEVELS, CARD_SHOWS, CARD_VERBOSITY, cardSettings } from "./card-settings.ts";
 import { CHILD_INTEGRATION, integrationOf } from "./integration.ts";
 import { existsSync, lstatSync, mkdirSync, readdirSync, realpathSync, rmSync, statSync } from "node:fs";
@@ -16,6 +16,10 @@ import { PATH_NAMES } from "./child/modes.ts";
 import { spawnSync } from "node:child_process";
 import type { CardLink } from "./card-links.ts";
 import type { StickerKind } from "./card-stickers.ts";
+import type { Harness } from "./types.ts";
+
+/** @typedef {Partial<ReturnType<typeof normalizeRuntime>>} RuntimeSettings */
+/** @typedef {RuntimeSettings & {helperProvider?: string, helperModel?: string}} HomeDefaults */
 
 
 
@@ -40,8 +44,10 @@ import type { StickerKind } from "./card-stickers.ts";
  * @property {string} title
  * @property {string|null} sessionId
  * @property {"idle"|"running"|"dead"} status
- * @property {string} provider
- * @property {string} model
+ * @property {Harness} [harness]
+ * @property {boolean} [harnessLocked]
+ * @property {string} [provider]
+ * @property {string} [model]
  * @property {string} [thinking]
  * @property {number} at
  * @property {Turn[]} turns
@@ -100,6 +106,7 @@ import type { StickerKind } from "./card-stickers.ts";
  * @property {string} id
  * @property {string} folder
  * @property {string} name
+ * @property {RuntimeSettings} [config]
  * @property {Map<string, Thread>} threads
  * @property {Map<string, PlainCard>} cards
  * @property {CardLink[]} cardLinks
@@ -149,24 +156,25 @@ function loadWorkspaces() {
 
 
 
-/** What a new board is born with, set on the crossroads and shared by every workspace opened after it. */
+/** @type {HomeDefaults} What a new board is born with, set on the crossroads. */
 export let homeDefaults = {};
+
+function helperSettings(provider, model) {
+	const helper = assignedModelForHarness("pi", provider, model);
+	return helper ? { helperProvider: helper.provider, helperModel: helper.model } : {};
+}
 
 function loadHomeDefaults() {
 	const saved = savedWorkspacesFile();
 	const held = saved?.defaults;
-	const known = {};
 	if (!held || typeof held !== "object") {
-		homeDefaults = known;
+		homeDefaults = normalizeRuntime();
 		return;
 	}
-	Object.assign(known, assignedModel(held.provider, held.model));
-	const helper = assignedModel(held.helperProvider, held.helperModel);
-	if (helper) {
-		known.helperProvider = helper.provider;
-		known.helperModel = helper.model;
-	}
-	if (THINKING_LEVELS.includes(held.thinking)) known.thinking = held.thinking;
+	const known = {
+		...normalizeRuntime(held),
+		...helperSettings(held.helperProvider, held.helperModel),
+	};
 	if (typeof held.dimOthers === "boolean") known.dimOthers = held.dimOthers;
 	// The card settings: two ids checked against the list they belong to, and four levels. A file written
 	// before these existed has none of them, and one from the first build holds booleans, which
@@ -219,7 +227,12 @@ export function saveWorkspaces() {
  * the file it has to reach.
  */
 export function setHomeDefaults(next) {
-	homeDefaults = next;
+	const { harness, provider, model, thinking, helperProvider, helperModel, ...settings } = next;
+	homeDefaults = {
+		...settings,
+		...normalizeRuntime({ harness, provider, model, thinking }),
+		...helperSettings(helperProvider, helperModel),
+	};
 	saveWorkspaces();
 }
 
@@ -235,10 +248,8 @@ export function helperModel() {
 /** The settings new boards start with, including any model assignments. */
 export function activeHomeDefaults() {
 	return {
-		...assignedModel(homeDefaults.provider, homeDefaults.model),
-		helperProvider: homeDefaults.helperProvider,
-		helperModel: homeDefaults.helperModel,
-		...(homeDefaults.thinking ? { thinking: homeDefaults.thinking } : {}),
+		...normalizeRuntime(homeDefaults),
+		...helperSettings(homeDefaults.helperProvider, homeDefaults.helperModel),
 		dimOthers: homeDefaults.dimOthers !== false,
 		// A new board is born with the six card settings, chosen or default: the settings page draws every
 		// leaf it is given and a missing value would draw an empty control.
@@ -527,9 +538,5 @@ export function activeConfig(board) {
 
 /** What a new thread starts with: the settings assigned on this board. */
 export function runtimeDefaults(board) {
-	const chosen = board.config ?? {};
-	return {
-		...assignedModel(chosen.provider, chosen.model),
-		...(THINKING_LEVELS.includes(chosen.thinking) ? { thinking: chosen.thinking } : {}),
-	};
+	return normalizeRuntime(board.config ?? {});
 }

@@ -7,8 +7,21 @@ import { join } from "node:path";
 import { STATE_DIR, legacySessionDir, projectRootFor } from "./paths.ts";
 import { legacyImportComplete } from "./state-storage.ts";
 import { closeSync, existsSync, lstatSync, openSync, readFileSync, readSync, readdirSync, statSync } from "node:fs";
+import type { Harness } from "./types.ts";
 
 
+
+type SessionRef = { harness?: Harness; sessionId?: string | null };
+
+export function isPiSession(thread: SessionRef): boolean {
+	return thread.harness === undefined || thread.harness === "pi";
+}
+
+/** Bare IDs are for callers working directly with known Pi sessions. */
+function piSessionId(session: string | SessionRef): string {
+	if (typeof session === "string") return session;
+	return session && isPiSession(session) ? session.sessionId ?? "" : "";
+}
 
 export function sessionDir(workspace) {
 	// Sessions live beside the board, per opened folder. The header cwd inside each file is untouched
@@ -69,7 +82,9 @@ export function sessionFacts(workspace) {
  * folder it is started in, so whether a thread still belongs where its session was recorded decides how
  * the child has to be started; see `childArgv`. Empty when there is no such session or no header.
  */
-export function sessionCwd(dir, id) {
+export function sessionCwd(dir: string, session: string | SessionRef) {
+	const id = piSessionId(session);
+	if (!id) return "";
 	let names;
 	try {
 		names = readdirSync(dir);
@@ -95,7 +110,9 @@ export function sessionCwd(dir, id) {
 
 
 /** The session file pi wrote for a thread, or "" while it has none. */
-export function sessionFile(workspace, id) {
+export function sessionFile(workspace, session: string | SessionRef) {
+	const id = piSessionId(session);
+	if (!id) return "";
 	const dir = sessionDir(workspace);
 	try {
 		const name = readdirSync(dir).find((entry) => entry.endsWith(`_${id}.jsonl`));
