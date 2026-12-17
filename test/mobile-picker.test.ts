@@ -226,9 +226,104 @@ test("Mobile agy conversation queues next, keeps rejected drafts, and renders /u
 	assert.equal(root.find(el => el.className === "mc-pill")?.dataset.itemWheel, card.id);
 });
 
+test("Mobile typed /compact uses Quick's compaction route and preserves a refused draft", async (t) => {
+	fakePage(t, () => conversation?.destroy());
+	const root = new QuickElement();
+	const card = { type: "sticky", id: "live", title: "Fixture", harness: "pi", provider: "fixture", model: "fixture",
+		status: "answered", capabilities: { compact: true }, stats: { context: 5 } };
+	let reject = true;
+	const request = t.mock.fn(async (_path: string, _opts: { method: string; body: Record<string, unknown> }) =>
+		reject ? { outcome: "rejected", error: "Compact was refused." } : { outcome: "ok", data: { threadId: card.id } });
+	const conversation = mountConversation({ root, workspace: "board", request, navigate() {}, classicHref: "/classic" });
+	const update = () => conversation.update({ kind: "thread", id: card.id }, { status: "fresh", cards: new Map([[card.id, card]]) });
+	update();
+	const form = root.find(el => el.className === "mc-composer")!;
+	const field = form.find(el => el.placeholder === "Message Pi…")!;
+	const notice = form.find(el => el.className === "mc-notice")!;
+	const submit = () => form.dispatchEvent(new Event("submit", { cancelable: true }));
+	field.value = " /compact ";
+	field.dispatchEvent(new Event("input"));
+	submit();
+	await afterReads();
+	const compactRequest = ["/compact", "POST", { cardId: card.id, threadOnly: true }];
+	const calls = () => request.mock.calls.map(({ arguments: [path, opts] }) => [path, opts.method, opts.body]);
+	assert.deepEqual(calls(), [compactRequest]);
+	assert.equal(field.value, " /compact ");
+	assert.equal(notice.textContent, "Compact was refused.");
+
+	reject = false;
+	submit();
+	await afterReads();
+	assert.deepEqual(calls(), [compactRequest, compactRequest]);
+	assert.equal(field.value, "");
+	assert.equal(notice.textContent, "Context compacted.");
+
+	field.value = "/compact";
+	field.dispatchEvent(new Event("input"));
+	card.harness = "agy";
+	Object.assign(card.capabilities, { steer: "queue" });
+	card.status = "sent";
+	update();
+	submit();
+	card.status = "answered";
+	card.capabilities.compact = false;
+	update();
+	submit();
+	assert.deepEqual(calls(), [compactRequest, compactRequest]);
+	assert.equal(field.value, "/compact");
+});
+
 const BOARD = new URL("../public/client/board.js", import.meta.url);
 const HTML = new URL("../public/index.html", import.meta.url);
 const BOARD_CSS = new URL("../public/client/styles/board.css", import.meta.url);
+
+test("Desktop closed rows hide Debug when the row disallows transcripts", () => {
+	const source = readFileSync(BOARD, "utf8");
+	const menu = source.slice(source.indexOf("function actOpenMenu("), source.indexOf('actMenuEl.addEventListener("keydown"'));
+	const openMenu = new Function("row", `${menu}
+		const railClosedData = new Map([["closed", { row }]]);
+		const byId = new Map(), threadMeta = new Map();
+		let actMenuPrior;
+		const runtimeOf = () => null, actMenuItem = label => ({ label, focus() {} });
+		const actMenuEl = { style: {}, replaceChildren(...items) { this.labels = items.map(item => item.label); } };
+		const uiPx = n => n, uiWidth = () => 1000, uiHeight = uiWidth;
+		const document = {}, HTMLElement = class {};
+		actOpenMenu({ preventDefault() {} }, { dataset: { id: "closed" }, querySelector: () => ({}) });
+		return actMenuEl.labels;
+	`);
+	assert.deepEqual(openMenu({ harness: "agy" }), ["reopen"]);
+	assert.deepEqual(openMenu({ capabilities: { transcript: false } }), ["reopen"]);
+	assert.deepEqual(openMenu({ harness: "pi", capabilities: { transcript: true } }), ["reopen", "debug"]);
+});
+
+test("Desktop thinking picker reads the Pi catalogue and uses live agy levels", async () => {
+	const source = readFileSync(BOARD, "utf8");
+	const draw = source.slice(source.indexOf("function drawLevels("), source.indexOf("function syncModelTabs("));
+	const open = source.slice(source.indexOf("async function openPick("), source.indexOf("/** Hand the choice to the daemon:"));
+	const pick = new Function("runtime", "readModels", `${draw}\n${open}
+		let picking, pickRevision = 0, pickTarget, pickBoard, pickInst, pickField;
+		let pickAnchor, pickHarness, pickTabState, pickLevelState;
+		const runtimeTabs = {}, runtimeQuota = {}, runtimeError = {}, runtimeSearch = {}, runtimePick = {};
+		const runtimeList = { replaceChildren(...rows) { this.rows = rows; } };
+		const CARD_LEVEL_KEYS = {}, hideFlowPeek = () => {}, placeRuntimePick = () => {};
+		const pickRuntime = () => runtime, pickNote = () => null, thinkingLabel = level => level;
+		const pickRow = (label, _, selected) => ({ label, selected });
+		return openPick("thinking", null, false, null, null, { id: "live" }).then(() => runtimeList.rows.filter(Boolean));
+	`);
+	const pi = { provider: "fixture", model: "plain", capabilities: { thinkingLevels: ["off", "high"] } };
+	const readModels = async (harness: string, id: string) => {
+		assert.equal(harness, "pi");
+		assert.equal(id, "live");
+		return { models: [
+			{ provider: pi.provider, model: pi.model, thinking: false },
+			{ provider: pi.provider, model: "reasoning", thinking: true },
+		], levels: ["off", "high"] };
+	};
+	assert.deepEqual(await pick(pi, readModels), [{ label: "off", selected: true }]);
+	assert.deepEqual(await pick({ ...pi, model: "reasoning" }, readModels), [{ label: "off", selected: true }, { label: "high", selected: false }]);
+	assert.deepEqual(await pick({ harness: "agy", thinking: "high", capabilities: { thinkingLevels: ["high"] } },
+		() => assert.fail("agy live levels do not require a catalogue")), [{ label: "high", selected: true }]);
+});
 
 /** One card as the decisions read it: cards-array order is caller's order. */
 type Card = { id: string; type: string; title: string; data: Record<string, unknown> };

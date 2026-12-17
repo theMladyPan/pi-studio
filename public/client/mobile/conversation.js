@@ -672,19 +672,23 @@ export function mountConversation({ root, workspace, request, navigate, classicH
     const working = fresh() && running;
     const ready = Boolean(slot.text?.trim() || slot.attachments?.length || (target?.capabilities?.commandChips && slot.commands?.length));
     const usage = isUsage(target, slot.text);
-    const followup = running && (ready || slot.pending) && (model || usage) && target.capabilities?.steer === "queue";
+    const compact = !isNew && isCompact(slot.text);
+    const compactBlock = compact && (!target?.capabilities?.compact ? "Compact is unavailable for this thread."
+      : running ? "Compact is available when the thread is idle." : "");
+    const followup = running && !compact && (ready || slot.pending) && (model || usage) && target.capabilities?.steer === "queue";
     const stopOnly = running && !followup;
     const stopLabel = slot.stopRequested ? "Stopping…" : "Stop";
     v.submit.type = stopOnly ? "button" : "submit";
-    v.submit.disabled = stopOnly ? !working || Boolean(slot.stopRequested) : Boolean(blocked || (!isNew && ((!model && !usage) || !ready)));
+    v.submit.disabled = stopOnly ? !working || Boolean(slot.stopRequested) : Boolean(blocked || compactBlock || (!isNew && ((!model && !usage && !compact) || !ready)));
     v.stop.hidden = !followup;
     v.stop.disabled = !working || Boolean(slot.stopRequested);
     text(v.stop, stopLabel);
-    text(v.submit, stopOnly ? stopLabel : slot.pending ? (isNew ? "Creating…" : "Sending…") : isNew ? "Create"
-      : usage ? "Run" : followup ? "Queue next" : "Send");
+    text(v.submit, stopOnly ? stopLabel : slot.pending ? (isNew ? "Creating…" : compact ? "Compacting…" : "Sending…") : isNew ? "Create"
+      : compact ? "Compact" : usage ? "Run" : followup ? "Queue next" : "Send");
     paintCommandChips(v, target, blocked);
     if (v.attachmentPanel) paintAttachments(v);
-    v.actionStatus(target && !canMessage(target) ? "This thread has ended." : fresh() && !isNew && !model && !usage && !running ? "Choose a model in Quick before sending." : "");
+    v.actionStatus(target && !canMessage(target) ? "This thread has ended." : compactBlock ||
+      (fresh() && !isNew && !model && !usage && !compact && !running ? "Choose a model in Quick before sending." : ""));
   }
 
   async function stop(v) {
@@ -712,6 +716,10 @@ export function mountConversation({ root, workspace, request, navigate, classicH
     return target?.harness === "agy" && target.capabilities?.quota && /^\/usage(?:\s|$)/.test(draft?.trim() ?? "");
   }
 
+  function isCompact(draft) {
+    return draft?.trim() === "/compact";
+  }
+
   function send(v) {
     const target = thread(v.route.id);
     const { slot } = v;
@@ -724,6 +732,14 @@ export function mountConversation({ root, workspace, request, navigate, classicH
         if (view?.slot === slot) view.field.value = "";
       }
     };
+    if (isCompact(draft)) {
+      void write(v, "/compact", { cardId: target.id, threadOnly: true }, { text: draft }, data => {
+        if (data?.threadId !== target.id) return false;
+        slot.notice = "Context compacted.";
+        clearDraft();
+      });
+      return;
+    }
     if (isUsage(target, draft)) {
       void write(v, "/command", { cardId: target.id, name: "usage", args: draft.trim().slice(6).trim() }, { text: draft }, data => {
         if (data?.id !== target.id || data.name !== "usage" || typeof data.text !== "string") return false;

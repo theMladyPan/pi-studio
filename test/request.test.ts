@@ -68,7 +68,8 @@ test("the board checks its ordinary JSON replies through the shared helper, and 
 	const board = readFileSync(BOARD, "utf8");
 	assert.ok(board.includes('import { checkResponse } from "./request.js";'), "the board imports the shared check");
 	assert.ok(!board.includes("if (!response.ok) throw new Error((await response.text()).slice(0, 80) || response.statusText);"), "no inline copy of the shared throw is left");
-	assert.equal(board.match(/await checkResponse\(response\);/g)?.length ?? 0, 21, "the ordinary JSON sites all check the same way");
+	// Includes the model and quota reads and the two writes that only check for success.
+	assert.equal(board.match(/await checkResponse\(response\);/g)?.length ?? 0, 23, "the ordinary replies all check the same way");
 
 	// The near-misses keep their own words: a footer line instead of a throw, a trimmed
 	// cut, another length, a body read back as text. Shared or not, their answers differ.
@@ -78,7 +79,6 @@ test("the board checks its ordinary JSON replies through the shared helper, and 
 		"if (!response.ok) throw new Error((await response.text()).slice(0, 120) || response.statusText);",
 		"if (!response.ok) throw new Error((await response.text()).slice(0, 160) || response.statusText);",
 		"if (!response.ok) throw new Error(await response.text());",
-		'if (!response.ok) throw new Error("the daemon would not list models");',
 	]) {
 		assert.ok(board.includes(distinct), `the distinct refusal stays inline: ${distinct.slice(0, 40)}…`);
 	}

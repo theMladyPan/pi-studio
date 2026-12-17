@@ -8062,11 +8062,12 @@ function actOpenMenu(event, rowEl) {
   const items = [];
   if (closedInfo) {
     items.push(actMenuItem("reopen", () => reopenCard(closedInfo.row, closedInfo.name)));
-  }
-  if (threadId && runtime?.capabilities?.transcript !== false) {
+    const { row } = closedInfo;
+    if (row.harness !== "agy" && (row.capabilities?.transcript ?? threadMeta.get(id)?.transcript) !== false) {
+      items.push(actMenuItem("debug", () => trOpen(id)));
+    }
+  } else if (threadId && runtime?.capabilities?.transcript !== false) {
     items.push(actMenuItem("debug", () => trOpen(threadId)));
-  } else if (closedInfo && (closedInfo.row.capabilities?.transcript ?? threadMeta.get(id)?.transcript) !== false) {
-    items.push(actMenuItem("debug", () => trOpen(id)));
   }
   if (entry?.data.answersWith) {
     items.push(actMenuItem("model", () => openPick("model", rowEl, false, null, null, entry)));
@@ -10385,7 +10386,10 @@ function paintRuntime(inst) {
     for (const one of composers.values()) paintRuntime(one);
     paintBoardFacts();
     if (picking === "model") syncModelTabs();
-    if (picking === "thinking" && pickTarget && pickRuntime().capabilities?.thinkingLevels) drawLevels();
+    if (picking === "thinking" && pickTarget) {
+      const runtime = pickRuntime();
+      if (runtime.harness === "agy" && runtime.capabilities?.thinkingLevels) drawLevels();
+    }
     return;
   }
   const held = cardOf(inst);
@@ -10723,9 +10727,10 @@ async function setTools(patch) {
 function drawLevels(catalogue) {
   const here = pickRuntime();
   const chosen = catalogue?.models?.find((one) => one.provider === here.provider && (one.model ?? one.id) === here.model);
-  const levels = here.capabilities?.thinkingLevels
-    ?? (chosen?.thinking === false ? ["off"] : chosen?.thinkingLevels ?? catalogue?.levels ?? []);
-  const current = here.thinking || ((here.harness ?? "pi") === "pi" ? "off" : "");
+  const agy = here.harness === "agy";
+  const levels = agy ? here.capabilities?.thinkingLevels ?? chosen?.thinkingLevels ?? catalogue?.levels ?? []
+    : chosen?.thinking === false ? ["off"] : catalogue?.levels ?? [];
+  const current = here.thinking || (agy ? "" : "off");
   const state = JSON.stringify([levels, current]);
   if (state === pickLevelState) return;
   pickLevelState = state;
@@ -10849,10 +10854,10 @@ async function openPick(which, anchor = null, forBoard = false, inst = null, fie
     return;
   }
   const runtime = pickRuntime();
-  if (runtime.capabilities?.thinkingLevels) {
+  if (runtime.harness === "agy" && runtime.capabilities?.thinkingLevels) {
     drawLevels();
   } else {
-    // Board defaults have no live capabilities; use the catalogue for their selected harness.
+    // Pi capabilities list harness-wide levels; the catalogue says whether the model can reason.
     runtimeList.replaceChildren(pickNote("reading thinking levels…"));
     placeRuntimePick();
     try {
