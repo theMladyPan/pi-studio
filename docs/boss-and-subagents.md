@@ -261,6 +261,12 @@ A child cannot see the boss's conversation, so a task that says "the plan above"
 plan text goes into the task, with the paths, the acceptance criteria and the checks the child may run.
 When findings travel on to the next child, they travel in the reviewer's own words, quoted.
 
+A Pi boss can delegate to an agy child, and an agy boss can delegate to a Pi child. Set the optional
+`harness` on `board_thread` to `"pi"` or `"agy"`. When you cross harnesses, pass an explicit `provider`
+and `model` for the target harness. Use `"agy"` as the provider for agy. Studio never carries a model
+assignment across harnesses or picks a fallback, as required by [ADR 004](adr/004-require-explicit-model-assignments.md).
+A saved board assignment can be reused only if it already belongs to the target harness.
+
 `after` takes the ids of the cards a child follows from, which is how the flow is visible on the board:
 each child hangs under the step it came from. `timeoutSeconds`, `maxTurns` and `maxCostUsd` bound a run,
 and all three are reported when they are crossed.

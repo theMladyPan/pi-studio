@@ -7,6 +7,7 @@
 - fix: Choose a merge commit or rebase and fast-forward as the default for child work. Existing cherry-pick defaults fall back to merge; cherry-pick remains available for selected commits. [t-9c47c488]
 - feat: The Classic board shows a loading placeholder, then opens conversations at their latest 10 turns. Use **Load older messages** to read earlier turns. The terminal library loads when you open the terminal. [t-6ce4444f]
 - fix: Relative links in Markdown previews open files from the current document’s folder. Linked Markdown stays in Preview, and unsaved edits block navigation. [t-545e60c7]
+- feat: Use Pi or Google Antigravity CLI (agy) on the same board. Mobile Quick lets you choose the harness and model, check agy Ultra quota, and queue a follow-up without interrupting an agy run. [t-37866558]
 
 ## [0.14.0] - 2026-12-10
 

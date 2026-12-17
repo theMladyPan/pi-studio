@@ -68,6 +68,17 @@ use the board’s Settings for new threads or the model chip to change a specifi
 not ship a model assignment. The **helper model** is optional: without one, threads use their opening
 words as a title, and model-assisted Git actions are unavailable.
 
+Studio runs native **Pi** threads and optionally supports **agy**, the Google Antigravity CLI. Install
+and sign in to `agy` on the Studio host, under the account running Studio. Put `agy` on that account’s
+`PATH` or set `PI_STUDIO_AGY_BIN` in the daemon’s environment. Studio talks to `agy` through the Agent
+Client Protocol (ACP) and serves its board tools through a loopback HTTP MCP endpoint.
+
+Use the **Pi / agy** tabs in the model picker (**Quick → Model** on mobile). Browsing a tab changes
+nothing until you select a model. After a thread starts, it keeps its harness, but you can still change
+its model and thinking effort. For agy, the picker and mobile context view show the Ultra quota when
+available. In an agy thread, send `/usage` to refresh it. The transcript drawer and conversation fork
+are unavailable for agy threads.
+
 ### From a checkout
 
 ```bash
@@ -397,7 +408,7 @@ daemon's own screen: from another machine, type the path when it offers the fiel
 flowchart LR
   tab["browser tab<br>the board"]
   daemon["pi-studio daemon<br>loopback, one token"]
-  agent["pi --mode rpc<br>one child per thread"]
+  agent["Pi RPC or agy ACP<br>one child per running thread"]
   tree["git worktree<br>a branch per thread"]
   state["project folder<br>.pi-studio: board, sessions"]
 
@@ -420,16 +431,15 @@ work there directly, because it is not a repository and there is no branch to cu
 its row stops whatever is running, then deletes the files and the cards and keeps the settings; it asks
 twice, and the first press only arms it for four seconds.
 
-**Threads** are cards. A thread is created with `+` and starts its agent on the first message. Its pi
-session is written under the folder's own `.pi-studio/sessions/`, so a restart of the daemon resumes the
-conversation instead of starting over.
+**Threads** are cards. A thread is created with `+` and starts its agent on the first message. Pi
+writes its session under the folder’s own `.pi-studio/sessions/`; agy manages its own session data.
 
 **Notes, sources and questions** are what a thread draws beside itself: a table or a chart, a file opened
 at the line that matters, a question with buttons it needs answered. The board keeps each one where it
 was put.
 
-**Steering** sends into a run in flight, which is the difference between redirecting an agent and
-waiting behind it.
+**Steering** redirects a Pi run in progress. For agy, **Queue next** puts the message next in line
+without interrupting the current run.
 
 **Worktrees** keep the threads out of each other's way. In a repository, each thread works in its own
 worktree on a branch of its own.

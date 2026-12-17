@@ -282,6 +282,40 @@
 	font-size: max(16px, 1em);
 }
 
+.mobile-quick-sheet .harness-tabs,
+.mobile-quick-thinking {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	gap: var(--studio-space-xs);
+}
+
+.mobile-quick-sheet .harness-tabs button {
+	min-height: 44px;
+	padding: var(--studio-space-s) var(--studio-space-m);
+	border: var(--studio-border-width) solid var(--studio-color-control-border);
+	border-radius: var(--studio-radius-control);
+	background: var(--studio-color-raised);
+	color: inherit;
+	font: inherit;
+}
+
+.mobile-quick-sheet .harness-tabs button[aria-pressed="true"],
+.mobile-quick-thinking button[aria-pressed="true"] {
+	border-color: var(--studio-color-accent);
+	background: var(--studio-color-accent-subtle);
+}
+
+.mobile-quick-sheet .harness-tabs button:disabled,
+.mobile-quick-thinking button:disabled { opacity: var(--studio-disabled-opacity); }
+
+.mobile-quick-quota {
+	margin: 0;
+	color: var(--studio-color-text-muted);
+	font-size: var(--studio-type-label);
+	overflow-wrap: anywhere;
+}
+
 .mobile-quick-context-value {
 	font-size: 1.4rem;
 }
