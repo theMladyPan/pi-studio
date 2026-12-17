@@ -360,7 +360,7 @@
   font-size: 1rem;
   line-height: 1.35;
 }
-.mc-mic, .mc-composer .mc-primary { min-height: 48px; }
+.mc-mic, .mc-composer .mc-primary, .mc-composer .mc-stop { min-height: 48px; }
 .mc-mic {
   flex: none;
   width: 48px;
@@ -390,6 +390,36 @@
 }
 .mc-composer :is(.mc-action-status, .mc-voice) { max-height: min(7rem, 24cqh); overflow: auto; overscroll-behavior: contain; }
 .mc-notice, .mc-submitted, .mc-review { color: var(--studio-color-text-muted); }
+.mc-notice { white-space: pre-wrap; }
+.mc-command-chips, .mc-command-list {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--studio-space-xs);
+}
+.mc-command-list:empty { display: none; }
+.mc-command-picker { max-width: 100%; color: var(--studio-color-text-muted); font-size: var(--studio-type-label); }
+.mc-command-picker summary { padding: var(--studio-space-xs); }
+.mc-command-picker select { max-width: 100%; }
+.mc-context-quota {
+  color: var(--studio-color-text-muted);
+  font-size: var(--studio-type-label);
+  overflow-wrap: anywhere;
+}
+.mc-pill[data-item-wheel] { cursor: pointer; user-select: none; -webkit-touch-callout: none; }
+.mc-pill[data-item-wheel]::after { content: " · Hold for actions"; }
+.mc-transcript {
+  box-sizing: border-box;
+  width: min(94%, 44rem);
+  max-height: 85%;
+  padding: var(--studio-space-m);
+  border: var(--studio-border-width) solid var(--studio-color-control-border);
+  border-radius: var(--studio-radius-panel);
+  background: var(--studio-color-panel);
+  color: var(--studio-color-text);
+}
+.mc-transcript::backdrop { background: var(--studio-color-scrim); }
+.mc-transcript-text { white-space: pre-wrap; overflow-wrap: anywhere; font: var(--studio-type-dense)/var(--studio-leading-code) var(--studio-font-mono); }
 .mc-submitted .mc-prose {
   max-height: 6rem;
   overflow: auto;
@@ -414,10 +444,10 @@
     align-items: end;
   }
   .mc-composer .mc-action-status { max-height: 48px; }
-  .mc-composer .mc-voice { grid-column: 1 / -1; }
+  .mc-composer :is(.mc-voice, .mc-context-quota) { grid-column: 1 / -1; }
 }
 
-.mc-composer .mc-primary[type="button"] {
+.mc-composer :is(.mc-primary[type="button"], .mc-stop) {
   background: var(--studio-color-danger-subtle);
   color: var(--studio-color-danger-text);
   border-color: currentColor;

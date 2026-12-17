@@ -1,6 +1,11 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
+import type { TestContext } from "node:test";
+// @ts-expect-error The served JavaScript module has no Node type declarations.
+import { mountQuick } from "../public/client/mobile/quick.js";
+// @ts-expect-error The served JavaScript module has no Node type declarations.
+import { mountConversation } from "../public/client/mobile/conversation.js";
 
 /**
  * The mobile picker's decisions, exercised.
@@ -14,6 +19,212 @@ import { test } from "node:test";
  * bar. Those are checked by eye and by the structural assertions at the foot of this file, and this file
  * says so rather than pretending otherwise.
  */
+
+class QuickElement extends EventTarget {
+	id = "quick-fixture";
+	className = "";
+	children: QuickElement[] = [];
+	classList = { add() {}, remove() {}, toggle() {} };
+	dataset: Record<string, string> = {};
+	style = { setProperty() {}, left: "", top: "" };
+	attributes = new Map<string, string>();
+	hidden = false;
+	disabled = false;
+	open = false;
+	textContent = "";
+	value = "";
+	placeholder = "";
+	parent?: QuickElement;
+	scrollHeight = 100;
+	clientHeight = 100;
+	scrollTop = 0;
+	get ownerDocument() { return Reflect.get(globalThis, "document"); }
+	get childElementCount() { return this.children.length; }
+	get firstElementChild() { return this.children[0]; }
+	get nextElementSibling(): QuickElement | undefined { return this.parent?.children[this.parent.children.indexOf(this) + 1]; }
+	append(...children: QuickElement[]) { for (const child of children) this.insertBefore(child, undefined); }
+	replaceChildren(...children: QuickElement[]) { this.children = []; this.append(...children); }
+	insertBefore(child: QuickElement, next: QuickElement | undefined) {
+		child.remove();
+		child.parent = this;
+		const at = next ? this.children.indexOf(next) : this.children.length;
+		this.children.splice(at, 0, child);
+	}
+	remove() {
+		if (this.parent) this.parent.children = this.parent.children.filter(child => child !== this);
+		this.parent = undefined;
+	}
+	setAttribute(name: string, value: string) { this.attributes.set(name, value); }
+	getAttribute(name: string) { return this.attributes.get(name); }
+	hasAttribute(name: string) { return this.attributes.has(name); }
+	focus() {}
+	showModal() { this.open = true; }
+	close() { this.open = false; }
+	getBoundingClientRect() { return { left: 0, right: 360, top: 0, bottom: 620, width: 360, height: 620 }; }
+	click() { this.dispatchEvent(Object.assign(new Event("click"), { detail: 0 })); }
+	find(match: (el: QuickElement) => boolean): QuickElement | undefined {
+		if (match(this)) return this;
+		for (const child of this.children) {
+			const hit = child.find(match);
+			if (hit) return hit;
+		}
+	}
+}
+
+function fakePage(t: TestContext, destroy?: () => void) {
+	if (destroy) t.after(destroy);
+	const window = new EventTarget();
+	const createElement = () => new QuickElement();
+	for (const [key, value] of Object.entries({
+		document: Object.assign(new EventTarget(), { createElement, createElementNS: createElement, defaultView: window }),
+		window, getComputedStyle: () => ({ getPropertyValue: () => "" }),
+		location: new URL("https://studio.test/"),
+		ResizeObserver: class { observe() {} disconnect() {} },
+	})) {
+		const before = Object.getOwnPropertyDescriptor(globalThis, key);
+		Object.defineProperty(globalThis, key, { configurable: true, value });
+		t.after(() => before ? Object.defineProperty(globalThis, key, before) : Reflect.deleteProperty(globalThis, key));
+	}
+}
+
+function quickFixture(t: TestContext) {
+	fakePage(t);
+	const launcher = new QuickElement();
+	const wheel = new QuickElement();
+	const sheet = new QuickElement();
+	const attached = t.mock.fn();
+	const pi = { id: "live", title: "Test", type: "sticky", status: "sent", harness: "pi", provider: "fixture",
+		model: "old", capabilities: { compact: false, images: false, thinkingLevels: ["high", "xhigh"] } };
+	const quota = { windows: [{ group: "Ultra", label: "weekly", window: "weekly", remainingPercent: 0 }] };
+	const request = t.mock.fn(async (path: string, { method, body }: { method: string; body: Record<string, unknown> }) => {
+		if (method === "POST") return { outcome: "ok", data: { card: { ...pi, ...body, thinking: body.level } } };
+		const url = new URL(path, "https://studio.test");
+		const agy = url.searchParams.get("harness") === "agy";
+		const data = url.pathname === "/usage" ? quota : agy
+			? { models: [{ provider: "agy", id: "fixture/new", name: "Fixture agy" }], trouble: "agy probe warning" }
+			: { models: [{ provider: "fixture", model: "new" }] };
+		return { outcome: "ok", data };
+	});
+	const quick = mountQuick({ launcher, wheel, sheet, inertRoots: [], workspace: "board", request,
+		navigate() {}, pickAttachments: attached });
+	t.after(() => quick.destroy());
+	const update = (card: Record<string, unknown> = pi) => quick.update({ kind: card.type === "sticky" ? "thread" : "card", id: card.id },
+		{ status: "fresh", cards: new Map([[card.id, card]]) });
+	const open = (id: string) => {
+		launcher.click();
+		wheel.find(el => el.dataset.tool === id && !el.hidden)!.click();
+	};
+	return { pi, quick, sheet, update, open, attached, request,
+		writes: () => request.mock.calls.map(call => call.arguments).filter(([, opts]) => opts.method === "POST") };
+}
+
+const afterReads = () => new Promise(resolve => setImmediate(resolve));
+
+test("Mobile Quick browses harnesses without saving; a model assigns all three fields", async (t) => {
+	const f = quickFixture(t);
+	f.update();
+	f.open("model");
+	const tabs = f.sheet.find(el => el.className === "harness-tabs")!;
+	assert.deepEqual(tabs?.children.map(el => el.textContent), ["Pi", "agy"]);
+	tabs.children[1].click();
+	await afterReads();
+	assert.deepEqual(f.writes(), []);
+	assert.ok(f.sheet.find(el => el.textContent === "Ultra weekly 0%"));
+	assert.ok(f.sheet.find(el => el.textContent === "agy probe warning"));
+	f.sheet.find(el => el.children[0]?.textContent === "Fixture agy")!.click();
+	await afterReads();
+	assert.deepEqual(f.writes().map(([path, opts]) => [path, opts.body]), [["/model", {
+		cardId: "live", threadOnly: true, harness: "agy", provider: "agy", model: "fixture/new",
+	}]]);
+});
+
+test("Mobile Quick locks the opposite harness while live model and Extra thinking remain available", async (t) => {
+	const f = quickFixture(t);
+	f.update({ ...f.pi, harnessLocked: true });
+	f.open("model");
+	await afterReads();
+	const tabs = f.sheet.find(el => el.className === "harness-tabs")!;
+	assert.deepEqual(tabs?.children.map(el => el.disabled), [false, true]);
+	tabs.children[1].click();
+	assert.equal(f.request.mock.calls.some(call => call.arguments[0].includes("harness=agy")), false);
+	f.sheet.find(el => el.children[0]?.textContent === "new")!.click();
+	await afterReads();
+	f.sheet.find(el => el.textContent === "Extra")!.click();
+	await afterReads();
+	assert.deepEqual(f.writes().map(([path, opts]) => [path, opts.body]), [
+		["/model", { cardId: "live", threadOnly: true, harness: "pi", provider: "fixture", model: "new" }],
+		["/thinking", { cardId: "live", threadOnly: true, level: "xhigh" }],
+	]);
+});
+
+test("Mobile Quick reads answersWith locks and gates compact independently of path attachments", async (t) => {
+	const f = quickFixture(t);
+	f.update({ ...f.pi, status: "answered", stats: { context: 5 } });
+	f.open("context");
+	assert.equal(f.sheet.find(el => el.textContent === "Compact")?.hidden, true);
+	f.quick.dismiss();
+	f.open("attach");
+	assert.equal(f.attached.mock.callCount(), 1);
+	f.update({ id: "note", type: "note", title: "Answer surface", answersWith: { ...f.pi, harness: "agy", harnessLocked: true } });
+	f.open("model");
+	await afterReads();
+	assert.deepEqual(f.sheet.find(el => el.className === "harness-tabs")?.children.map(el => el.disabled), [true, false]);
+});
+
+test("Mobile agy conversation queues next, keeps rejected drafts, and renders /usage text", async (t) => {
+	fakePage(t, () => conversation?.destroy());
+	const root = new QuickElement();
+	const card = { type: "sticky", id: "live", title: "Fixture", harness: "agy", provider: "agy", model: "fixture",
+		status: "sent", capabilities: { steer: "queue", images: false, quota: true, commandChips: false, transcript: false, duplicate: false } };
+	const quota = { windows: [{ label: "Ultra weekly", window: "weekly", remainingPercent: 70 }] };
+	const usageText = "Ultra: 70% remaining\nResets Friday";
+	let reject = true;
+	const request = t.mock.fn(async (path: string, _opts?: { body?: Record<string, unknown> }) => {
+		if (path.startsWith("/usage?")) return { outcome: "ok", data: quota };
+		if (path === "/command") return { outcome: "ok", data: { id: card.id, name: "usage", text: usageText, usage: quota } };
+		assert.equal(path, "/message");
+		return reject ? { outcome: "rejected", error: "Not sent" }
+			: { outcome: "ok", data: { id: card.id, turn: 1, disposition: "queued_next" } };
+	});
+	const conversation = mountConversation({ root, workspace: "board", request, navigate() {}, classicHref: "/classic" });
+	const route = { kind: "thread", id: card.id };
+	const update = () => conversation.update(route, { status: "fresh", cards: new Map([[card.id, card]]) });
+	update();
+	const form = root.find(el => el.className === "mc-composer")!;
+	const field = form.find(el => el.placeholder === "Message agy…")!;
+	assert.ok(field);
+	assert.equal(form.find(el => el.className === "mc-command-chips")?.hidden, true);
+	assert.equal(root.find(el => el.className === "mc-pill")?.dataset.itemWheel, undefined);
+	assert.ok(form.find(el => el.getAttribute("aria-label") === "Context window used"));
+	const submit = () => form.dispatchEvent(new Event("submit", { cancelable: true }));
+	const edit = (value: string) => { field.value = value; field.dispatchEvent(new Event("input")); };
+	const notice = form.find(el => el.className === "mc-notice")!;
+	edit("Follow up");
+	assert.ok(form.find(el => el.textContent === "Queue next"));
+	submit();
+	await afterReads();
+	assert.equal(field.value, "Follow up");
+	assert.equal(notice.textContent, "Not sent");
+	reject = false;
+	submit();
+	await afterReads();
+	assert.equal(field.value, "");
+	assert.equal(notice.textContent, "queued next");
+	assert.deepEqual(request.mock.calls.filter(call => call.arguments[0] === "/message").map(call => call.arguments[1]?.body), [
+		{ cardId: card.id, text: "Follow up", mode: "steer" }, { cardId: card.id, text: "Follow up", mode: "steer" },
+	]);
+	edit("/usage");
+	submit();
+	await afterReads();
+	assert.equal(notice.textContent, usageText);
+	assert.equal(form.find(el => el.className === "mc-context-quota")?.textContent, "Ultra weekly 70%");
+	card.harness = "pi";
+	Object.assign(card.capabilities, { commandChips: true, transcript: true, duplicate: true });
+	update();
+	assert.equal(field.placeholder, "Message Pi…");
+	assert.equal(form.find(el => el.className === "mc-command-chips")?.hidden, false);
+	assert.equal(root.find(el => el.className === "mc-pill")?.dataset.itemWheel, card.id);
+});
 
 const BOARD = new URL("../public/client/board.js", import.meta.url);
 const HTML = new URL("../public/index.html", import.meta.url);

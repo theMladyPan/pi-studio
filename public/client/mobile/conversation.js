@@ -3,8 +3,10 @@ import { createDictation } from "../dictation.js";
 import { htmlFrame } from "../html-card-frame.js";
 import { mountCardStickers } from "../card-stickers.js";
 import { renderMarkdown } from "../markdown.js";
+import { formatQuotaSummary, harnessLabel, usageUrl } from "../model-picker.js";
 import { createPlayback } from "./playback.js";
 import { mountBoardCardActions } from "./card-actions.js";
+import { mountItemWheel } from "./item-wheel.js";
 
 const ROUTES = new Set(["threads", "cards", "new-thread", "thread", "card"]);
 const STORAGE_PREFIX = "pi-studio.mobile.conversation.v1:";
@@ -13,6 +15,8 @@ const SEND_UNKNOWN = "Send not confirmed. Check the conversation before sending 
 const CREATE_UNKNOWN = "Creation not confirmed. Check Threads before creating another thread.";
 const ANSWER_UNKNOWN = "Answer not confirmed. Check the question before answering again.";
 const MAX_ATTACHMENTS = 10;
+const MAX_COMMAND_CHIPS = 5;
+const labelFor = (card) => harnessLabel(card?.answersWith?.harness ?? card?.harness ?? "pi");
 const isThread = (card) => card?.type === "sticky";
 const needsAnswer = (card) => card.type === "question" && card.status === "open";
 const titleOf = (card) => card.title || (isThread(card) ? "Untitled thread" : "Untitled card");
@@ -109,6 +113,7 @@ function rowFor(card, sub, warm = false) {
 
 function replyParts(card) {
   const parts = [];
+  const label = labelFor(card);
   turnsOf(card).forEach((turn, index) => {
     const key = `${index}:${turn.at ?? ""}`;
     const add = (suffix, speaker, body, listen = false, hint = "") => {
@@ -120,13 +125,13 @@ function replyParts(card) {
     const timeline = turn.timeline?.filter((entry) => entry?.text && (entry.kind === "assistant" || entry.kind === "steer"));
     if (timeline?.length) {
       const final = timeline.findLastIndex((entry) => entry.kind === "assistant" && !entry.interim);
-      timeline.forEach((entry, at) => add(`timeline:${at}`, entry.kind === "steer" ? "You · steer" : entry.interim ? "Pi · progress" : "Pi",
+      timeline.forEach((entry, at) => add(`timeline:${at}`, entry.kind === "steer" ? "You · steer" : entry.interim ? `${label} · progress` : label,
         entry.text, settled && at === final && entry.text === turn.reply));
-      if (timeline[final]?.text !== turn.reply) add("reply", "Pi", turn.reply, settled);
+      if (timeline[final]?.text !== turn.reply) add("reply", label, turn.reply, settled);
     } else {
       turn.steers?.forEach((entry, at) => add(`steer:${at}`, "You · steer", entry.text));
-      turn.interim?.forEach((note, at) => add(`progress:${at}`, "Pi · progress", note));
-      add("reply", "Pi", turn.reply, settled);
+      turn.interim?.forEach((note, at) => add(`progress:${at}`, `${label} · progress`, note));
+      add("reply", label, turn.reply, settled);
     }
   });
   return parts;
@@ -187,6 +192,7 @@ export function mountConversation({ root, workspace, request, navigate, classicH
         text: typeof value.text === "string" ? value.text : "",
         title: typeof value.title === "string" ? value.title : "",
         attachments: Array.isArray(value.attachments) ? value.attachments.filter(isAttachment).slice(0, MAX_ATTACHMENTS) : [],
+        commands: Array.isArray(value.commands) ? value.commands.filter(name => typeof name === "string").slice(0, MAX_COMMAND_CHIPS) : [],
         uncertain: typeof value.uncertain?.text === "string" ? { text: value.uncertain.text } : null,
         created: typeof value.created === "string" ? value.created : "",
         answered: value.answered === true,
@@ -200,7 +206,7 @@ export function mountConversation({ root, workspace, request, navigate, classicH
   }
 
   function hasDrafts() {
-    return uploads.size > 0 || Array.from(slots.values()).some((slot) => slot.text?.trim() || slot.title?.trim() || slot.attachments?.length);
+    return uploads.size > 0 || Array.from(slots.values()).some((slot) => slot.text?.trim() || slot.title?.trim() || slot.attachments?.length || slot.commands?.length);
   }
 
   function beforeUnload(event) {
@@ -213,8 +219,9 @@ export function mountConversation({ root, workspace, request, navigate, classicH
   function persist() {
     window[hasDrafts() ? "addEventListener" : "removeEventListener"]("beforeunload", beforeUnload);
     try {
-      const saved = Array.from(slots, ([key, { text, title, attachments, uncertain, created, answered, pending }]) =>
-        [key, { text, title, attachments: attachments?.length ? attachments : undefined, uncertain: pending ?? uncertain, created, answered }]);
+      const saved = Array.from(slots, ([key, { text, title, attachments, commands, uncertain, created, answered, pending }]) =>
+        [key, { text, title, attachments: attachments?.length ? attachments : undefined,
+          commands: commands?.length ? commands : undefined, uncertain: pending ?? uncertain, created, answered }]);
       const kept = saved.filter(([, slot]) => Object.values(slot).some(Boolean));
       if (kept.length) sessionStorage.setItem(storageKey, JSON.stringify(Object.fromEntries(kept)));
       else sessionStorage.removeItem(storageKey);
@@ -400,7 +407,9 @@ export function mountConversation({ root, workspace, request, navigate, classicH
     const details = el("details", "mc-submitted");
     const original = el("p", "mc-prose");
     details.append(el("summary", "", "Previously submitted"), original);
-    panel.append(status, details, review);
+    panel.append(status);
+    if (v.chips) panel.append(v.chips);
+    panel.append(details, review);
     if (v.attachmentPanel) panel.append(v.attachmentPanel);
     host.append(panel);
     return (notice) => {
@@ -411,7 +420,8 @@ export function mountConversation({ root, workspace, request, navigate, classicH
       checkbox.checked = Boolean(slot.reviewed);
       text(original, slot.uncertain?.text ?? "");
       details.hidden = !original.textContent;
-      panel.hidden = status.hidden && review.hidden && details.hidden && (!v.attachmentPanel || v.attachmentPanel.hidden);
+      panel.hidden = status.hidden && review.hidden && details.hidden && (!v.attachmentPanel || v.attachmentPanel.hidden)
+        && (!v.chips || v.chips.hidden);
     };
   }
 
@@ -511,7 +521,7 @@ export function mountConversation({ root, workspace, request, navigate, classicH
     v.field = el("textarea", "studio-control");
     v.field.value = v.slot.text ?? "";
     v.field.rows = 2;
-    v.field.placeholder = isNew ? "Draft your first message…" : "Message Pi…";
+    if (isNew) v.field.placeholder = "Draft your first message…";
     v.field.setAttribute("aria-label", "Message draft");
     v.field.addEventListener("input", () => editDraft(v));
     v.field.addEventListener("compositionstart", () => {
@@ -536,20 +546,27 @@ export function mountConversation({ root, workspace, request, navigate, classicH
     v.submit.addEventListener("click", () => {
       if (v.submit.type === "button") void stop(v);
     });
+    v.stop = button("Stop", () => void stop(v), "mc-control mc-stop");
+    v.stop.hidden = true;
     v.submit.addEventListener("pointerdown", (event) => {
       if (document.activeElement === v.field) event.preventDefault();
     });
     v.voice = el("p", "mc-muted mc-voice");
     v.voice.setAttribute("role", "status");
-    if (!isNew) addAttachmentControls(v, form);
+    if (!isNew) {
+      addAttachmentControls(v, form);
+      addCommandChips(v);
+    }
     v.actionStatus = addActionStatus(form, v, isNew ? CREATE_UNKNOWN : SEND_UNKNOWN, isNew
       ? "I checked Threads. Creating again could make a duplicate thread."
       : "I checked the conversation. Sending again could duplicate the message.", true);
-    row.append(v.field, v.mic, v.submit);
+    row.append(v.field, v.mic, v.submit, v.stop);
+    v.quota = el("p", "mc-context-quota");
+    v.quota.hidden = true;
     v.contextMeter = el("progress", "mc-context-meter");
     v.contextMeter.setAttribute("aria-label", "Context window used");
     v.contextMeter.hidden = true;
-    form.append(row, v.voice, v.contextMeter);
+    form.append(row, v.voice, v.quota, v.contextMeter);
     form.addEventListener("submit", (event) => {
       event.preventDefault();
       if (view !== v || v.submit.type !== "submit" || v.submit.disabled || !fresh() || v.composing || v.composingTitle || dictation.owns(v)) return;
@@ -557,6 +574,75 @@ export function mountConversation({ root, workspace, request, navigate, classicH
       else send(v);
     });
     return form;
+  }
+
+  function addCommandChips(v) {
+    v.chips = el("div", "mc-command-chips");
+    v.chipList = el("div", "mc-command-list");
+    v.chipPicker = el("details", "mc-command-picker");
+    v.chipChoices = el("select", "studio-control");
+    v.chipChoices.setAttribute("aria-label", "Choose a command to attach");
+    v.chipNote = el("p", "mc-muted");
+    v.chipPicker.append(el("summary", "", "Attach command"), v.chipChoices, v.chipNote);
+    v.chips.append(v.chipList, v.chipPicker);
+    v.chipPicker.addEventListener("toggle", async () => {
+      if (!v.chipPicker.open || view !== v || !fresh() || !thread(v.route.id)?.capabilities?.commandChips) return;
+      v.chipChoices.replaceChildren(new Option("Choose a command…", ""));
+      text(v.chipNote, "Loading commands…");
+      const result = await request("/commands", { query: { cardId: v.route.id } });
+      if (view !== v || !thread(v.route.id)?.capabilities?.commandChips) return;
+      const rows = result.data?.commands?.filter(command => command.source !== "studio") ?? [];
+      const options = rows.map(({ name }) => new Option(`/${name}`, name));
+      v.chipChoices.replaceChildren(new Option("Choose a command…", ""), ...options);
+      text(v.chipNote, result.error || result.data?.trouble || (rows.length ? "" : "No commands available."));
+    });
+    v.chipChoices.addEventListener("change", () => {
+      const name = v.chipChoices.value;
+      const commands = v.slot.commands ??= [];
+      if (view !== v || v.chipChoices.disabled || !thread(v.route.id)?.capabilities?.commandChips || !name ||
+          commands.includes(name) || commands.length >= MAX_COMMAND_CHIPS) return;
+      commands.push(name);
+      v.chipPicker.open = false;
+      persist();
+      paintComposer(v);
+    });
+  }
+
+  function paintCommandChips(v, target, blocked) {
+    if (!v.chips) return;
+    const supported = target?.capabilities?.commandChips === true;
+    v.chips.hidden = !supported || !canMessage(target);
+    if (v.chips.hidden) {
+      v.chipPicker.open = false;
+      return;
+    }
+    const commands = v.slot.commands ?? [];
+    v.chipChoices.disabled = Boolean(blocked || commands.length >= MAX_COMMAND_CHIPS);
+    v.chipPicker.hidden = commands.length >= MAX_COMMAND_CHIPS;
+    keyed(v.chipList, commands.map(name => ({ key: name })), ({ key }) => button(`× /${key}`, () => {
+      if (v.slot.pending || !thread(v.route.id)?.capabilities?.commandChips) return;
+      v.slot.commands = v.slot.commands.filter(name => name !== key);
+      persist();
+      paintComposer(v);
+    }), chip => { chip.disabled = Boolean(v.slot.pending); });
+  }
+
+  function paintQuota(v, target) {
+    const show = target?.harness === "agy" && target.capabilities?.quota;
+    v.quota.hidden = !show;
+    if (!show) {
+      v.quotaRead?.abort();
+      v.quotaRead = null;
+      return;
+    }
+    if (!fresh() || v.quotaRead) return;
+    const controller = v.quotaRead = new AbortController();
+    text(v.quota, "Loading agy quota…");
+    void request(usageUrl({ harness: "agy" }), { signal: controller.signal }).then(result => {
+      if (view !== v || controller.signal.aborted) return;
+      text(v.quota, result.outcome === "ok" ? formatQuotaSummary(result.data) || "No agy quota reported."
+        : result.error || "Could not load agy quota.");
+    });
   }
 
   function paintComposer(v) {
@@ -576,17 +662,29 @@ export function mountConversation({ root, workspace, request, navigate, classicH
       if (!v.contextMeter.hasAttribute("value") || v.contextMeter.value !== amount) v.contextMeter.value = amount;
     }
     v.composer.hidden = !isNew && !target;
+    if (!isNew) v.field.placeholder = `Message ${labelFor(target)}…`;
+    paintQuota(v, target);
     v.field.readOnly = !writable && !v.composing;
     v.mic.hidden = !writable || !dictation.available || !(recording || board?.meta?.dictationAvailable === true);
     v.mic.disabled = !recording && !canDictate(v);
     const running = target?.status === "sent";
     if (!running && slot.stopRequested === "sent") slot.stopRequested = null;
     const working = fresh() && running;
-    v.submit.type = running ? "button" : "submit";
-    v.submit.disabled = running ? !working || Boolean(slot.stopRequested) : Boolean(blocked || (!isNew && (!model || !(slot.text?.trim() || slot.attachments?.length))));
-    text(v.submit, running ? (slot.stopRequested ? "Stopping…" : "Stop") : slot.pending ? (isNew ? "Creating…" : "Sending…") : isNew ? "Create" : "Send");
+    const ready = Boolean(slot.text?.trim() || slot.attachments?.length || (target?.capabilities?.commandChips && slot.commands?.length));
+    const usage = isUsage(target, slot.text);
+    const followup = running && (ready || slot.pending) && (model || usage) && target.capabilities?.steer === "queue";
+    const stopOnly = running && !followup;
+    const stopLabel = slot.stopRequested ? "Stopping…" : "Stop";
+    v.submit.type = stopOnly ? "button" : "submit";
+    v.submit.disabled = stopOnly ? !working || Boolean(slot.stopRequested) : Boolean(blocked || (!isNew && ((!model && !usage) || !ready)));
+    v.stop.hidden = !followup;
+    v.stop.disabled = !working || Boolean(slot.stopRequested);
+    text(v.stop, stopLabel);
+    text(v.submit, stopOnly ? stopLabel : slot.pending ? (isNew ? "Creating…" : "Sending…") : isNew ? "Create"
+      : usage ? "Run" : followup ? "Queue next" : "Send");
+    paintCommandChips(v, target, blocked);
     if (v.attachmentPanel) paintAttachments(v);
-    v.actionStatus(target && !canMessage(target) ? "This thread has ended." : fresh() && !isNew && !model && !running ? "Choose a model in Quick before sending." : "");
+    v.actionStatus(target && !canMessage(target) ? "This thread has ended." : fresh() && !isNew && !model && !usage && !running ? "Choose a model in Quick before sending." : "");
   }
 
   async function stop(v) {
@@ -610,22 +708,48 @@ export function mountConversation({ root, workspace, request, navigate, classicH
     if (view?.slot === slot) paintComposer(view);
   }
 
+  function isUsage(target, draft) {
+    return target?.harness === "agy" && target.capabilities?.quota && /^\/usage(?:\s|$)/.test(draft?.trim() ?? "");
+  }
+
   function send(v) {
     const target = thread(v.route.id);
     const { slot } = v;
+    if (!canMessage(target)) return;
     const draft = slot.text;
-    const message = draftMessage(draft, slot.attachments);
-    if (!canMessage(target) || !target.provider || !target.model || !message.trim()) return;
     const revision = slot.revision;
-    // /message receives plain prose (including leading slash or bang).
-    void write(v, "/message", { cardId: target.id, text: message.trim() }, { text: message }, (data) => {
-      if (data?.id !== target.id || !Number.isInteger(data.turn) || data.turn < 0) return false;
-      slot.attachments = [];
-      slot.attachmentNotice = "";
+    const clearDraft = () => {
       if (slot.text === draft && slot.revision === revision && !(view?.slot === slot && view.composing)) {
         slot.text = "";
         if (view?.slot === slot) view.field.value = "";
       }
+    };
+    if (isUsage(target, draft)) {
+      void write(v, "/command", { cardId: target.id, name: "usage", args: draft.trim().slice(6).trim() }, { text: draft }, data => {
+        if (data?.id !== target.id || data.name !== "usage" || typeof data.text !== "string") return false;
+        slot.notice = data.text;
+        if (view?.slot === slot && data.usage) {
+          view.quotaRead?.abort();
+          view.quotaRead ??= new AbortController();
+          text(view.quota, formatQuotaSummary(data.usage) || "No agy quota reported.");
+        }
+        clearDraft();
+      });
+      return;
+    }
+    const message = draftMessage(draft, slot.attachments).trim();
+    const commands = target.capabilities?.commandChips ? slot.commands ?? [] : [];
+    if (!target.provider || !target.model || !(message || commands.length)) return;
+    const steer = target.status === "sent" && target.capabilities?.steer === "queue";
+    const body = { cardId: target.id, text: message, ...(steer ? { mode: "steer" } : {}), ...(commands.length ? { commands } : {}) };
+    void write(v, "/message", body, { text: [message, ...commands.map(name => `/${name}`)].filter(Boolean).join("\n") }, (data) => {
+      if (data?.id !== target.id || !Number.isInteger(data.turn) || data.turn < 0) return false;
+      if (data.disposition === "queued_next") slot.notice = "queued next";
+      else if (data.disposition === "steered") slot.notice = "Steered";
+      slot.attachments = [];
+      if (commands.length) slot.commands = [];
+      slot.attachmentNotice = "";
+      clearDraft();
     });
   }
 
@@ -850,10 +974,12 @@ export function mountConversation({ root, workspace, request, navigate, classicH
       row.listen = button("Listen", () => {
         if (view === v && !document.hidden && !dictation.owns(v) && !row.listen.hidden) playback.toggle(row, row.source);
       });
-      row.append(el("p", "mc-speaker", part.speaker), row.body, row.hint, row.listen, row.voice);
+      row.speaker = el("p", "mc-speaker");
+      row.append(row.speaker, row.body, row.hint, row.listen, row.voice);
       return row;
     }, (row, part) => {
       row.source = part.body;
+      text(row.speaker, part.speaker);
       paintMarkdown(row.body, part.body);
       text(row.hint, part.hint);
       row.listen.hidden = !part.listen;
@@ -866,7 +992,7 @@ export function mountConversation({ root, workspace, request, navigate, classicH
 
   function addRecovery(v) {
     const recovery = v.recovery = el("section", "mc-recovery");
-    const notice = v.recoveryNotice = el("p", "mc-muted", "A previous send may have reached Pi.");
+    const notice = v.recoveryNotice = el("p", "mc-muted", "A previous send may have reached the agent.");
     const status = el("p", "mc-muted");
     status.setAttribute("role", "status");
     function copy(label) {
@@ -945,6 +1071,79 @@ export function mountConversation({ root, workspace, request, navigate, classicH
     if (view.reading) return view.restoreOffset ?? view.scrollTop;
   }
 
+  function mountThreadActions(v, node) {
+    const notice = el("p", "mc-muted");
+    notice.setAttribute("role", "status");
+    v.detail.append(notice);
+    let dialog;
+    let transcript;
+    let transcriptRead;
+    let duplicating = false;
+    function allowed(capability) {
+      return view === v && fresh() && thread(v.route.id)?.capabilities?.[capability] === true;
+    }
+    function tell(message) {
+      text(notice, message);
+      notice.hidden = !message;
+    }
+    tell("");
+    async function readTranscript() {
+      if (!allowed("transcript")) return;
+      if (!dialog) {
+        dialog = el("dialog", "mc-transcript");
+        transcript = el("pre", "mc-transcript-text");
+        dialog.append(el("h2", "", "Transcript"), button("Close", () => dialog.close()), transcript);
+        dialog.addEventListener("close", () => { if (!dialog.open) transcriptRead?.abort(); });
+        v.detail.append(dialog);
+      }
+      transcriptRead?.abort();
+      const controller = transcriptRead = new AbortController();
+      text(transcript, "Loading transcript…");
+      dialog.showModal();
+      const result = await request(`/transcript/${encodeURIComponent(v.route.id)}`, { signal: controller.signal });
+      if (controller.signal.aborted || !allowed("transcript") || !dialog.open) return;
+      const entries = result.data?.entries;
+      text(transcript, Array.isArray(entries) ? entries.map(({ kind, text }) =>
+        kind === "image" ? "[Image]" : `${kind}: ${text}`).join("\n\n") || "No transcript entries."
+        : result.error || "Could not read the transcript.");
+    }
+    async function duplicate() {
+      if (!allowed("duplicate") || duplicating) return;
+      duplicating = true;
+      tell("Duplicating conversation…");
+      const result = await request("/duplicate", { method: "POST", body: { cardId: v.route.id } });
+      duplicating = false;
+      if (view !== v) return;
+      if (result.outcome === "ok" && result.data?.cardId) navigate({ kind: "thread", id: result.data.cardId });
+      else tell(result.error || "Duplication not confirmed. Check the board before trying again.");
+    }
+    const wheel = mountItemWheel({
+      root: node, notify: tell,
+      allowHold: (_, row) => row === v.badge,
+      actionsFor: row => row !== v.badge ? [] : [
+        ...(allowed("transcript") ? [{ label: "Transcript", run: readTranscript }] : []),
+        ...(allowed("duplicate") && !duplicating ? [{ label: "Duplicate conversation", run: duplicate }] : []),
+      ],
+    });
+    v.paintThreadActions = () => {
+      const canRead = allowed("transcript");
+      const canDuplicate = allowed("duplicate");
+      if (canRead || canDuplicate) {
+        v.badge.dataset.itemWheel = v.route.id;
+        v.badge.title = "Hold for thread actions";
+      } else {
+        delete v.badge.dataset.itemWheel;
+        v.badge.title = "";
+        wheel.dismiss();
+      }
+      if (!canRead && dialog?.open) dialog.close();
+    };
+    v.destroyThreadActions = () => {
+      transcriptRead?.abort();
+      wheel.destroy();
+    };
+  }
+
   function paintThread(v, cards) {
     const card = thread(v.route.id);
     readPosition(v);
@@ -952,16 +1151,18 @@ export function mountConversation({ root, workspace, request, navigate, classicH
     v.threadReady = Boolean(card);
     paintMissing(v, !card);
     v.controls.hidden = !card;
+    v.paintThreadActions();
     if (!card) v.dots.hidden = true;
     if (card) {
       text(v.head.title, titleOf(card));
       paintStickers(v, card);
-      text(v.head.sub, [card.provider && card.model ? `${card.provider}/${card.model}` : "No model assigned", card.role || card.mode].filter(Boolean).join(" · "));
+      text(v.head.sub, [labelFor(card), card.provider && card.model ? `${card.provider}/${card.model}` : "No model assigned", card.role || card.mode].filter(Boolean).join(" · "));
       text(v.badge, threadState(card));
       paintMessages(v, card);
       // A sent turn can still be waiting on the provider. Only live work in this thread gets dots.
       const active = fresh() && card.status === "sent" && [...(board.activity?.values() ?? [])].some((row) =>
         row.thread?.id === card.id && row.status === "running" && (row.kind === "thinking" || row.kind === "tool"));
+      v.dots.setAttribute("aria-label", `${labelFor(card)} is working`);
       v.dots.hidden = !active;
       v.empty.hidden = active || Boolean(v.messages.childElementCount);
       paintGroups(v.groups, [{ key: "related", label: "Thread cards", rows: cards.filter((item) => !isThread(item) && ownerOf(item)?.id === card.id).map(cardRow) }]);
@@ -1125,6 +1326,7 @@ export function mountConversation({ root, workspace, request, navigate, classicH
         v.jump.hidden = true;
         v.controls.append(v.jump, addComposer(v));
         node.append(v.controls);
+        mountThreadActions(v, node);
         const reconcile = () => { readPosition(v); syncLatest(v); };
         scroll.addEventListener("scroll", reconcile);
         v.resize = new ResizeObserver(reconcile);
@@ -1149,7 +1351,6 @@ export function mountConversation({ root, workspace, request, navigate, classicH
         v.dots = el("div", "mc-bubble mc-pi mc-typing-dots");
         v.dots.hidden = true;
         v.dots.setAttribute("role", "img");
-        v.dots.setAttribute("aria-label", "Pi is working");
         v.dots.append(...Array.from({ length: 3 }, () => el("span", "")));
         v.detail.append(v.dots);
       }
@@ -1188,6 +1389,8 @@ export function mountConversation({ root, workspace, request, navigate, classicH
       if (fresh()) sawSnapshot = true;
       if (changedRoute || signedOut) {
         view?.cardActions?.destroy();
+        view?.destroyThreadActions?.();
+        view?.quotaRead?.abort();
         stickers.dismiss();
         stopVoice();
         view?.resize?.disconnect();
@@ -1200,6 +1403,8 @@ export function mountConversation({ root, workspace, request, navigate, classicH
       if (destroyed) return;
       destroyed = true;
       view?.cardActions?.destroy();
+      view?.destroyThreadActions?.();
+      view?.quotaRead?.abort();
       stickers.destroy();
       stopVoice();
       view?.resize?.disconnect();
