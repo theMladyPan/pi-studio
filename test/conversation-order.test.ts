@@ -409,8 +409,11 @@ function loadClient() {
 	const source = readFileSync(BOARD, "utf8");
 	const start = source.indexOf("function paintInterim(");
 	const end = source.indexOf("function stickyBody(");
+	const changedStart = source.indexOf("function cardChanged(");
+	const changedEnd = source.indexOf("function markUpdated(");
 	assert.ok(start >= 0 && end > start, "the turn paint block is marked off in public/client/board.js");
-	const block = source.slice(start, end);
+	assert.ok(changedStart >= 0 && changedEnd > changedStart, "cardChanged is marked off in public/client/board.js");
+	const block = `${source.slice(start, end)}\n${source.slice(changedStart, changedEnd)}`;
 	const el = (tag: string, cls?: string) => {
 		const node = new Element(tag);
 		if (cls) node.className = cls;
@@ -443,7 +446,7 @@ function loadClient() {
 		"requestAnimationFrame",
 		"cancelAnimationFrame",
 		"ResizeObserver",
-		`${block}\nreturn { turnNode, paintAnswer, turnShape, paintThread };`,
+		`${block}\nreturn { turnNode, paintAnswer, turnShape, paintThread, cardChanged };`,
 	)(
 		el,
 		renderMarkdown,
@@ -457,6 +460,7 @@ function loadClient() {
 		paintAnswer: (wrap: Element, turn: any) => void;
 		turnShape: (turn: any) => string;
 		paintThread: (entry: any, data: any) => void;
+		cardChanged: (before: any, after: any) => boolean;
 	};
 	return core;
 }
@@ -643,17 +647,30 @@ test("the composer omits the queue/steer mode toggle button", () => {
 });
 
 test("queued controls adapt to queue-next steering on agy threads", () => {
-	const { turnNode } = loadClient();
+	const { turnNode, cardChanged } = loadClient();
 	const entry = { id: "t-agy", data: { capabilities: { steer: "queue" } } };
-	const ordinary = turnNode(entry, { text: "ordinary", status: "queued", mode: "queue", streaming: false }, 1);
+	const ordinaryTurn = { text: "ordinary", status: "queued", mode: "queue", streaming: false };
+	const promotedTurn = { text: "ordinary", status: "queued", mode: "steer", streaming: false };
+	const ordinary = turnNode(entry, ordinaryTurn, 1);
 	assert.deepEqual(
 		ordinary.querySelector(".turn-acts")?.children.map((child: any) => child.textContent),
 		["queue next", "edit", "\u00d7"],
 	);
-	const promoted = turnNode(entry, { text: "next up", status: "queued", mode: "steer", streaming: false }, 2);
+	assert.equal(ordinary.querySelector(".turn-label"), null);
+	const promoted = turnNode(entry, promotedTurn, 2);
 	assert.deepEqual(
 		promoted.querySelector(".turn-acts")?.children.map((child: any) => child.textContent),
 		["edit", "\u00d7"],
+	);
+	assert.equal(promoted.querySelector(".queued-next")?.textContent, "queued next");
+	const promotedWithError = turnNode(entry, { ...promotedTurn, error: "retrying" }, 2);
+	assert.equal(promotedWithError.querySelector(".queued-next")?.textContent, "queued next \u00b7 retrying");
+	const card = { id: "t-agy", status: "sent", mode: "queue", turns: [ordinaryTurn] };
+	assert.equal(cardChanged(card, { ...card, turns: [{ ...ordinaryTurn }] }), false);
+	assert.equal(
+		cardChanged(card, { ...card, turns: [promotedTurn] }),
+		true,
+		"promoting an agy queued turn to steer must trigger a card repaint",
 	);
 });
 
