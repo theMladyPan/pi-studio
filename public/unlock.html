@@ -7,8 +7,8 @@
 <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
 <link rel="stylesheet" href="/client/styles/tokens.css" />
 <link rel="stylesheet" href="/client/styles/primitives.css" />
+<script type="module">import { watchTheme } from "/client/theme.js"; watchTheme();</script>
 <style>
-  :root { color-scheme: dark; }
   body { margin: 0; min-height: 100vh; display: grid; place-items: center; font: var(--studio-type-title)/var(--studio-leading-ui) var(--studio-font-ui); background: var(--studio-color-page); color: var(--studio-color-text); }
   main { width: min(92vw, 340px); padding: 28px var(--studio-space-xl); }
   h1 { font-size: 20px; margin: 0 0 var(--studio-space-l); }

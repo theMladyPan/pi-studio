@@ -8,7 +8,7 @@
  */
 import { randomUUID } from "node:crypto";
 import { SPAWN_ABORT_GRACE_MS, SPAWN_REPLY_CHARS } from "../limits.ts";
-import { prompt } from "./run.ts";
+import { cancelThread, prompt } from "./run.ts";
 import { whenFinished, whenStats } from "../waiters.ts";
 
 
@@ -33,12 +33,7 @@ export async function runSpawn(board, thread, task, limits, kill) {
 		// and this flag is what still says the run was cut.
 		thread.timedOut = true;
 		// Abort first: a child that is only asked to stop still reports what it had.
-		thread.abortWanted = true;
-		try {
-			board.children.get(thread.id)?.stdin?.write(`${JSON.stringify({ id: randomUUID(), type: "abort" })}\n`);
-		} catch {
-			// A child already gone has nothing to abort.
-		}
+		void cancelThread(board, thread);
 		killTimer = setTimeout(() => {
 			kill(board, thread);
 		}, SPAWN_ABORT_GRACE_MS);
@@ -62,7 +57,7 @@ export async function runSpawn(board, thread, task, limits, kill) {
 	const turns = thread.runTurns ?? 0;
 	// What the run spent is only known to the child, so it is asked, and the answer is waited for.
 	const child = board.children.get(thread.id);
-	if (child?.stdin?.writable) {
+	if (thread.harness !== "agy" && child?.stdin?.writable) {
 		try {
 			child.stdin.write(`${JSON.stringify({ id: randomUUID(), type: "get_session_stats" })}\n`);
 			await whenStats(thread);

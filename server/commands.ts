@@ -11,6 +11,9 @@
 import { spawn } from "node:child_process";
 import { extensionsFor, piCli } from "./child/argv.ts";
 import { lastLine } from "./child/describe.ts";
+import { threadCommands } from "./child/run.ts";
+import { workdirOf } from "./worktrees/make.ts";
+import type { Harness } from "./types.ts";
 
 /**
  * One command pi will run when its name is sent as `/name args`. `path` is where pi keeps the file behind
@@ -178,6 +181,23 @@ function readCommands(held: unknown): SlashCommand[] {
 
 
 export const RELOAD_COMMAND = "reload";
+export const COMPACT_COMMAND = "compact";
+export const USAGE_COMMAND = "usage";
+
+/** Agy pushes its commands from an open session. Listing them does not open one. */
+export function commandListForThread(
+	board: BoardLike & { folder: string }, thread: { harness?: Harness; worktree?: { path?: string } } | undefined, fresh = false,
+): Promise<CommandList> {
+	if (thread?.harness !== "agy") return commandList(board, thread ? workdirOf(board, thread) : board.folder, fresh);
+	const local = [
+		{ name: COMPACT_COMMAND, description: "Compact the thread's context", source: "studio", scope: "", path: "" },
+		{ name: USAGE_COMMAND, description: "Refresh agy account quota", source: "studio", scope: "", path: "" },
+	];
+	const advertised = threadCommands(thread)
+		.filter(({ name }) => NAME.test(name) && name !== RELOAD_COMMAND && !local.some(one => one.name === name))
+		.map(({ name, description }) => ({ name, description, source: "agy", scope: "", path: "" }));
+	return Promise.resolve({ commands: [...local, ...advertised], trouble: "" });
+}
 
 /** The list as the menu reads it: the fields a row draws, with nothing of where pi keeps the file. */
 export function forMenu(commands: SlashCommand[], inThread = false): Omit<SlashCommand, "path">[] {

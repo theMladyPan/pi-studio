@@ -6,9 +6,7 @@ import { test } from "node:test";
  *
  * `public/client/terminal-drawer.js` reads six elements of the board's page and one listener on
  * `window`, so a stand-in carrying exactly that much answers it. The terminal library is absent
- * here, so opening the drawer stops at "the terminal library did not load" and never touches a
- * socket — which is what this covers: the bar's name, the roll up and down, and the no-folder
- * board that says so instead of connecting.
+ * until a test supplies it. The page stub also simulates loading the on-demand assets.
  */
 
 /** One element as far as the drawer touches it: its text, its classes, its attributes and its listeners. */
@@ -75,6 +73,7 @@ function standInPage(): Page {
 	Object.assign(globalThis, {
 		document: {
 			body,
+			head: { append: (asset: { onload: () => void }) => queueMicrotask(asset.onload) },
 			activeElement: null,
 			documentElement: { style: { setProperty: (name: string, value: string) => void style.set(name, value) } },
 			getElementById: (id: string) => elements.get(id) ?? null,
@@ -272,6 +271,7 @@ test("a shell that ends rolls the drawer down, and the next roll up opens a new 
 		const drawer = await drawerFor("b08b6688eaf9");
 		drawer.open();
 		assert.equal(drawer.isOpen(), true);
+		await new Promise(setImmediate);
 		assert.equal(FakeWebSocket.instances.length, 1, "the first roll up connects");
 		const socket = FakeWebSocket.instances[0];
 		socket.fire("open");
@@ -307,6 +307,7 @@ test("a shell that could not start keeps the drawer up with its reason", async (
 		const drawer = await drawerFor("b08b6688eaf9");
 		drawer.open();
 		assert.equal(drawer.isOpen(), true);
+		await new Promise(setImmediate);
 		const socket = FakeWebSocket.instances[0];
 		socket.fire("open");
 

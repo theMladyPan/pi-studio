@@ -16,23 +16,31 @@
        between the shelf and the settings page. -->
   <header class="masthead">
     <div class="brand">
+      <img class="brand-logo" src="/favicon.svg" alt="" width="20" height="20" aria-hidden="true" />
       <span class="brand-title">pi-studio</span>
       <span class="brand-sep" id="mastheadSep">·</span>
       <span class="brand-summary" id="mastheadContext"></span>
     </div>
 
-    <!-- Shown on the settings page: one click, Esc or Alt+M returns to the shelf. -->
-    <button type="button" class="masthead-nav-btn is-back" id="backToShelfBtn" hidden
-            title="Return to the workspaces shelf (Esc or Alt+M)">
-      <span class="glyph" aria-hidden="true">←</span>
-      <span>back to workspaces</span>
-    </button>
+    <div class="masthead-actions">
+      <button type="button" class="masthead-nav-btn masthead-theme-btn" id="themeBtn" title="Theme: System" aria-label="Theme: System">
+        <span data-theme-icon aria-hidden="true">◐</span>
+        <span data-theme-text>auto</span>
+      </button>
 
-    <!-- Shown on the shelf: the door to the page that renders /settings/defaults. -->
-    <button type="button" class="masthead-nav-btn" id="openSettingsBtn" hidden
-            title="What a new board starts with (Alt+M)">
-      <span class="glyph">settings →</span>
-    </button>
+      <!-- Shown on the settings page: one click, Esc or Alt+M returns to the shelf. -->
+      <button type="button" class="masthead-nav-btn is-back" id="backToShelfBtn" hidden
+              title="Return to the workspaces shelf (Esc or Alt+M)">
+        <span class="glyph" aria-hidden="true">←</span>
+        <span>back to workspaces</span>
+      </button>
+
+      <!-- Shown on the shelf: the door to the page that renders /settings/defaults. -->
+      <button type="button" class="masthead-nav-btn" id="openSettingsBtn" hidden
+              title="What a new board starts with (Alt+M)">
+        <span class="glyph">settings →</span>
+      </button>
+    </div>
   </header>
 
   <!-- ========================================================================
@@ -104,7 +112,7 @@
         type="text"
         spellcheck="false"
         autocomplete="off"
-        placeholder="Filter workspaces, or type a folder path (~/projekty/…) and press Enter"
+        placeholder="Filter workspaces, or type a folder path (~/projects/…) and press Enter"
         aria-label="Filter workspaces or enter a folder path to open"
       />
       <button type="button" id="omniModeBadge" class="omni-mode" hidden title="Open this folder as a workspace (Enter)">open path ↵</button>

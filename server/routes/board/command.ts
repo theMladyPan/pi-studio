@@ -1,5 +1,5 @@
 /**
- * `/command`: one of pi's own slash commands, run inside a thread.
+ * `/command`: a slash command run inside a Pi or agy thread.
  *
  * The name and the arguments are pi's, never rewritten here — `scan_codebase src` is the whole of what
  * an extension reads — so the route's work is the three things around it. It refuses a name neither
@@ -17,9 +17,11 @@
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { answer, fail, readJson } from "../../http.ts";
 import { workdirOf } from "../../worktrees/make.ts";
-import { commandList, NAME, RELOAD_COMMAND, refusal, resolve } from "../../commands.ts";
+import { commandList, commandListForThread, COMPACT_COMMAND, NAME, RELOAD_COMMAND, USAGE_COMMAND, refusal, resolve } from "../../commands.ts";
 import { hasPendingCommands } from "../../child/command.ts";
-import { closeIdleChildForReload, sendCommand } from "../../child/run.ts";
+import { closeIdleChildForReload, sendCommand, sendRawCommand } from "../../child/run.ts";
+import { getAgyUsage } from "../../child/agy-usage.ts";
+import { compactForRoute } from "./config.ts";
 import { holdThreadInput, isCompacting } from "../../waiters.ts";
 import { cancelAutoClose } from "./lifecycle.ts";
 
@@ -36,6 +38,7 @@ async function reload(res: ServerResponse, board: any, thread: any, args: string
 	const { trouble } = await commandList(board, workdir, true);
 	// A message or a command from a different tab can start while the probe is running.
 	if (thread.status === "dead" || board.threads.get(thread.id) !== thread) return void fail(res, 409, "thread ended");
+	if (thread.harness === "agy") return void fail(res, 409, "/reload is only available in Pi threads");
 	if (busy()) return void fail(res, 409, wait);
 	if (workdirOf(board, thread) !== workdir) return void fail(res, 409, "The thread folder changed. Retry /reload.");
 	if (trouble) return void fail(res, 502, `Reload failed: ${trouble}`);
@@ -45,6 +48,40 @@ async function reload(res: ServerResponse, board: any, thread: any, args: string
 	// with fresh resources, without sending a reload prompt to the model.
 	closeIdleChildForReload(board, thread);
 	answer(res, 200, { id: thread.id, name: RELOAD_COMMAND, disposition: "reloaded" });
+}
+
+async function agyCommand(res: ServerResponse, board: any, thread: any, name: string, args: string): Promise<void> {
+	const handled = { id: thread.id, name, disposition: "handled" };
+	if (name === RELOAD_COMMAND) return void fail(res, 409, "/reload is only available in Pi threads");
+	if (name === COMPACT_COMMAND || name === USAGE_COMMAND) {
+		if (args) return void fail(res, 400, `/${name} takes no arguments`);
+		if (name === COMPACT_COMMAND) {
+			try {
+				answer(res, 200, { ...handled, ...await compactForRoute(board, thread) });
+			} catch (error) {
+				const failure = error as Error & { status?: number };
+				fail(res, failure.status ?? 409, failure.message);
+			}
+		} else {
+			const usage = await getAgyUsage(true);
+			const rows = usage.windows.map(({ group, label, window, remainingPercent, resetsAt }) =>
+				[`${group} · ${label}${window !== label ? ` (${window})` : ""}`,
+					remainingPercent === undefined ? undefined : `${Number(remainingPercent.toFixed(2))}% remaining`,
+					resetsAt ? `resets ${resetsAt}` : undefined].filter(Boolean).join(" · "));
+			if (usage.trouble) rows.unshift(usage.trouble);
+			if (usage.stale && usage.windows.length) rows.unshift("Showing the last quota sample.");
+			answer(res, 200, { ...handled, usage, text: rows.join("\n") || "agy did not report any quota windows." });
+		}
+		return;
+	}
+	const { commands } = await commandListForThread(board, thread);
+	if (!commands.some(one => one.name === name)) return void fail(res, 409, refusal(commands, name));
+	if (thread.status === "dead" || board.threads.get(thread.id) !== thread) return void fail(res, 409, "thread ended");
+	if (thread.harness !== "agy") return void fail(res, 409, "the harness changed; retry the command");
+	cancelAutoClose(thread);
+	const result = await sendRawCommand(board, thread, `/${name}${args ? ` ${args}` : ""}`);
+	if ("error" in result) return void fail(res, 409, result.error);
+	answer(res, 200, handled);
 }
 
 export async function onCommand(req: IncomingMessage, res: ServerResponse, board: any): Promise<void> {
@@ -61,6 +98,7 @@ export async function onCommand(req: IncomingMessage, res: ServerResponse, board
 	const thread = board.threads.get(cardId);
 	if (!thread) return void fail(res, 409, "no thread answers this card");
 	if (thread.status === "dead") return void fail(res, 409, "thread ended");
+	if (thread.harness === "agy") return agyCommand(res, board, thread, name, args);
 	if (name === RELOAD_COMMAND) return reload(res, board, thread, args);
 	// Hold the thread open if the previous run settles while the command list is read.
 	cancelAutoClose(thread);
@@ -81,6 +119,7 @@ export async function onCommand(req: IncomingMessage, res: ServerResponse, board
 	// The probe awaited: the thread may have been collected in that window, and dispatching on the
 	// stale object would bring its worktree back.
 	if (thread.status === "dead" || board.threads.get(thread.id) !== thread) return void fail(res, 409, "thread ended");
+	if (thread.harness === "agy") return void fail(res, 409, "the harness changed; retry the command");
 	const sent = sendCommand(board, thread, `/${known}${args ? ` ${args}` : ""}`);
 	const outcome = await sent.outcome;
 	if ("error" in outcome) return void fail(res, outcome.status, outcome.error);

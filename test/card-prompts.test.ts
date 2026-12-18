@@ -103,7 +103,7 @@ test("missing conventions keep thread answers as the fallback and preserve saved
 });
 
 test("card tool descriptions reinforce useful artifacts rather than one-shot answers", () => {
-	const bridge = readFileSync(new URL("../bridge/child-bridge.mjs", import.meta.url), "utf8");
+	const bridge = readFileSync(new URL("../bridge/board-tools.mjs", import.meta.url), "utf8");
 	assert.match(bridge, /normal: "[^"]*worth revisiting or keeping visible/);
 	assert.match(bridge, /One-shot answers belong in the thread/);
 	assert.doesNotMatch(bridge, /board_source|\/card\/reveal/);

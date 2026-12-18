@@ -409,8 +409,11 @@ function loadClient() {
 	const source = readFileSync(BOARD, "utf8");
 	const start = source.indexOf("function paintInterim(");
 	const end = source.indexOf("function stickyBody(");
+	const changedStart = source.indexOf("function cardChanged(");
+	const changedEnd = source.indexOf("function markUpdated(");
 	assert.ok(start >= 0 && end > start, "the turn paint block is marked off in public/client/board.js");
-	const block = source.slice(start, end);
+	assert.ok(changedStart >= 0 && changedEnd > changedStart, "cardChanged is marked off in public/client/board.js");
+	const block = `${source.slice(start, end)}\n${source.slice(changedStart, changedEnd)}`;
 	const el = (tag: string, cls?: string) => {
 		const node = new Element(tag);
 		if (cls) node.className = cls;
@@ -443,7 +446,7 @@ function loadClient() {
 		"requestAnimationFrame",
 		"cancelAnimationFrame",
 		"ResizeObserver",
-		`${block}\nreturn { turnNode, paintAnswer, turnShape, paintThread };`,
+		`${block}\nreturn { turnNode, paintAnswer, turnShape, paintThread, cardChanged };`,
 	)(
 		el,
 		renderMarkdown,
@@ -457,6 +460,7 @@ function loadClient() {
 		paintAnswer: (wrap: Element, turn: any) => void;
 		turnShape: (turn: any) => string;
 		paintThread: (entry: any, data: any) => void;
+		cardChanged: (before: any, after: any) => boolean;
 	};
 	return core;
 }
@@ -538,7 +542,7 @@ test("quiet message states: sent, answered and steer draw no label, stopped keep
 	assert.ok(queuedStatus, "a queued turn drew no status row for its controls");
 	assert.equal(queued.querySelector(".turn-label"), null, "a queued turn drew waiting copy");
 	assert.deepEqual(queuedStatus.children.map((child) => child.className), ["turn-acts"], "the queued row holds more than its controls");
-	assert.deepEqual(queuedStatus.children[0].children.map((child) => child.textContent), ["edit", "\u00d7"], "the queued controls changed");
+	assert.deepEqual(queuedStatus.children[0].children.map((child) => child.textContent), ["steer", "edit", "\u00d7"], "the queued controls changed");
 	assert.ok(!queued.textContent.includes("waits for the run"), "a queued turn still said it waits for the run");
 
 	const stopped = draw({ text: "a question", status: "stopped", mode: "queue", streaming: false, error: "boom" });
@@ -575,11 +579,11 @@ test("a provider retry error stays visible on a sent turn, without a generic lab
 	assert.ok(queuedStatus, "a queued turn with an error drew no status row");
 	assert.ok(queuedStatus.textContent.includes(retryError), "a queued turn lost its error");
 	assert.equal(queuedStatus.title, retryError, "a queued turn lost its error tooltip");
-	assert.deepEqual(queuedStatus.querySelector(".turn-acts")?.children.map((child: any) => child.textContent), ["edit", "\u00d7"], "a queued turn lost its controls beside the error");
+	assert.deepEqual(queuedStatus.querySelector(".turn-acts")?.children.map((child: any) => child.textContent), ["steer", "edit", "\u00d7"], "a queued turn lost its controls beside the error");
 	assert.ok(!queued.textContent.includes("waits for the run"), "a queued turn with an error said it waits for the run");
 });
 
-test("queued edit and withdraw act on the daemon index, not the screen row", async () => {
+test("queued steer, edit, and withdraw act on the daemon index, not the screen row", async () => {
 	const { entry, paint } = paintSetup();
 	paint([withdrawn(queuedTurn("A words")), queuedTurn("B words"), queuedTurn("C words")]);
 	assert.deepEqual(entry.turnNodes.map((one: any) => one.index), [1, 2]);
@@ -590,28 +594,84 @@ test("queued edit and withdraw act on the daemon index, not the screen row", asy
 	const calls: any[] = [];
 	const holder = globalThis as any;
 	const realFetch = holder.fetch;
+	let failNext = false;
 	holder.fetch = async (url: string, init: any) => {
 		calls.push({ url, body: JSON.parse(init.body) });
+		if (failNext) {
+			failNext = false;
+			return { ok: false, statusText: "Conflict", text: async () => "no run in flight to steer" };
+		}
 		return { ok: true, text: async () => "" };
 	};
 	holder.footNote = () => {};
 	holder.auth = "";
 	try {
-		click(acts(bRow)[1]);
+		const bSteer = acts(bRow)[0];
+		failNext = true;
+		click(bSteer);
 		await new Promise((resolve) => setTimeout(resolve, 0));
-		assert.deepEqual(calls.map((call) => [call.url.includes("/message/drop"), call.body]), [[true, { cardId: "t-order", turn: 1 }]], "withdraw submitted the screen row instead of the daemon turn");
+		assert.equal(bSteer.disabled, false, "a failed steer left the steer button disabled");
+
+		click(bSteer);
+		await new Promise((resolve) => setTimeout(resolve, 0));
+		assert.equal(bSteer.disabled, true, "a succeeded steer did not guard against double clicks");
+
+		click(acts(bRow)[2]);
+		await new Promise((resolve) => setTimeout(resolve, 0));
+		assert.deepEqual(
+			calls.map((call) => [call.url.replace(/\?.*$/, ""), call.body]),
+			[
+				["/message/steer", { cardId: "t-order", turn: 1 }],
+				["/message/steer", { cardId: "t-order", turn: 1 }],
+				["/message/drop", { cardId: "t-order", turn: 1 }],
+			],
+			"steer or withdraw submitted the screen row instead of the daemon turn",
+		);
 	} finally {
 		holder.fetch = realFetch;
 		delete holder.footNote;
 		delete holder.auth;
 	}
 
-	click(acts(cRow)[0]);
+	click(acts(cRow)[1]);
 	const editor = cRow.querySelector(".turn-edit");
 	assert.ok(editor, "edit on the C row opened no editor");
 	assert.equal(editor.value, "C words", "edit opened the wrong turn's words");
 	assert.equal(cRow.dataset.editing, "1");
 	assert.equal(bRow.querySelector(".turn-edit"), null, "edit opened an editor on the B row");
+});
+
+test("the composer omits the queue/steer mode toggle button", () => {
+	const html = readFileSync(new URL("../public/index.html", import.meta.url), "utf8");
+	assert.equal(html.includes("mode-toggle"), false, "index.html still renders the mode-toggle button");
+});
+
+test("queued controls adapt to queue-next steering on agy threads", () => {
+	const { turnNode, cardChanged } = loadClient();
+	const entry = { id: "t-agy", data: { capabilities: { steer: "queue" } } };
+	const ordinaryTurn = { text: "ordinary", status: "queued", mode: "queue", streaming: false };
+	const promotedTurn = { text: "ordinary", status: "queued", mode: "steer", streaming: false };
+	const ordinary = turnNode(entry, ordinaryTurn, 1);
+	assert.deepEqual(
+		ordinary.querySelector(".turn-acts")?.children.map((child: any) => child.textContent),
+		["queue next", "edit", "\u00d7"],
+	);
+	assert.equal(ordinary.querySelector(".turn-label"), null);
+	const promoted = turnNode(entry, promotedTurn, 2);
+	assert.deepEqual(
+		promoted.querySelector(".turn-acts")?.children.map((child: any) => child.textContent),
+		["edit", "\u00d7"],
+	);
+	assert.equal(promoted.querySelector(".queued-next")?.textContent, "queued next");
+	const promotedWithError = turnNode(entry, { ...promotedTurn, error: "retrying" }, 2);
+	assert.equal(promotedWithError.querySelector(".queued-next")?.textContent, "queued next \u00b7 retrying");
+	const card = { id: "t-agy", status: "sent", mode: "queue", turns: [ordinaryTurn] };
+	assert.equal(cardChanged(card, { ...card, turns: [{ ...ordinaryTurn }] }), false);
+	assert.equal(
+		cardChanged(card, { ...card, turns: [promotedTurn] }),
+		true,
+		"promoting an agy queued turn to steer must trigger a card repaint",
+	);
 });
 
 test("an answer-only tick keeps the queued bubble node, so its sweep does not restart", () => {

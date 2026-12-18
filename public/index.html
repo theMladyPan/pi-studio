@@ -9,7 +9,7 @@
 <link rel="stylesheet" href="/client/styles/tokens.css" />
 <link rel="stylesheet" href="/client/styles/primitives.css" />
 <!-- The board's own sheet: the rules lifted out of the inline block, in the same order, linked where
-     that block sat, so they still come before the kontainer drawer's sheet and xterm's. -->
+     that block sat, so they still come before the kontainer drawer's sheet. -->
 <link rel="stylesheet" href="/client/styles/board.css" />
 <link rel="stylesheet" href="/client/mobile/item-wheel.css" />
 <link rel="stylesheet" href="/client/styles/card-stickers.css" />
@@ -42,6 +42,7 @@
   <!-- One door per plugin whose panel lives in the left drawers, filled in by board.js. The header's
        own buttons are the style, so a door stands here exactly like activity does. -->
   <span id="pluginDrawerDoors" hidden></span>
+  <button id="themeBtn" type="button" title="Theme: System" aria-label="Theme: System"><span data-theme-icon aria-hidden="true">◐</span> <span data-theme-text>auto</span></button>
   <button id="configBtn" title="board specific settings: default model, thinking, dimming, and which tools a new thread gets" aria-haspopup="dialog" aria-expanded="false">settings</button>
 </header>
 
@@ -51,6 +52,7 @@
   <button id="stack" type="button" role="menuitem" title="cascade every thread again under its root"><span>stack</span></button>
   <button id="tidy" type="button" role="menuitem"><span>tidy</span></button>
   <button id="fit" type="button" role="menuitem"><span>fit all</span><span class="hm-key">shift+f</span></button>
+  <button id="mobileViewBtn" type="button" role="menuitem" title="switch to touch-friendly mobile view"><span>mobile view</span></button>
 </div>
 <div class="header-menu" id="housekeepingMenu" hidden role="menu" aria-label="housekeeping">
   <button id="newBtn" type="button" role="menuitem" title="start over in this workspace: same folder, same settings, empty board">new</button>
@@ -104,6 +106,19 @@
   <!-- The map of every key lives here, outside the tree the daemon serves, so a re-render of the tree never
        wipes it. Plugins are not here: they are handled on the crossroads settings page. -->
   <div id="cfgLocal">
+    <details class="cfg-group" id="cfgAppearance">
+      <summary><span>appearance</span><span class="cfg-preview" id="cfgThemePreview">system</span></summary>
+      <div class="cfg-kids">
+        <label class="cfg-row is-typed">
+          <span>theme</span>
+          <select class="cfg-type" id="cfgThemeSelect" aria-label="color theme">
+            <option value="system">System</option>
+            <option value="dark">Dark</option>
+            <option value="light">Light</option>
+          </select>
+        </label>
+      </div>
+    </details>
     <details class="cfg-group" id="cfgShortcuts">
       <summary><span>hotkeys</span><span class="cfg-preview">all keyboard shortcuts</span></summary>
       <div class="cfg-kids" id="shortcutList"></div>
@@ -131,7 +146,7 @@
   <section class="drawer" id="drawerFiles" aria-label="files" tabindex="-1">
     <div id="filesPane">
       <div class="ex-head">
-        <span class="ex-title" id="exTitle">files</span>
+        <span class="ex-title" id="exTitle">Files</span>
         <span class="ex-act">
           <button type="button" id="exNewFile" class="codicon codicon-new-file" aria-label="new file" title="new file"></button>
           <button type="button" id="exNewFolder" class="codicon codicon-new-folder" aria-label="new folder" title="new folder"></button>
@@ -208,7 +223,7 @@
   <section class="drawer" id="drawerSearch" aria-label="search" tabindex="-1">
     <div id="searchPane">
       <div class="ex-head">
-        <span class="ex-title" id="srTitle">search</span>
+        <span class="ex-title" id="srTitle">Search</span>
         <span class="ex-act">
           <button type="button" id="srRefresh" class="codicon codicon-refresh" aria-label="search again" title="search again"></button>
           <button type="button" id="srCollapse" class="codicon codicon-collapse-all" aria-label="collapse every file" title="collapse every file"></button>
@@ -271,7 +286,6 @@
     </div>
     <div class="side">
       <div class="modes">
-        <button class="mode-toggle" type="button" title="queue: this message waits for the run in flight">queue</button>
         <button class="fork" type="button" hidden title="ask a new thread instead of the one that made this card">fork</button>
         <button class="mode-pick" type="button" title="an agent does the work, a plan plans, a boss spawns children, a discuss reads and keeps it short">agent</button>
         <button class="path-pick" type="button" hidden title="the flow a boss runs">auto</button>
@@ -391,24 +405,15 @@
 <div id="scMenu" hidden role="menu" aria-label="file actions"></div>
 <!-- The activity drawer's right-click menu: reopen for a closed card, debug for a thread card. -->
 <div id="actMenu" hidden role="menu" aria-label="card actions"></div>
+<div class="header-menu card-menu" id="cardMenu" hidden role="menu" aria-label="card actions"></div>
 
 <div id="viewport">
   <div id="world"></div>
-  <div class="empty" id="empty">press + for a thread, card, or command, or t for a thread</div>
+  <div class="empty" id="empty" hidden>press + for a thread, card, or command, or t for a thread</div>
+  <div class="empty" id="boardLoading" role="status">
+    <div class="board-skeleton">Loading board…</div>
+  </div>
 </div>
-
-<!-- The narrow presentation: a picker of cards grouped by thread, and the bar that stands over
-     an open card. Both are shown only at a narrow width, by board.js, and the cards themselves
-     stay in #world either way. -->
-<aside id="mobilePicker" aria-label="cards in this workspace">
-  <div class="mobile-scroll" id="mobileScroll"><div id="mobileGroups"></div></div>
-</aside>
-<nav id="mobileBar" aria-label="open card">
-  <button id="mobileBack" class="mobile-control" type="button" title="back to all cards">‹ All cards</button>
-  <span id="mobilePos" class="mobile-pos"></span>
-  <button id="mobilePrev" class="mobile-control" type="button" title="previous card in this conversation">‹</button>
-  <button id="mobileNext" class="mobile-control" type="button" title="next card in this conversation">›</button>
-</nav>
 
 <!-- The board at a glance, drawn from the cards this page already holds. It is a mouse handle on
      the view; the keyboard has f, 0 and n for the same journeys. -->
@@ -553,9 +558,6 @@
   <div class="logs-foot"><span id="logsFoot"></span><span class="logs-grow"></span><span>collapsed to 120 chars · click a line to expand</span></div>
 </section>
 
-<link rel="stylesheet" href="/client/vendor/xterm.css">
-<script src="/client/vendor/xterm.js"></script>
-<script src="/client/vendor/addon-fit.js"></script>
 <script type="module" src="/client/board.js"></script>
 </body>
 </html>

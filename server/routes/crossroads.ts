@@ -17,7 +17,8 @@ import { ensureStateExcludes } from "../worktrees/make.ts";
 import { boardFor } from "../store.ts";
 import { nudgeWelcome, resync } from "../bus.ts";
 import { cardFor, clearBoard } from "../cards.ts";
-import { BUILTIN_TOOLS, CHILD_EXTENSIONS, THINKING_LEVELS, modelCatalog } from "../models.ts";
+import { AGY_PROVIDER, BUILTIN_TOOLS, CHILD_EXTENSIONS, modelCatalog, normalizeHarness } from "../models.ts";
+import { readRuntimePatch, runtimeChoice, runtimeFields, validateRuntimeModel } from "./board/config.ts";
 import { CARD_AUDIENCE, CARD_LEVELS, CARD_SHOWS, CARD_VERBOSITY } from "../card-settings.ts";
 import { CHILD_INTEGRATION } from "../integration.ts";
 import { PATH_NAMES } from "../child/modes.ts";
@@ -128,12 +129,8 @@ export async function onScratchEmpty(req, res) {
 export async function onDefaults(req, res) {
 	const body = await readJson(req, res);
 	if (!body) return;
-	const next = { ...homeDefaults };
+	const next = {};
 	if (typeof body.dimOthers === "boolean") next.dimOthers = body.dimOthers;
-	if (typeof body.thinking === "string") {
-		if (!THINKING_LEVELS.includes(body.thinking)) return void fail(res, 400, `a level is one of ${THINKING_LEVELS.join(", ")}`);
-		next.thinking = body.thinking;
-	}
 	// The six card settings a new board is born with, checked the way the board's own route checks them:
 	// an id no list names is a mistake, not a preference.
 	if (body.cardsVerbosity !== undefined) {
@@ -189,16 +186,9 @@ export async function onDefaults(req, res) {
 			return void fail(res, 400, "an editor is one program, not a command line with arguments");
 		next.editor = editor;
 	}
-	if (typeof body.provider === "string" && typeof body.model === "string") {
-		const { models } = await modelCatalog();
-		if (!models.some((one) => one.provider === body.provider && one.model === body.model)) {
-			return void fail(res, 409, "this machine cannot run that model");
-		}
-		next.provider = body.provider;
-		next.model = body.model;
-	}
-	// The helper model that names threads and drafts commit messages, checked the same way.
+	// Naming and commit helpers still run on Pi, independently of the default harness.
 	if (typeof body.helperProvider === "string" && typeof body.helperModel === "string") {
+		if (body.helperProvider === AGY_PROVIDER) return void fail(res, 400, "the helper model must belong to Pi");
 		const { models } = await modelCatalog();
 		if (!models.some((one) => one.provider === body.helperProvider && one.model === body.helperModel)) {
 			return void fail(res, 409, "this machine cannot run that model");
@@ -206,7 +196,19 @@ export async function onDefaults(req, res) {
 		next.helperProvider = body.helperProvider;
 		next.helperModel = body.helperModel;
 	}
-	setHomeDefaults(next);
+	try {
+		const patch = readRuntimePatch(body);
+		if (Object.keys(patch).length) {
+			const before = normalizeHarness(homeDefaults.harness);
+			const runtime = runtimeChoice(homeDefaults, patch);
+			if (patch.model) await validateRuntimeModel(runtime, true);
+			if (!patch.harness && normalizeHarness(homeDefaults.harness) !== before) return void fail(res, 409, "the harness changed; retry the setting");
+			Object.assign(next, runtimeFields(runtimeChoice(homeDefaults, patch)));
+		}
+	} catch (error) {
+		return void fail(res, error.status ?? 409, error.message);
+	}
+	setHomeDefaults({ ...homeDefaults, ...next });
 	answer(res, 200, { defaults: activeHomeDefaults() });
 }
 

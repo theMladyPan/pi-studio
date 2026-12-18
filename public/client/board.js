@@ -35,12 +35,22 @@ import { checkResponse } from "./request.js";
 // The settings tree's dotted path and write body are shared with the crossroads shelf, so both
 // surfaces join a nested group and fill a write template the same way.
 import { groupPath, settingsWriteBody } from "./settings-tree.js";
+import { HARNESSES, createHarnessTabs, formatModelPayload, formatQuotaSummary, harnessLabel, modelsUrl, parseModelValue, thinkingLabel, usageUrl } from "./model-picker.js";
 import { addUiScaleOptions, readUiScale, watchUiScale, writeUiScale } from "./ui-scale.js";
 import { setCoordinateScale, uiHeight, uiPx, uiRect, uiWidth } from "./ui-coordinates.js";
+import { createCardMenu } from "./board/card-menu.js";
+import { sanitizeSvg } from "./board/sanitize-svg.js";
+import { bindThemeButton, readThemePreference, watchTheme, writeThemePreference } from "./theme.js";
 // How a canvas, SVG or terminal default reads a scoped role: the chart, diagram, minimap and
 // text-measurement paint comes through here, so a stylesheet token reaches what CSS cannot paint.
 import { rgbaOf, tokensFor } from "./styles/resolve-tokens.js";
+import { GAP, STEP, THREAD_ROWS, cascadeSpot, computeThreadSpot, defaultWidth, findFreeSpotInOccupied, orderThreadStack, rectOf, resetCharWidths, threadMatesOf, viewportCenterOf } from "./board/layout-geometry.js";
+import { explorerCore, exJoin, exParentOf, exCleanPath, exPreviewKind, exConflictHunks } from "./board/explorer-core.js";
+import { applyChartTheme, charts, configureMermaidTheme, diagrams, drawChart, drawDiagram } from "./board/charts-and-diagrams.js";
+import { createCardDownloader, saveDownload } from "./board/card-download.js";
+import { createBoardCamera } from "./board/camera.js";
 const world = document.getElementById("world");
+const boardCamera = createBoardCamera({ world });
 const viewport = document.getElementById("viewport");
 // `overflow: clip` keeps the viewport out of the scroll containers, but an engine that ignores
 // it (and falls back to `hidden`) would still scroll when the composer or an editor takes
@@ -50,6 +60,8 @@ viewport.addEventListener("scroll", () => {
   viewport.scrollLeft = 0;
 });
 const emptyHint = document.getElementById("empty");
+const boardLoading = document.getElementById("boardLoading");
+let boardReady = false;
 const live = document.getElementById("live");
 const liveText = document.getElementById("liveText");
 const liveClock = document.getElementById("liveClock");
@@ -516,6 +528,7 @@ const headerMenus = [
 // The `new` confirmation lives in the housekeeping menu: shutting the menu resets it, so the next
 // opening starts at `new` rather than a lingering `sure?`. Assigned where `armedPress` runs.
 let resetNewBtn = () => {};
+let cardMenu = null;
 
 function placeHeaderMenu(menu, anchor, up = false) {
   const rect = uiRect(anchor);
@@ -531,6 +544,7 @@ function placeHeaderMenu(menu, anchor, up = false) {
 }
 
 function closeHeaderMenus() {
+  cardMenu?.close();
   for (const { btn, menu } of headerMenus) {
     if (menu.hidden) continue;
     const heldFocus = menu.contains(document.activeElement);
@@ -559,6 +573,14 @@ viewBtn.addEventListener("click", () => toggleHeaderMenu(viewBtn, viewMenu));
 housekeepingBtn.addEventListener("click", () => toggleHeaderMenu(housekeepingBtn, housekeepingMenu));
 toolboxBtn.addEventListener("click", () => toggleHeaderMenu(toolboxBtn, toolboxMenu));
 newThreadBtn.addEventListener("click", () => toggleHeaderMenu(newThreadBtn, newMenu, true));
+cardMenu = createCardMenu({
+  menuEl: document.getElementById("cardMenu"),
+  onWillOpen: () => {
+    closeHeaderMenus();
+    shownConfig(false);
+    closePick();
+  },
+});
 
 // The buttons a keyboard may travel to: a hidden row's press, like the shell run while its box is put
 // away, and a disabled one, are not stops on the way, or Up/Down/End would land where nothing shows.
@@ -622,156 +644,18 @@ let replaying = false;
 let framedView = false;
 let freshCount = 0;
 
-const GAP = 18;
-const STEP = 24;
-
-// Cards are sized in columns rather than pixels: prose and chat at 120 characters,
-// measured from the fonts actually in use.
-const NOTE_COLS = 120;
-let charWidths;
-
-function measureCharWidths() {
-  if (charWidths) return charWidths;
-  const probe = (font, text) => {
-    const span = document.createElement("span");
-    span.style.cssText = `position:absolute;left:-9999px;top:0;white-space:pre;font:${font}`;
-    span.textContent = text;
-    document.body.appendChild(span);
-    const perChar = uiRect(span).width / text.length;
-    span.remove();
-    return perChar;
-  };
-  const prose = "the quick brown fox jumps over a lazy dog, then writes another long line of ordinary prose";
-  charWidths = {
-    // Measure the same mono role that board CSS uses to lay out cards.
-    mono: probe(`13px ${tokensFor(document.body).font(["--mono", "--studio-font-mono"], 'ui-monospace, SFMono-Regular, "SF Mono", Menlo, monospace')}`, "M".repeat(100)),
-    prose: probe(getComputedStyle(document.body).font || "13px system-ui, sans-serif", prose),
-  };
-  return charWidths;
-}
-
-/**
- * Default width: gutter, text padding and borders included, so the columns really fit. A note and
- * the question card that answers it share one width, so a thread reads as one column.
- */
-function defaultWidth(kind) {
-  const widths = measureCharWidths();
-  return Math.round(24 + 2 + widths.prose * NOTE_COLS);
-}
-
-const overlaps = (a, b) =>
-  a.x < b.x + b.w + GAP && a.x + a.w + GAP > b.x && a.y < b.y + b.h + GAP && a.y + a.h + GAP > b.y;
-
-/** Closest free spot to an anchor, searched outward in rings. The board owns placement, never the agent. */
-function findFreeSpot(w, h, anchor) {
-  const ax = anchor ? anchor.x : 60;
-  const ay = anchor ? anchor.y : 60;
-  let best = null;
-  let bestScore = Infinity;
-  for (let ring = 0; ring < 60; ring++) {
-    for (let dy = -ring; dy <= ring; dy++) {
-      for (let dx = -ring; dx <= ring; dx++) {
-        if (Math.max(Math.abs(dx), Math.abs(dy)) !== ring) continue;
-        const x = Math.round((ax + dx * STEP) / STEP) * STEP;
-        const y = Math.round((ay + dy * STEP) / STEP) * STEP;
-        if (x < 0 || y < 0) continue;
-        const rect = { x, y, w, h };
-        if (occupied.some((other) => overlaps(rect, other))) continue;
-        const score = Math.hypot(x - ax, y - ay);
-        if (score < bestScore) {
-          bestScore = score;
-          best = rect;
-        }
-      }
-    }
-    if (best) return best;
-  }
-  // Every ring was searched and none was free: put the card clear of the whole board, right of
-  // the rightmost card and level with the highest one, instead of stacking it on the card that
-  // already sits at the anchor.
-  const right = occupied.reduce((far, spot) => Math.max(far, spot.x + spot.w), -Infinity);
-  const top = occupied.reduce((high, spot) => Math.min(high, spot.y), Infinity);
-  // Nothing placed yet (or nothing with a positive edge): the anchor is the whole board.
-  if (right === -Infinity || top === Infinity) return { x: ax, y: ay, w, h };
-  return { x: right + GAP, y: top, w, h };
-}
-
-/** The cards one reply spawned, oldest first: the order they arrived in. */
-const threadMates = (thread) => cards.filter((card) => card.dataset.threadRoot === thread);
-
-/**
- * A thread cascades from the card the reply was asked on, like a stack of windows: each card
- * one header lower and a little right, so every title stays readable. A long thread wraps into
- * a column right of the one before it instead of running off the canvas.
- */
-const THREAD_STEP_Y = 34;
-const THREAD_ROWS = 8;
-const rectOf = (card) => JSON.parse(card.dataset.rect);
-
-/**
- * One slot in a cascade: the column origin `right` the cascade opens from, the row it lands on,
- * and the card's size. Column 0 sits under the anchor; a later column clears the widest card of
- * the one before it, so both callers agree on the geometry.
- */
-function cascadeSpot(origin, right, position, width, height) {
-  const column = Math.floor((position - 1) / THREAD_ROWS);
-  const step = ((position - 1) % THREAD_ROWS) + 1;
-  return {
-    x: (column ? right + GAP : origin.x) + step * STEP,
-    y: origin.y + step * THREAD_STEP_Y,
-    w: width,
-    h: height,
-  };
-}
-
-function threadSpot(thread, width, height) {
-  const anchor = thread ? byId.get(thread) : null;
-  const base = anchor && anchor.card.dataset.rect ? rectOf(anchor.card) : null;
-  // An anchor that is gone, or a card with no thread, keeps the free-spot rule.
-  if (!base) return null;
-  const mates = threadMates(thread);
-  const placed = [base, ...mates.map(rectOf)];
-  const mine = new Set([thread, ...mates.map((card) => card.dataset.id)]);
-  // Where the thread already reaches, read from the cards as they sit so sideways drift is
-  // included and closing one cannot narrow the column it left behind. A wrap clears this.
-  const right = placed.reduce((far, rect) => Math.max(far, rect.x + rect.w), -Infinity);
-  // The first slot nobody else holds: a closed sibling leaves a hole, and the next arrival takes
-  // it instead of landing exactly on a card that is still there.
-  for (let position = 1; position <= cards.length + 1; position++) {
-    const rect = cascadeSpot(base, right, position, width, height);
-    // A card that is neither the anchor nor a sibling is in the way, so the cascade gives up
-    // rather than opening a note buried under a card the human is reading.
-    if (cards.some((card) => !mine.has(card.dataset.id) && overlaps(rect, rectOf(card)))) return null;
-    if (!placed.some((other) => other.x === rect.x && other.y === rect.y)) return rect;
-  }
-  return null;
-}
-
-/**
- * Z within one thread only, so cards outside it keep the order the human gave them. The anchor
- * is the thread's oldest card and is ordered with its members; the restamp starts from the lowest
- * z the group already holds, so the thread keeps its place among the other cards however often
- * the pass runs.
- */
+const threadMates = (thread) => threadMatesOf(cards, thread);
+const findFreeSpot = (w, h, anchor) => findFreeSpotInOccupied(occupied, w, h, anchor);
+const threadSpot = (thread, width, height) => computeThreadSpot({ thread, width, height, byId, cards });
 function applyThreadOrder(thread) {
-  const anchor = byId.get(thread);
-  const stack = anchor ? [anchor.card, ...threadMates(thread)] : threadMates(thread);
-  if (!newestFirst) stack.reverse();
-  let next = stack.reduce((low, card) => Math.min(low, Number(card.style.zIndex) || z), z);
-  for (const card of stack) card.style.zIndex = next++;
-  z = Math.max(z, next);
+  z = orderThreadStack({ thread, byId, cards, newestFirst, z });
 }
-
 function applyAllThreadOrder() {
   for (const thread of new Set(cards.map((card) => card.dataset.threadRoot))) {
     if (thread) applyThreadOrder(thread);
   }
 }
-
-const viewportCenter = () => ({
-  x: (viewport.clientWidth / 2 - view.x) / view.k,
-  y: (viewport.clientHeight / 2 - view.y) / view.k,
-});
+const viewportCenter = () => viewportCenterOf(viewport, view);
 
 // ---------- helpers ------------------------------------------------------
 const el = (tag, cls) => {
@@ -779,842 +663,29 @@ const el = (tag, cls) => {
   if (cls) node.className = cls;
   return node;
 };
-// ---------- explorer: the decisions --------------------------------------
-/**
- * The file tree's decisions, and none of its paint: paths, folders first, the pages a folder arrives in,
- * what is selected, the clipboard, what a drag may do, what a delete left undone, and which key belongs
- * to which surface.
- *
- * Every function here takes what it needs as an argument and touches no page, so `test/explorer.test.ts`
- * loads this block whole — from the banner above to the one that closes it — and drives it directly. It
- * must therefore keep calling nothing of the board's while it is being defined.
- */
-
-/** The type a drag from the tree carries. It is the only proof that a drop is a reference rather than an
- *  upload, so a payload that did not come from this board's own tree is read and refused. */
-const EXPLORER_PATH_MIME = "application/x-pi-studio-path";
-
-/** POSIX, relative to the workspace root; `""` is the root itself. */
-const exJoin = (dir, name) => (dir ? `${dir}/${name}` : name);
-const exParentOf = (path) => {
-  const cut = path.lastIndexOf("/");
-  return cut < 0 ? "" : path.slice(0, cut);
-};
-const exDepthOf = (path) => (path ? path.split("/").length : 0);
-const exUnder = (path, dir) => (dir === "" ? true : path === dir || path.startsWith(`${dir}/`));
-
-/**
- * A path from a page or from a drag, made safe: no `.`, no `..`, no empty step and no leading or trailing
- * separator. A walk above the root answers `null`, which is how a payload that leaves the workspace is
- * refused rather than clamped to something it was not.
- */
-function exCleanPath(value) {
-  if (typeof value !== "string" || value.includes("\0")) return null;
-  const out = [];
-  for (const part of value.replaceAll("\\", "/").split("/")) {
-    if (part === "" || part === ".") continue;
-    if (part === "..") {
-      if (!out.length) return null;
-      out.pop();
-      continue;
-    }
-    out.push(part);
-  }
-  return out.join("/");
-}
-
-/** `.git` is the repository's own bookkeeping, so the tree never lists it. A dot folder such as `.agents`
- *  is the human's and stays. */
-const exHidden = (name) => name === ".git";
-
-/** A dot name: the hidden files the name search's toggle decides whether to walk into. */
-const exDotName = (name) => typeof name === "string" && name.startsWith(".");
-
-/**
- * The folders a path sits under, from the root down to the folder that holds it. Revealing a path in
- * the tree opens exactly these, so the row the path names is on screen once they are read.
- */
-function exAncestors(path) {
-  const clean = exCleanPath(path);
-  if (!clean) return [];
-  const out = [""];
-  let dir = "";
-  for (const part of clean.split("/").slice(0, -1)) {
-    dir = dir ? `${dir}/${part}` : part;
-    out.push(dir);
-  }
-  return out;
-}
-
-/**
- * The last step of a path, which is the folder's own name. The drawer's header says this, so a workspace
- * is named after the folder the human opened rather than after the route that reached it, and a flag such
- * as `repo: true` is never printed in its place.
- */
-function exBasename(path) {
-  const steps = String(path ?? "")
-    .replaceAll("\\", "/")
-    .split("/")
-    .filter(Boolean);
-  return steps.length ? steps[steps.length - 1] : "";
-}
-
-/**
- * A workspace path as a human writes it: the home folder shortened to `~`, everything else left as it is.
- * The drawer's header prints this, so a workspace under the home folder reads `~/projekty/pi-studio`
- * instead of a long absolute path, and one outside it keeps its full path.
- */
-function exShortPath(path, home) {
-  const raw = String(path ?? "").replaceAll("\\", "/");
-  if (!raw) return "";
-  const base = String(home ?? "").replaceAll("\\", "/").replace(/\/+$/, "");
-  if (!base) return raw;
-  if (raw === base) return "~";
-  if (raw.startsWith(`${base}/`)) return `~${raw.slice(base.length)}`;
-  return raw;
-}
-
-/** Folders first, then names the way a person reads them: `file2` comes before `file10`. */
-function exSortEntries(entries) {
-  return [...entries].sort((a, b) => {
-    if (Boolean(a.dir) !== Boolean(b.dir)) return a.dir ? -1 : 1;
-    const left = a.name.toLowerCase();
-    const right = b.name.toLowerCase();
-    if (left === right) return a.name < b.name ? -1 : a.name > b.name ? 1 : 0;
-    return left.localeCompare(right, undefined, { numeric: true });
-  });
-}
-
-// ---------- one folder, in as many pages as it arrives in -------------------
-/** A folder's listing, as the drawer keeps it while the pages land. */
-function exListing() {
-  return {
-    seq: 0,
-    parent: "",
-    entries: [],
-    seen: new Set(),
-    total: 0,
-    truncated: false,
-    next: null,
-    root: "",
-    // Whether the workspace folder is itself a repository. It is a flag, never a name: the header says
-    // the folder's own basename.
-    repo: false,
-    dirty: [],
-    dirtyTruncated: false,
-    state: "new",
-    trouble: "",
-  };
-}
-
-/** A new read of this folder: every earlier reply is stale from here on. */
-function exListingStart(listing, parent = listing.parent) {
-  listing.seq += 1;
-  listing.parent = parent;
-  listing.entries = [];
-  listing.seen = new Set();
-  listing.total = 0;
-  listing.truncated = false;
-  listing.next = null;
-  listing.state = "loading";
-  listing.trouble = "";
-  return listing.seq;
-}
-
-/**
- * One page of a folder. A page whose ticket is not the listing's is a reply from a folder the human has
- * already left, so it is dropped rather than merged. Duplicate names are folded, and every page is sorted
- * into the list it belongs to, because a folder of more than one page arrives in name order per page.
- */
-function exListingPage(listing, ticket, page) {
-  if (ticket !== listing.seq) return false;
-  for (const raw of Array.isArray(page?.entries) ? page.entries : []) {
-    const name = typeof raw?.name === "string" ? raw.name : "";
-    if (!name || exHidden(name)) continue;
-    const path = exCleanPath(raw.path) ?? exJoin(listing.parent, name);
-    if (listing.seen.has(path)) continue;
-    listing.seen.add(path);
-    listing.entries.push({
-      name,
-      path,
-      dir: Boolean(raw.dir),
-      size: Number(raw.size) || 0,
-      mtime: Number(raw.mtime) || 0,
-      link: Boolean(raw.link),
-      git: typeof raw.git === "string" ? raw.git : "",
-    });
-  }
-  listing.total = Number(page?.total) || listing.entries.length;
-  listing.next = page?.next ?? null;
-  listing.truncated = Boolean(page?.truncated);
-  if (typeof page?.root === "string" && page.root) listing.root = page.root;
-  listing.repo = Boolean(page?.repo);
-  for (const dir of Array.isArray(page?.dirty) ? page.dirty : []) {
-    const clean = exCleanPath(dir);
-    if (clean !== null && !listing.dirty.includes(clean)) listing.dirty.push(clean);
-  }
-  if (page?.dirtyTruncated) listing.dirtyTruncated = true;
-  listing.entries = exSortEntries(listing.entries);
-  listing.state = listing.next ? "loading" : "ready";
-  return true;
-}
-
-// ---------- what is selected ----------------------------------------------
-function exSelection() {
-  return { paths: new Set(), anchor: "", lead: "" };
-}
-
-function exSelect(sel, path) {
-  sel.paths.clear();
-  if (path) sel.paths.add(path);
-  sel.anchor = path;
-  sel.lead = path;
-  return sel;
-}
-
-function exSelectToggle(sel, path) {
-  if (sel.paths.has(path)) sel.paths.delete(path);
-  else sel.paths.add(path);
-  sel.anchor = path;
-  sel.lead = path;
-  return sel;
-}
-
-/** The range between the anchor and this row, in the order the rows are drawn. */
-function exSelectRange(sel, order, path) {
-  const from = order.indexOf(sel.anchor);
-  const to = order.indexOf(path);
-  if (from < 0 || to < 0) return exSelect(sel, path);
-  sel.paths.clear();
-  for (const one of order.slice(Math.min(from, to), Math.max(from, to) + 1)) sel.paths.add(one);
-  sel.lead = path;
-  return sel;
-}
-
-function exSelectAll(sel, order) {
-  sel.paths = new Set(order);
-  sel.anchor = order[0] ?? "";
-  sel.lead = order[order.length - 1] ?? "";
-  return sel;
-}
-
-/**
- * A press that lands on the same row twice inside a moment is one intent, not two: a folder opened by a
- * double press stays open instead of being shut again by the second half of the same gesture. The clock
- * is handed in so the answer is a fact about the press, not about when this ran.
- */
-function exPressAgain(held, path, now) {
-  const repeated = Boolean(path) && held.path === path && now - held.at < 400;
-  return { repeated, next: repeated ? { path: "", at: 0 } : { path, at: now } };
-}
-
-/**
- * What a second press on a row asks for: a file opens in the editor, and a folder asks for nothing this
- * way because a press already opens it. A symbolic link is read rather than edited, because the daemon
- * will not promise to write through a link to a file this workspace does not own.
- */
-function exEditTarget(entry) {
-  if (!entry || entry.dir) return "";
-  return entry.link ? "read" : "edit";
-}
-
-/**
- * What a path opens as, from the last extension in its name: a picture, the vector format browsers
- * draw, a document, sound, markdown, html, or plain text. The drawer decides from the name before it
- * asks the daemon for anything, so a picture never travels the text read that would refuse it. A
- * dotfile, a name with no extension and a name no kind here knows are plain text, as a path with a
- * trailing dot is. The server names the same kinds for its raw route; a name the two disagree on is
- * answered by the server, never drawn by guess.
- */
-function exPreviewKind(path) {
-  const name = String(path ?? "").split(/[\\/]/).pop() ?? "";
-  const dot = name.lastIndexOf(".");
-  if (dot <= 0 || dot === name.length - 1) return "text";
-  const ext = name.slice(dot + 1).toLowerCase();
-  if (["png", "jpg", "jpeg", "gif", "webp", "avif", "bmp", "ico"].includes(ext)) return "image";
-  if (ext === "svg") return "svg";
-  if (ext === "pdf") return "pdf";
-  if (["mp3", "wav", "ogg", "oga", "opus", "m4a", "aac", "flac"].includes(ext)) return "audio";
-  if (["md", "markdown"].includes(ext)) return "markdown";
-  if (["html", "htm"].includes(ext)) return "html";
-  return "text";
-}
-
-/**
- * Whether a press on this row opens or closes it. A folder is a switch, and the whole row is its handle:
- * the arrow toggles, and so does the name, because that is how the explorer this one copies behaves. A
- * press carrying shift, ctrl or command is picking several rows instead, so it only picks.
- */
-function exPressOpens(entry, event) {
-  if (!entry?.dir) return false;
-  if (event?.target?.classList?.contains("ex-twist")) return true;
-  return !event?.shiftKey && !event?.ctrlKey && !event?.metaKey;
-}
-
-/**
- * What one press on a row asks the drawer to do, once the press before it is known. A press that is picking
- * several rows only picks; a folder is a switch whose second half is swallowed; a file's second press is
- * the edit its row exists for, while a slow second press is a new choice and only selects. A row being
- * renamed asks for nothing, because the field over it is what the presses land on.
- */
-function exPressAction(entry, press, event, renaming = false) {
-  if (renaming) return "";
-  if (!entry?.dir) {
-    if (event?.shiftKey || event?.ctrlKey || event?.metaKey) return "select";
-    return press?.repeated ? "open" : "select";
-  }
-  if (!exPressOpens(entry, event)) return "select";
-  return press?.repeated ? "" : "toggle";
-}
-
-// ---------- a path that moved, and everything that named it -----------------
-/**
- * Where a path stands after the folder it lived in was renamed or moved: it and every descendant follow
- * the prefix. A path that stood somewhere else is left exactly where it was, so a name that merely starts
- * with the same letters is never dragged along.
- */
-function exRebasePath(path, from, to) {
-  if (!from) return path;
-  if (path === from) return to;
-  return path.startsWith(`${from}/`) ? `${to}${path.slice(from.length)}` : path;
-}
-
-/**
- * A listing that stood under a renamed or moved folder. Its own key, every row's path and the set of names
- * it has already taken all move together: a descendant row that kept its old path would name a file that
- * is no longer there, and a later refresh would add the new spelling beside the stale one.
- */
-function exRebaseListing(listing, from, to) {
-  listing.parent = exRebasePath(listing.parent, from, to);
-  for (const entry of listing.entries) entry.path = exRebasePath(entry.path, from, to);
-  listing.seen = new Set([...listing.seen].map((path) => exRebasePath(path, from, to)));
-  return listing;
-}
-
-/**
- * Everything else the drawer holds by path: the selection and its lead row, the file clipboard, a name
- * being typed and the folder a new name was going into. They follow the file they named, so a rename does
- * not silently drop the selection or the cut the human was about to paste.
- */
-function exRebaseHeld(held, from, to) {
-  if (held.sel) {
-    held.sel.paths = new Set([...held.sel.paths].map((path) => exRebasePath(path, from, to)));
-    held.sel.anchor = exRebasePath(held.sel.anchor, from, to);
-    held.sel.lead = exRebasePath(held.sel.lead, from, to);
-  }
-  if (held.clip) held.clip.paths = held.clip.paths.map((path) => exRebasePath(path, from, to));
-  if (held.renaming) held.renaming = exRebasePath(held.renaming, from, to);
-  if (held.draft?.dir) held.draft = { ...held.draft, dir: exRebasePath(held.draft.dir, from, to) };
-  return held;
-}
-
-/**
- * The whole tree after a path moved. Every listing is rekeyed under its new name and every row inside it
- * with it, the folders left open stay open on the rows they were opened on, and the selection, the
- * clipboard and the inline names follow their own paths. Nothing is left keyed by a spelling that no
- * longer exists on disk, so a later read of the folder adds no twin beside it.
- */
-function exRebaseTree(state, from, to) {
-  const held = new Map();
-  for (const [dir, listing] of state.folders) {
-    held.set(exRebasePath(dir, from, to), exRebaseListing(listing, from, to));
-  }
-  state.folders = held;
-  state.expanded = new Set([...state.expanded].map((dir) => exRebasePath(dir, from, to)));
-  return exRebaseHeld(state, from, to);
-}
-
-/** A refresh keeps what still exists and lets go of what does not; the dropped names come back so a
- *  message holding one can be told it lost its file. */
-function exSelectKeep(sel, known) {
-  const gone = [];
-  for (const path of [...sel.paths]) {
-    if (!known.has(path)) {
-      sel.paths.delete(path);
-      gone.push(path);
-    }
-  }
-  if (!known.has(sel.lead)) sel.lead = "";
-  if (!known.has(sel.anchor)) sel.anchor = "";
-  return gone;
-}
-
-// ---------- cut and copy --------------------------------------------------
-function exClip() {
-  return { mode: "", paths: [] };
-}
-
-function exClipSet(clip, mode, paths) {
-  clip.paths = [...paths];
-  clip.mode = clip.paths.length ? mode : "";
-  return clip;
-}
-
-function exClipClear(clip) {
-  clip.mode = "";
-  clip.paths = [];
-  return clip;
-}
-
-/** Why this paste cannot land in that folder, or `""` when it can. A folder cannot go inside itself, and
- *  neither a cut nor a copy may land where it already is. */
-function exPasteTrouble(clip, dest) {
-  if (!clip.paths.length) return "nothing is on the file clipboard";
-  for (const path of clip.paths) {
-    if (exUnder(dest, path)) return "a folder cannot go inside itself";
-    if (clip.mode === "cut" && exParentOf(path) === dest) return "that is where it already is";
-  }
-  return "";
-}
-
-// ---------- a drag from the tree ------------------------------------------
-/** What a transfer carries: the tree's own paths, a file from the desktop, or nothing this drawer wants. */
-function exDragKind(types) {
-  const held = [...(types ?? [])];
-  if (held.includes(EXPLORER_PATH_MIME)) return "path";
-  if (held.includes("Files")) return "os";
-  return "";
-}
-
-function exDragPayload(workspace, refs) {
-  return JSON.stringify({ workspace, paths: refs.map((one) => ({ path: one.path, dir: Boolean(one.dir) })) });
-}
-
-/**
- * A dropped payload, read against the workspace it lands in. The workspace has to be this board's, and
- * every path has to be a relative path that stays inside it: a payload naming `/etc/passwd`, `../..` or
- * another board's folder is refused with a reason rather than trimmed into something plausible.
- */
-function exReadDrag(text, expectedWorkspace) {
-  let data;
-  try {
-    data = JSON.parse(typeof text === "string" ? text : "");
-  } catch {
-    return { ok: false, reason: "that drag carried nothing this board can read" };
-  }
-  if (!data || data.workspace !== expectedWorkspace) return { ok: false, reason: "that drag came from another workspace" };
-  const refs = [];
-  for (const one of Array.isArray(data.paths) ? data.paths : []) {
-    const raw = typeof one === "string" ? one : one?.path;
-    // A payload carries paths relative to the root it names. An absolute one, a UNC one or a drive
-    // letter is refused outright rather than trimmed down to something that looks local.
-    if (typeof raw !== "string" || raw === "" || raw !== raw.trim() || raw.startsWith("/") || /^[a-zA-Z]:[\\/]/.test(raw)) {
-      return { ok: false, reason: "that drag named a path outside the workspace" };
-    }
-    const path = exCleanPath(raw);
-    if (path === null || path === "") return { ok: false, reason: "that drag named a path outside the workspace" };
-    if (refs.some((held) => held.path === path)) continue;
-    refs.push({ path, dir: Boolean(typeof one === "object" && one?.dir) });
-  }
-  if (!refs.length) return { ok: false, reason: "that drag named no files" };
-  return { ok: true, paths: refs };
-}
-
-// ---------- paths a message carries ---------------------------------------
-/** The absolute path a relative one names. The board's root is the workspace's own, never a thread's. */
-const exAbsolute = (root, rel) => (rel ? `${root.replace(/\/+$/, "")}/${rel}` : root.replace(/\/+$/, ""));
-
-/** The relative path under the root, or `null` when the absolute one stands somewhere else. */
-function exRelative(root, absolute) {
-  const base = root.replace(/\/+$/, "");
-  if (absolute === base) return "";
-  return absolute.startsWith(`${base}/`) ? absolute.slice(base.length + 1) : null;
-}
-
-/** Add these paths to what a message carries, once each. */
-function exAttachRefs(picked, root, refs) {
-  let added = 0;
-  let known = 0;
-  for (const one of refs) {
-    const absolute = exAbsolute(root, one.path);
-    if (picked.has(absolute)) {
-      known += 1;
-      continue;
-    }
-    picked.set(absolute, { dir: Boolean(one.dir), missing: false });
-    added += 1;
-  }
-  return { added, known };
-}
-
-/**
- * A rename or a move rewrote a path: every reference at or under the old one follows it, so a message
- * still names the file it was written about.
- */
-function exRetargetRefs(picked, root, from, to) {
-  const moved = [];
-  for (const [absolute, meta] of [...picked]) {
-    const rel = exRelative(root, absolute);
-    if (rel === null) continue;
-    if (rel !== from && !rel.startsWith(`${from}/`)) continue;
-    const next = exAbsolute(root, `${to}${rel.slice(from.length)}`);
-    picked.delete(absolute);
-    picked.set(next, meta);
-    moved.push([absolute, next]);
-  }
-  return moved;
-}
-
-/** A path that is gone stays in the message, marked: a reference that vanished is worth seeing. */
-function exMarkMissing(picked, root, removed) {
-  let marked = 0;
-  for (const [absolute, meta] of picked) {
-    const rel = exRelative(root, absolute);
-    if (rel === null) continue;
-    if (removed.some((one) => exUnder(rel, one))) {
-      if (!meta.missing) marked += 1;
-      meta.missing = true;
-    }
-  }
-  return marked;
-}
-
-// ---------- what a delete left undone -------------------------------------
-/**
- * A delete answers 200, or 207 when only some of it happened. Nothing is retried that already went, and
- * a name the trash bin could not take is asked about on its own before anything permanent is done.
- */
-function exDeleteResult(status, body) {
-  const result = { deleted: [], trashed: Boolean(body?.trashed), needsPermanent: [], failed: [], partial: status === 207 };
-  for (const one of Array.isArray(body?.deleted) ? body.deleted : []) {
-    const path = exCleanPath(one);
-    if (path) result.deleted.push(path);
-  }
-  for (const one of Array.isArray(body?.needsPermanent) ? body.needsPermanent : []) {
-    const path = exCleanPath(one);
-    if (path && !result.deleted.includes(path) && !result.needsPermanent.includes(path)) result.needsPermanent.push(path);
-  }
-  for (const one of Array.isArray(body?.failed) ? body.failed : []) {
-    const path = exCleanPath(one?.path) ?? String(one?.path ?? "");
-    if (!path || result.deleted.includes(path)) continue;
-    result.failed.push({ path, error: String(one?.error ?? "failed") });
-  }
-  return result;
-}
-
-/** The names to resend with `permanent: true`: only those the trash refused, never one already gone. */
-const exPermanentPaths = (result) =>
-  result.needsPermanent.filter((path) => !result.deleted.includes(path) && !result.failed.some((one) => one.path === path));
-
-/**
- * What a batch operation refused, in the daemon's own words. A single-name clash answers 409 with one
- * reason, and a batch answers 207 with a row per name; both carry `failed[].error`, and both are read here
- * so the human is told the actual cause instead of a guess at it.
- */
-function exFailedLines(body) {
-  const lines = [];
-  for (const one of Array.isArray(body?.failed) ? body.failed : []) {
-    const path = String(one?.path ?? "").trim();
-    const error = String(one?.error ?? "").trim() || "refused";
-    const line = path ? `${path}: ${error}` : error;
-    if (!lines.includes(line)) lines.push(line);
-  }
-  return lines;
-}
-
-// ---------- names a file may take -----------------------------------------
-/** Why this name cannot be made in that folder, or `""` when it can. */
-function exNameTrouble(name) {
-  const name_ = String(name ?? "").trim();
-  if (!name_) return "a name is needed";
-  if (name_ === "." || name_ === "..") return "that is not a name";
-  if (/[\\/]/.test(name_)) return "a name holds no slash";
-  if (name === " ") return "a name is needed";
-  if (name_ === ".git") return ".git belongs to the repository";
-  if (name_.length > 255) return "that name is too long";
-  return "";
-}
-
-// ---------- the three drawers ---------------------------------------------
-function exDrawers(open = "") {
-  return { open };
-}
-
-function exDrawerOpen(state, name) {
-  state.open = name;
-  return state;
-}
-
-function exDrawerClose(state) {
-  state.open = "";
-  return state;
-}
-
-function exDrawerToggle(state, name) {
-  state.open = state.open === name ? "" : name;
-  return state;
-}
-
-// ---------- which key belongs where ---------------------------------------
-/**
- * A plain letter reaches the board only while nothing is being typed and no surface of the drawer is
- * reading the keyboard. The order Escape works through is the same order as this list: the editor a file
- * opens in stands over everything, a name being edited or a menu standing open goes before the drawer,
- * and the drawer goes before the card the board is reading.
- */
-const EX_ESCAPE_ORDER = ["editor", "confirm", "menu", "rename", "create", "sheet", "plugin", "git", "kontainer", "terminal", "logs", "drawer", "card"];
-
-function exEscapeTarget(open) {
-  for (const one of EX_ESCAPE_ORDER) if (open?.[one]) return one;
-  return "";
-}
-
-/** What a plain letter does on the board, or `""` when it does nothing here. */
-function exBoardLetter(key, { shift = false, typing = false, panel = false, surface = false } = {}) {
-  if (typing || panel || surface) return "";
-  const raw = String(key ?? "");
-  // A browser reports a shifted letter as the capital itself, so the capital stands as its own proof.
-  const shifted = shift || raw !== raw.toLowerCase();
-  const lower = raw.toLowerCase();
-  if (lower === "f") return shifted ? "fit" : "files";
-  if (shifted) return "";
-  if (lower === "d") return "source";
-  if (lower === "a") return "activity";
-  return "";
-}
-
-
-// ---------- conflict hunks ------------------------------------------------
-/**
- * One unresolved hunk in a marked file: where the whole block stands in the text — by offset for an
- * acceptance and by `startLine`/`endLine` (1-based, inclusive) for the merge editor's tinted blocks —
- * and the two sides it holds. The parser reads ordinary markers and the diff3 base section, and
- * refuses a block that never closes, so an acceptance never replaces the wrong lines.
- */
-function exConflictHunks(text) {
-  const lines = String(text ?? "").split("\n");
-  const hunks = [];
-  let at = 0;
-  const offsets = lines.map((line) => {
-    const start = at;
-    at += line.length + 1;
-    return start;
-  });
-  let i = 0;
-  while (i < lines.length) {
-    if (!/^<{7,}( |$)/.test(lines[i])) {
-      i += 1;
-      continue;
-    }
-    const start = i;
-    const ours = [];
-    let j = i + 1;
-    let base = null;
-    let theirs = [];
-    let closed = false;
-    while (j < lines.length && !/^={7,}$/.test(lines[j]) && !/^\|{7,}( |$)/.test(lines[j])) {
-      ours.push(lines[j]);
-      j += 1;
-    }
-    if (j < lines.length && /^\|{7,}( |$)/.test(lines[j])) {
-      base = [];
-      j += 1;
-      while (j < lines.length && !/^={7,}$/.test(lines[j])) {
-        base.push(lines[j]);
-        j += 1;
-      }
-    }
-    if (j < lines.length && /^={7,}$/.test(lines[j])) {
-      j += 1;
-      while (j < lines.length && !/^>{7,}( |$)/.test(lines[j])) {
-        theirs.push(lines[j]);
-        j += 1;
-      }
-      if (j < lines.length) closed = true;
-    }
-    if (!closed) return hunks;
-    hunks.push({ index: hunks.length, start: offsets[start], end: offsets[j] + lines[j].length + 1, ours, theirs, base, startLine: start + 1, endLine: j + 1 });
-    i = j + 1;
-  }
-  return hunks;
-}
-
-/** Accept one hunk: `current`, `incoming`, or `both` (current first, the way git writes it). */
-function exConflictAccept(text, index, choice) {
-  const hunks = exConflictHunks(text);
-  const hunk = hunks[index];
-  if (!hunk) return String(text ?? "");
-  const side = choice === "incoming" ? hunk.theirs : choice === "both" ? [...hunk.ours, ...hunk.theirs] : hunk.ours;
-  const replacement = side.length ? side.join("\n") + "\n" : "";
-  return String(text).slice(0, hunk.start) + replacement + String(text).slice(hunk.end);
-}
-
-// ---------- text onto the clipboard ---------------------------------------
-/**
- * Copying a path goes through the browser's clipboard where there is one. A board reached over the
- * network is not a secure context and has none, so the caller's selection-copy stands in for it; a copy
- * that neither can do rejects, and the drawer then says the path out loud instead.
- */
-function exCopyText(text, ports) {
-  if (ports?.writeText) return Promise.resolve(ports.writeText(text));
-  if (ports?.selectCopy) return Promise.resolve(ports.selectCopy(text));
-  return Promise.reject(new Error("no clipboard on this page"));
-}
-
-// ---------- the icon a name wears ----------------------------------------
-/**
- * The Seti theme's own answer for a file: its exact name first, then the longest extension it knows,
- * then the theme's default. Folders are the theme's codicons, which is what VS Code draws for an icon
- * theme that names no folder of its own — and this one names none.
- */
-function exIcon(theme, entry) {
-  if (!theme || entry?.dir) return null;
-  const name = String(entry.name ?? "").toLowerCase();
-  const defs = theme.iconDefinitions ?? {};
-  let key = theme.fileNames?.[name];
-  if (!key) {
-    const parts = name.split(".");
-    for (let at = 1; at < parts.length && !key; at += 1) key = theme.fileExtensions?.[parts.slice(at).join(".")];
-  }
-  const def = defs[key ?? theme.file];
-  if (!def?.fontCharacter) return null;
-  const code = Number.parseInt(String(def.fontCharacter).replace(/^\\/, ""), 16);
-  if (!Number.isFinite(code)) return null;
-  return { glyph: String.fromCodePoint(code), color: def.fontColor || "" };
-}
-
-/** What Git says about a name, in the one word the row's colour is chosen by. */
-function exGitKind(git) {
-  const xy = String(git ?? "");
-  if (!xy.trim()) return "";
-  if (xy.includes("U") || xy === "AA" || xy === "DD") return "conflicting";
-  if (xy.includes("D")) return "deleted";
-  if (xy.includes("A") || xy === "??") return "untracked";
-  if (xy.includes("!")) return "ignored";
-  if (xy.includes("M") || xy.includes("R") || xy.includes("T")) return "modified";
-  return "modified";
-}
-
-/**
- * The letter VS Code puts at the right of a decorated row. A name Git has never tracked wears `U`, which
- * is the badge VS Code shows; `?` is only how Git's own porcelain spells it.
- */
-function exGitBadge(git) {
-  const letters = String(git ?? "").replace(/\s/g, "");
-  if (!letters) return "";
-  if (letters === "??") return "U";
-  return letters[0];
-}
-
-// ---------- what the editor's save leaves behind ---------------------------
-/**
- * The file the editor holds once the daemon has taken the write. The two stamps are the ones the answer
- * named, and they are kept when they are numbers of their own: an emptied file's size is `0`, and that
- * zero is what the next save is checked against, so it may not be folded away like a missing number.
- */
-function exSavedDoc(doc, content, answer) {
-  const stamp = (value, fallback) => {
-    const number = typeof value === "string" && value.trim() ? Number(value) : value;
-    return typeof number === "number" && Number.isFinite(number) ? number : fallback;
-  };
-  return {
-    ...doc,
-    text: String(content ?? ""),
-    mtime: stamp(answer?.mtime, doc.mtime),
-    size: stamp(answer?.size, doc.size),
-  };
-}
-
-/**
- * What the status line says when a save lands. Text typed while the write was out is still unsaved, so
- * the answer is read against what the surface holds now rather than against the text that was sent.
- */
-function exSaveStatus(dirty) {
-  return dirty ? { text: "unsaved changes", tone: "dirty" } : { text: "saved", tone: "" };
-}
-
-const explorerCore = {
-  join: exJoin,
-  parentOf: exParentOf,
-  dotName: exDotName,
-  ancestors: exAncestors,
-  depthOf: exDepthOf,
-  under: exUnder,
-  cleanPath: exCleanPath,
-  basename: exBasename,
-  shortPath: exShortPath,
-  sortEntries: exSortEntries,
-  listing: exListing,
-  listingStart: exListingStart,
-  listingPage: exListingPage,
-  selection: exSelection,
-  select: exSelect,
-  selectToggle: exSelectToggle,
-  selectRange: exSelectRange,
-  selectAll: exSelectAll,
-  pressOpens: exPressOpens,
-  pressAgain: exPressAgain,
-  pressAction: exPressAction,
-  editTarget: exEditTarget,
-  previewKind: exPreviewKind,
-  selectKeep: exSelectKeep,
-  rebasePath: exRebasePath,
-  rebaseListing: exRebaseListing,
-  rebaseHeld: exRebaseHeld,
-  rebaseTree: exRebaseTree,
-  clipboard: exClip,
-  clipSet: exClipSet,
-  clipClear: exClipClear,
-  pasteTrouble: exPasteTrouble,
-  dragKind: exDragKind,
-  dragPayload: exDragPayload,
-  readDrag: exReadDrag,
-  absolute: exAbsolute,
-  relative: exRelative,
-  attachRefs: exAttachRefs,
-  retargetRefs: exRetargetRefs,
-  markMissing: exMarkMissing,
-  deleteResult: exDeleteResult,
-  permanentPaths: exPermanentPaths,
-  failedLines: exFailedLines,
-  nameTrouble: exNameTrouble,
-  drawers: exDrawers,
-  drawerOpen: exDrawerOpen,
-  drawerClose: exDrawerClose,
-  drawerToggle: exDrawerToggle,
-  escapeTarget: exEscapeTarget,
-  boardLetter: exBoardLetter,
-  conflictHunks: exConflictHunks,
-  conflictAccept: exConflictAccept,
-  copyText: exCopyText,
-  icon: exIcon,
-  gitKind: exGitKind,
-  gitBadge: exGitBadge,
-  saveDoc: exSavedDoc,
-  saveStatus: exSaveStatus,
-  PATH_MIME: EXPLORER_PATH_MIME,
-};
-
-// ---------- explorer: the decisions end ----------------------------------
+const downloadCard = createCardDownloader({ auth, footNote: (text, bad) => footNote(text, bad), el });
 /** The card dot's colour, in one place so the card and its rail row cannot drift apart. */
 const dotKind = (kind) =>
   kind === "html" ? "code" : kind === "question" ? "question" : kind === "sticky" ? "sticky" : "note";
 /**
- * The world is zoomed with the CSS `zoom` property, so text is laid out at the size it is
- * shown at and never softens the way a scaled bitmap does. `zoom` scales the element's own
- * offsets too, hence dividing the pan by the scale.
+ * Panning and zooming run on `#world` via pure CSS transforms so layout never reflows or
+ * shifts card contents. Active gestures enable `will-change: transform` and `translate3d`,
+ * and settling clears `will-change` back to a 2D transform so browsers re-rasterize cards
+ * sharply at the final zoom level. `--zoom` stays published for hairline compensation.
  */
-const ZOOM_SUPPORTED = typeof CSS !== "undefined" && typeof CSS.supports === "function" && CSS.supports("zoom", "2");
 // Keep each wheel delta and pivot, but share one viewport measure and one DOM update per frame.
 let viewFrame = 0;
 let wheelBox = null;
 const wheelCanvas = () => (wheelBox ??= { rect: uiRect(viewport), height: viewport.clientHeight });
 let arrowZoom;
-const applyView = () => {
+const applyView = ({ gesture = false } = {}) => {
   // A direct pan, fit or zoom lands now: a wheel frame still queued would only write it again.
   if (viewFrame) {
     cancelAnimationFrame(viewFrame);
     viewFrame = 0;
   }
   wheelBox = null;
-  if (ZOOM_SUPPORTED) {
-    world.style.zoom = view.k;
-    world.style.left = `${view.x / view.k}px`;
-    world.style.top = `${view.y / view.k}px`;
-  } else {
-    // Older browsers only have the bitmap scale, which softens text while it catches up.
-    world.style.transform = `translate(${view.x}px, ${view.y}px) scale(${view.k})`;
-  }
+  boardCamera.apply(view, { gesture });
   if (typeof recomputePill === "function") recomputePill();
   resetBtn.textContent = `${Math.round(view.k * 100)}%`;
   // The board's zoom scales the focus ring drawn inside it too, so the rule in index.html
@@ -1638,7 +709,7 @@ function applyViewSoon() {
   if (viewFrame) return;
   viewFrame = requestAnimationFrame(() => {
     viewFrame = 0;
-    applyView();
+    applyView({ gesture: true });
   });
 }
 
@@ -1907,449 +978,6 @@ function markdownImage(label, source) {
   return wrap;
 }
 
-function sanitizeSvg(svg) {
-  return svg
-    .replace(/<\s*script[\s\S]*?<\s*\/\s*script\s*>/gi, "")
-    .replace(/\son\w+\s*=\s*("[^"]*"|'[^']*'|[^\s>]+)/gi, "")
-    .replace(/javascript:/gi, "");
-}
-
-// ---------- mermaid -------------------------------------------------------
-// The bundle is 3.5 MB and most cards hold no diagram, so it is fetched the first time a card asks
-// for one and never before that. A board that only shows markdown never pays for it.
-let mermaidReady = null;
-
-function loadMermaid() {
-  if (window.mermaid) return Promise.resolve(window.mermaid);
-  if (!mermaidReady) {
-    mermaidReady = new Promise((resolve, reject) => {
-      const script = document.createElement("script");
-      script.src = "/client/mermaid-min.js";
-      script.onload = () => {
-        // The board's own palette, so a diagram lands looking like the card around it instead of
-        // like mermaid's default purple.
-        // The roles are the board's, read off the page root: the theme is set once for every
-        // diagram on it, so it cannot answer for one card at a time.
-        const page = tokensFor(document.documentElement);
-        const pageInk = page.paint(["--studio-color-page", "--bg"], "#0d1117");
-        const inkText = page.paint(["--studio-color-text", "--text"], "#e6edf3");
-        window.mermaid.initialize({
-          startOnLoad: false,
-          securityLevel: "strict",
-          theme: "base",
-          themeVariables: {
-            darkMode: true,
-            background: pageInk,
-            primaryColor: page.paint(["--studio-color-raised", "--card-head"], "#1c2128"),
-            primaryTextColor: inkText,
-            primaryBorderColor: page.paint(["--studio-color-divider", "--border"], "#30363d"),
-            secondaryColor: page.paint(["--studio-color-panel", "--card"], "#161b22"),
-            tertiaryColor: page.paint(["--studio-color-surface-hover"], "#21262d"),
-            lineColor: page.paint(["--muted", "--studio-color-text-muted"], "#7d8590"),
-            textColor: inkText,
-            edgeLabelBackground: pageInk,
-            fontFamily: page.font(["--studio-font-ui"], "system-ui, -apple-system, 'Segoe UI', sans-serif"),
-            fontSize: page.length(["--studio-type-ui"], "14px"),
-          },
-        });
-        resolve(window.mermaid);
-      };
-      // A missing bundle leaves the next card free to try again rather than failing for the session.
-      script.onerror = () => {
-        mermaidReady = null;
-        reject(new Error("mermaid-min.js did not load"));
-      };
-      document.head.appendChild(script);
-    });
-  }
-  return mermaidReady;
-}
-
-// ---------- chart.js ------------------------------------------------------
-// The same bargain as mermaid: a card that holds no chart never pays for a charting library. Chart.js
-// arrives as a lazy global, and its defaults take the board's palette once so a config draws in the
-// card's own colours without naming them.
-let chartReady = null;
-
-/**
- * The board's own series colours, so a config that names none still draws as part of this page.
- * Read off the card the chart lives in, so a colour scoped to that card answers for it. The
- * last two hues have no approved role — the fourth is a generic series colour, not the
- * needs-answer role, so it is not read through one — and both stand as the literals they
- * always were, recorded here rather than remapped.
- */
-function seriesColours(scope) {
-  return [
-    scope.paint(["--studio-color-accent", "--accent"], "#58a6ff"),
-    scope.paint(["--studio-color-warning", "--amber"], "#d29922"),
-    scope.paint(["--studio-color-success", "--green"], "#3fb950"),
-    "#db61a2",
-    "#a371f7",
-  ];
-}
-/**
- * The 10px type a value label and a goal rule are drawn in, and the two colours the card already uses.
- * The size is the drawing's own — no approved size holds 10 — so only the family is a role.
- */
-function chartLabelFont(scope) {
-  return `10px ${scope.font(["--studio-font-ui"], "system-ui, -apple-system, 'Segoe UI', sans-serif")}`;
-}
-function chartLabelColour(scope) {
-  return scope.paint(["--muted", "--studio-color-text-muted"], "#7d8590");
-}
-function chartGoalColour(scope) {
-  return scope.paint(["--studio-color-warning", "--amber"], "#d29922");
-}
-/** A card holds a dozen marks before a number on every one of them reads as grit instead of values. */
-const MAX_VALUE_MARKS = 12;
-const MAX_VALUE_SERIES = 2;
-
-const between = (value, low, high) => Math.min(Math.max(value, low), Math.max(low, high));
-
-/**
- * A tick number the eye can take on a 400px card: `1250000` is `1.25M`, `1800` is `1.8k`, and `0.45`
- * is left alone. This is the reason the board sets the tick callback itself: a config is JSON, and JSON
- * cannot carry a function.
- */
-function compactNumber(value) {
-  if (typeof value !== "number" || !Number.isFinite(value)) return String(value);
-  // Only a fraction has zeros worth dropping: `340.0` is `340k`, and `340` stays `340`.
-  const trim = (text) => (text.includes(".") ? text.replace(/0+$/, "").replace(/\.$/, "") : text);
-  const size = Math.abs(value);
-  if (size >= 1e6) return `${trim((value / 1e6).toFixed(2))}M`;
-  if (size >= 1e3) return `${trim((value / 1e3).toFixed(1))}k`;
-  if (Number.isInteger(value)) return String(value);
-  return String(Number(value.toPrecision(3)));
-}
-
-/** The same colour, thin enough to sit under a line without reading as a block. */
-function faded(colour, alpha = 0.22) {
-  return rgbaOf(colour, alpha, colour);
-}
-
-/** An option the board itself reads, taken from the object the config was written with. */
-function boardOption(chart, name) {
-  const written = chart.config?.options ?? chart.options ?? {};
-  return written[name];
-}
-
-/** `indexAxis: "y"` turns a bar on its side, which is the one thing that moves a value label. */
-function sideways(chart) {
-  return chart.options?.indexAxis === "y";
-}
-
-/**
- * The palette is filled before the draw: Chart.js otherwise opens with its own red and teal, which are
- * not this board's, and the model rarely names a colour. A colour the config did name is kept.
- */
-function fillPalette(config, scope) {
-  const colours = seriesColours(scope);
-  const sets = Array.isArray(config.data?.datasets) ? config.data.datasets : [];
-  sets.forEach((dataset, index) => {
-    if (!dataset || typeof dataset !== "object") return;
-    const colour = colours[index % colours.length];
-    const kind = dataset.type || config.type;
-    if (dataset.backgroundColor === undefined) {
-      // A line or a radar is a shape, so its fill goes under the stroke rather than over the plot.
-      dataset.backgroundColor = kind === "line" || kind === "radar" ? faded(colour) : colour;
-    }
-    if (dataset.borderColor === undefined) dataset.borderColor = colour;
-  });
-}
-
-/**
- * Each datum's value, written just past the end of its mark. Registered once on the bundle, so every
- * chart on the board gets it and no config has to ask; `options.valueLabels: false` is the way out.
- */
-const boardValues = {
-  id: "boardValues",
-  afterDatasetsDraw(chart) {
-    if (boardOption(chart, "valueLabels") === false) return;
-    const sets = chart.data?.datasets ?? [];
-    const marks = sets.reduce((total, set) => total + (Array.isArray(set?.data) ? set.data.length : 0), 0);
-    if (!marks || marks > MAX_VALUE_MARKS || sets.length > MAX_VALUE_SERIES) return;
-    const area = chart.chartArea;
-    if (!area) return;
-    const { ctx } = chart;
-    // One scope for the whole draw: the font and the colour are read off one computed style,
-    // not a recalculation each. The scope was snapshotted from the attached holder when the
-    // chart was made (see drawChart) — this canvas is never in the document.
-    const scope = chart.canvas._studioTokens ?? tokensFor(chart.canvas);
-    ctx.save();
-    ctx.font = chartLabelFont(scope);
-    ctx.fillStyle = chartLabelColour(scope);
-    ctx.textBaseline = "top";
-    ctx.textAlign = "left";
-    sets.forEach((set, index) => {
-      const meta = chart.getDatasetMeta(index);
-      // A slice or a radar blade has no end to sit a number past, so only a bar and a line take one.
-      if (meta?.type !== "bar" && meta?.type !== "line") return;
-      const bar = meta.type === "bar";
-      (set.data ?? []).forEach((value, at) => {
-        // A mark of zero draws no length, and a nought beside it is a number nobody set out to read.
-        if (typeof value !== "number" || !Number.isFinite(value) || value === 0) return;
-        const mark = meta.data?.[at];
-        if (!mark) return;
-        const text = compactNumber(value);
-        const width = ctx.measureText(text).width;
-        // Above a vertical bar, and right of the bar's end or of the point, whichever this is.
-        const right = !bar || sideways(chart);
-        const left = right ? mark.x + 4 : mark.x - width / 2;
-        const top = right ? mark.y - 5 : mark.y - 13;
-        // A label that runs off the canvas is worth nothing, so it is held inside the plot area.
-        ctx.fillText(text, between(left, area.left, area.right - width), between(top, area.top, area.bottom - 10));
-      });
-    });
-    ctx.restore();
-  },
-};
-
-/**
- * A rule at the one value that matters, drawn by the board: `options: { goal: 250 }` is a plain number,
- * so it survives JSON, and the model never has to find a way to draw a line itself.
- */
-const boardGoal = {
-  id: "boardGoal",
-  afterDatasetsDraw(chart) {
-    const goal = boardOption(chart, "goal");
-    if (typeof goal !== "number" || !Number.isFinite(goal)) return;
-    const area = chart.chartArea;
-    if (!area) return;
-    const upright = sideways(chart);
-    const at = chart.scales?.[upright ? "x" : "y"]?.getPixelForValue(goal);
-    if (!Number.isFinite(at)) return;
-    const { ctx } = chart;
-    const text = `goal ${compactNumber(goal)}`;
-    const scope = chart.canvas._studioTokens ?? tokensFor(chart.canvas);
-    const goalColour = chartGoalColour(scope);
-    ctx.save();
-    ctx.font = chartLabelFont(scope);
-    ctx.fillStyle = goalColour;
-    ctx.strokeStyle = goalColour;
-    ctx.lineWidth = 1;
-    ctx.setLineDash([4, 4]);
-    ctx.beginPath();
-    if (upright) {
-      ctx.moveTo(at, area.top);
-      ctx.lineTo(at, area.bottom);
-    } else {
-      ctx.moveTo(area.left, at);
-      ctx.lineTo(area.right, at);
-    }
-    ctx.stroke();
-    ctx.setLineDash([]);
-    // The label sits at the end of the rule, held inside the plot so it cannot be clipped away.
-    if (upright) {
-      ctx.textAlign = "left";
-      ctx.textBaseline = "top";
-      ctx.fillText(text, between(at + 4, area.left, area.right - ctx.measureText(text).width), area.top + 2);
-    } else {
-      ctx.textAlign = "right";
-      ctx.textBaseline = "bottom";
-      ctx.fillText(text, area.right - 2, between(at - 2, area.top + 10, area.bottom));
-    }
-    ctx.restore();
-  },
-};
-
-function loadChartJs() {
-  if (window.Chart) return Promise.resolve(window.Chart);
-  if (!chartReady) {
-    chartReady = new Promise((resolve, reject) => {
-      const script = document.createElement("script");
-      script.src = "/client/chart-umd-min.js";
-      script.onload = () => {
-        // Not --text: the chart's ink is the dimmer prose colour, so it stays the literal it is —
-        // there is no approved role for it, and the text role would move it.
-        const page = tokensFor(document.documentElement);
-        window.Chart.defaults.color = "#c9d1d9";
-        window.Chart.defaults.borderColor = page.paint(["--studio-color-divider", "--border"], "#30363d");
-        window.Chart.defaults.font.family = page.font(["--studio-font-ui"], "system-ui, -apple-system, 'Segoe UI', sans-serif");
-        // 11 has no approved size role, so it stays the drawing's own number.
-        window.Chart.defaults.font.size = 11;
-        window.Chart.defaults.animation = false;
-        // A number on a tick is how a chart is read, and no config can carry the formatter that writes
-        // one, so the two scales that hold values take it here, once, for every chart on the board.
-        for (const scale of [window.Chart.defaults.scales.linear, window.Chart.defaults.scales.logarithmic]) {
-          if (scale?.ticks) scale.ticks.callback = (value) => compactNumber(value);
-        }
-        // The goal rule is drawn first so a value label sits over it rather than under a dash.
-        window.Chart.register(boardGoal, boardValues);
-        resolve(window.Chart);
-      };
-      // A missing bundle leaves the next card free to try again rather than failing for the session.
-      script.onerror = () => {
-        chartReady = null;
-        reject(new Error("chart-umd-min.js did not load"));
-      };
-      document.head.appendChild(script);
-    });
-  }
-  return chartReady;
-}
-
-/** Drawn diagrams by source: a card re-renders on every tick of the board, and parsing is not free. */
-const diagrams = new Map();
-/**
- * Charts by fence body, holding a PNG data URL: a card re-renders on every tick of the board, and a
- * redraw that has not changed must not pay for Chart.js at all.
- */
-const charts = new Map();
-let diagramSeq = 0;
-
-/**
- * Mermaid fits its drawing to the width on offer by putting `width="100%"` and a matching
- * `max-width` on the svg. A card is about 430px wide, so a sequence diagram that way becomes 6px
- * text. The drawing keeps its own size here and the wrapper scrolls instead.
- */
-function naturalSize(svg) {
-  const view = svg.match(/viewBox="[-\d.]+ [-\d.]+ ([\d.]+) ([\d.]+)"/);
-  if (!view) return svg;
-  return svg.replace(/<svg\b([^>]*)>/, (_m, attrs) => {
-    const kept = attrs
-      .replace(/\sstyle="[^"]*max-width[^"]*"/i, "")
-      .replace(/\swidth="100%"/, "");
-    return `<svg${kept} width="${Math.ceil(Number(view[1]))}" height="${Math.ceil(Number(view[2]))}">`;
-  });
-}
-
-/**
- * A mermaid fence draws itself once the bundle arrives. The holder is in place first, so the card
- * keeps its place while the drawing is on its way, and a diagram that will not parse shows its own
- * source with one line saying why, instead of an empty box.
- */
-function drawDiagram(holder, source) {
-  const drawn = diagrams.get(source);
-  if (drawn) {
-    holder.innerHTML = drawn;
-    return;
-  }
-  const id = `diagram-${(diagramSeq += 1)}`;
-  loadMermaid()
-    .then((mermaid) => mermaid.render(id, source))
-    .then(({ svg }) => {
-      const clean = sanitizeSvg(naturalSize(svg));
-      diagrams.set(source, clean);
-      holder.innerHTML = clean;
-    })
-    .catch((error) => {
-      // A failed render leaves mermaid's own error drawing behind in the document; drop it.
-      for (const left of [id, `d${id}`]) document.getElementById(left)?.remove();
-      const pre = el("pre");
-      const code = el("code");
-      code.textContent = source;
-      pre.appendChild(code);
-      const why = el("p", "diagram-error");
-      why.textContent = `mermaid could not draw this: ${String(error.message || error).split("\n")[0]}`;
-      holder.replaceChildren(pre, why);
-    });
-}
-
-/** The size a chart is drawn at, in CSS pixels. A card is about 430px wide, so the card's CSS scales it. */
-const CHART_WIDTH = 400;
-const CHART_HEIGHT = 240;
-/** Past this the body is too large to draw, and the card says so instead of parsing it. */
-const CHART_BODY_LIMIT = 20000;
-
-function chartImage(png) {
-  const img = document.createElement("img");
-  img.src = png;
-  // The picture carries several times the pixels the card shows, so it is held to the card's own
-  // width here: a wide card must not stretch a chart, and the CSS shrinks the extra pixels away.
-  img.style.width = `${CHART_WIDTH}px`;
-  // The drawing says nothing a screen reader could not take from the sentence above it.
-  img.alt = "";
-  return img;
-}
-
-/**
- * A chart fence that will not parse shows why, and the one line that says what the block is meant to
- * be. The model wrote the block, so the error is addressed to the model: never a blank box.
- */
-function chartProblem(why) {
-  const pre = el("pre");
-  const code = el("code");
-  code.textContent = why;
-  pre.appendChild(code);
-  const hint = el("p");
-  hint.textContent = "a chart block is a Chart.js config as JSON, see prompts/skills/chart.md";
-  return [pre, hint];
-}
-
-/**
- * A chart fence is a Chart.js config written as JSON, and it reaches the card as a PNG. A card body is
- * rebuilt on every tick of the board, so no Chart instance may outlive the paint: the drawing is
- * snapshotted and destroyed in the same turn, and the data URL is what the next tick reuses.
- */
-function drawChart(holder, body) {
-  const drawn = charts.get(body);
-  if (drawn) {
-    holder.appendChild(chartImage(drawn));
-    return;
-  }
-  let config;
-  // Checked before the parse, so an oversized body names the number instead of failing inside the parser.
-  if (body.length > CHART_BODY_LIMIT) {
-    holder.replaceChildren(...chartProblem(`a chart block holds at most ${CHART_BODY_LIMIT} characters, and this one is ${body.length}`));
-    return;
-  }
-  try {
-    // The body is data, so it is parsed and never evaluated: a config cannot run, by construction.
-    config = JSON.parse(body);
-  } catch (error) {
-    holder.replaceChildren(...chartProblem(String(error.message || error)));
-    return;
-  }
-  if (!config || typeof config !== "object" || !config.type || !config.data) {
-    holder.replaceChildren(...chartProblem("a chart config needs a `type` and a `data` object"));
-    return;
-  }
-  loadChartJs()
-    .then((Chart) => {
-      // The board zooms to 400% and a picture is only as sharp as the pixels it was painted with, so
-      // the snapshot carries four times the screen's own density. The cap keeps a dense screen from
-      // paying for detail no zoom can show.
-      const density = Math.min(8, 4 * (window.devicePixelRatio || 1));
-      const canvas = document.createElement("canvas");
-      // Chart.js reads these as the CSS size and multiplies by `devicePixelRatio` into the backing
-      // store, so the layout stays CHART_WIDTH whatever the density is, and the card scales the
-      // extra pixels back into that width.
-      canvas.width = CHART_WIDTH;
-      canvas.height = CHART_HEIGHT;
-      // The colours are the board's unless the config named its own, so this runs before the draw.
-      // One scope per chart, snapshotted from the holder — the canvas itself is never attached,
-      // so reading it in a plugin would inherit nothing and answer the fallback. The plugins
-      // draw from this same scope, so a chart pays one style read, not one per colour per draw.
-      const scope = tokensFor(holder);
-      canvas._studioTokens = scope;
-      fillPalette(config, scope);
-      const chart = new Chart(canvas, {
-        ...config,
-        options: {
-          ...config.options,
-          // A card cannot be a live canvas, so the options that would tie the drawing to one are the
-          // board's to set, and the config may style every other thing it likes.
-          responsive: false,
-          maintainAspectRatio: false,
-          animation: false,
-          devicePixelRatio: density,
-        },
-      });
-      let png;
-      try {
-        // A canvas outside the document is never laid out by the browser, so Chart.js leaves the
-        // first paint to the caller. One update lays it out and draws it.
-        chart.update();
-        png = canvas.toDataURL("image/png");
-      } finally {
-        chart.destroy();
-      }
-      charts.set(body, png);
-      holder.replaceChildren(chartImage(png));
-    })
-    .catch((error) => holder.replaceChildren(...chartProblem(String(error.message || error))));
-}
-
 function markdownFence({ language, body, marker, closed, nested }) {
   // Rich blocks stay a Classic feature. Keep the existing backtick syntax for active previews.
   if (closed && !nested && marker[0] === "`") {
@@ -2399,8 +1027,9 @@ function markdownFence({ language, body, marker, closed, nested }) {
   return wrap;
 }
 
-function renderMarkdown(markdown, rich = true) {
+function renderMarkdown(markdown, rich = true, previewPath = "") {
   return renderBoardMarkdown(el("div", "board-markdown"), markdown, {
+    resolveRelativeFile: previewPath ? path => exCleanPath(exJoin(exParentOf(previewPath), path)) : undefined,
     hostname: location.hostname,
     cardLink: key => ({ class: "xref", href: "#", "data-key": key, title: `jump to ${key}` }),
     fileLink: path => ({ class: "file-link", href: "#", "data-path": path }),
@@ -3186,16 +1815,22 @@ function turnNode(entry, turn, index) {
   // alone: it is still going, so calling it stopped would invent an ending the run has not reached.
   if (turn.status === "stopped" || turn.status === "queued" || turn.error) {
     const status = el("div", `turn-status ${turn.status || "queued"}`);
+    const queuesSteer = (entry.data?.answersWith ?? entry.data)?.capabilities?.steer === "queue";
+    const queuedNext = turn.status === "queued" && queuesSteer && turn.mode === "steer";
     if (turn.status === "stopped") {
       const label = el("span", "turn-label");
       label.textContent = turn.error ? `stopped · ${turn.error}` : "stopped";
+      status.appendChild(label);
+    } else if (queuedNext) {
+      const label = el("span", "turn-label queued-next");
+      label.textContent = turn.error ? `queued next · ${turn.error}` : "queued next";
       status.appendChild(label);
     } else if (turn.error) {
       const label = el("span", "turn-label");
       label.textContent = turn.error;
       status.appendChild(label);
     }
-    if (turn.status === "queued") status.appendChild(queuedActs(entry, wrap, index));
+    if (turn.status === "queued") status.appendChild(queuedActs(entry, wrap, index, turn));
     // A connection error fits on this line; a longer reason is readable in full on hover.
     if (turn.error) status.title = turn.error;
     wrap.appendChild(status);
@@ -3220,9 +1855,40 @@ function turnNode(entry, turn, index) {
   return wrap;
 }
 
-/** The two things a message the child has not read may still be given: new words, or none. */
-function queuedActs(entry, wrap, index) {
+/**
+ * A bolt drawn at twelve pixels: the press that nudges a queued message into the run in flight as a
+ * steer, keeping a single monochrome shape across platforms.
+ */
+const STEER_GLYPH =
+  '<svg viewBox="0 0 12 12" aria-hidden="true"><path d="M6.8 1.5 2.8 6.5h3l-.6 4 4-5h-3z"/></svg>';
+
+/** What a message the child has not read may still be given: nudged as a steer, rewritten, or taken back. */
+function queuedActs(entry, wrap, index, turn) {
   const acts = el("div", "turn-acts");
+  const queuesSteer = (entry.data?.answersWith ?? entry.data)?.capabilities?.steer === "queue";
+  if (!(queuesSteer && turn?.mode === "steer")) {
+    const steer = el("button", "turn-act steer");
+    steer.type = "button";
+    const icon = el("span", "turn-act-icon");
+    icon.innerHTML = STEER_GLYPH;
+    const label = el("span", "turn-act-label");
+    label.textContent = queuesSteer ? "queue next" : "steer";
+    steer.append(icon, label);
+    steer.title = queuesSteer
+      ? "move this message ahead of ordinary queued messages"
+      : "nudge this message into the run in flight as a steer";
+    steer.setAttribute(
+      "aria-label",
+      queuesSteer ? "move this queued message ahead of ordinary queued messages" : "steer this queued message into the run",
+    );
+    steer.addEventListener("pointerdown", (event) => event.preventDefault());
+    steer.addEventListener("click", (event) => {
+      event.stopPropagation();
+      entry.finishTurnEdit?.();
+      void steerQueued(entry, index, steer);
+    });
+    acts.append(steer);
+  }
   const edit = el("button", "turn-act");
   edit.type = "button";
   edit.textContent = "edit";
@@ -3259,7 +1925,7 @@ function queuedActs(entry, wrap, index) {
  */
 function startEditingTurn(entry, wrap, index) {
   if (wrap.dataset.editing) return;
-  const turn = Array.isArray(entry.data?.turns) ? entry.data.turns[index] : null;
+  const turn = entry.data?.turns?.[index - (entry.data.turnStart ?? 0)];
   if (!turn || turn.status !== "queued") return;
   // One field at a time: a press on another waiting message keeps what the open one holds and closes it.
   entry.finishTurnEdit?.(true);
@@ -3359,6 +2025,25 @@ async function dropQueued(entry, index) {
   }
 }
 
+/** Promote a queued message into a steer on the run in flight (or ahead of ordinary queued messages on agy). */
+async function steerQueued(entry, index, button) {
+  if (button?.disabled) return;
+  if (button) button.disabled = true;
+  try {
+    const response = await fetch(`/message/steer?${auth}`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ cardId: entry.id, turn: index }),
+    });
+    if (!response.ok) throw new Error((await response.text()).slice(0, 120) || response.statusText);
+    const done = await response.json?.().catch(() => null);
+    footNote(done?.disposition === "queued_next" ? "queued message moved to run next" : "queued message steered into the run");
+  } catch (error) {
+    if (button) button.disabled = false;
+    footNote(`could not steer the queued message: ${error.message || error}`, true);
+  }
+}
+
 /**
  * A message the human took back before the child read it. The daemon keeps the turn so every queued
  * message after it keeps the number it was given, and the client draws nothing for it: taking a message
@@ -3398,9 +2083,9 @@ function turnShape(turn) {
 // Give Chromium one visible layout to remember turn heights before it can skip old turns.
 function deferOldTurns(thread) {
   const last = thread.lastElementChild;
-  if (mobileOn() || !last || thread.childElementCount < 8 || thread.classList.contains("defer-turn-layout")) return;
+  if (!last || thread.childElementCount < 8 || thread.classList.contains("defer-turn-layout")) return;
   requestAnimationFrame(() => requestAnimationFrame(() => {
-    if (!mobileOn() && thread.lastElementChild === last && thread.offsetHeight > 0) {
+    if (thread.lastElementChild === last && thread.offsetHeight > 0) {
       thread.classList.add("defer-turn-layout");
     }
   }));
@@ -3476,27 +2161,89 @@ function pinToBottom(entry) {
   settle();
 }
 
+function paintHistoryButton(entry) {
+  if (!entry.historyButton && entry.historyStart > 0) {
+    const button = el("button", "thread-history studio-control");
+    button.type = "button";
+    button.addEventListener("click", () => void loadOlderTurns(entry));
+    entry.thread.before(button);
+    entry.historyButton = button;
+  }
+  const button = entry.historyButton;
+  if (!button) return;
+  button.hidden = entry.historyStart === 0;
+  button.disabled = Boolean(entry.historyLoading);
+  button.textContent = entry.historyLoading ? "Loading older messages…" : `Load older messages (${entry.historyStart})`;
+}
+
+async function loadOlderTurns(entry) {
+  const before = entry.historyStart;
+  if (!before || entry.historyLoading) return;
+  entry.historyLoading = true;
+  paintHistoryButton(entry);
+  try {
+    if (entry.data.turnStart) {
+      const params = new URLSearchParams(auth);
+      params.set("card", entry.id);
+      params.set("before", String(before));
+      const response = await fetch(`/card-history?${params}`, { cache: "no-store" });
+      await checkResponse(response);
+      const page = await response.json();
+      if (byId.get(entry.id) !== entry) return;
+      if (!Array.isArray(page.turns) || !Number.isSafeInteger(page.turnStart) || page.turnStart < 0 || page.turnStart + page.turns.length !== before || page.turns.length === 0) {
+        throw new Error("conversation history changed");
+      }
+      if (entry.data.turnStart === before) {
+        entry.data = { ...entry.data, turnStart: page.turnStart, turns: [...page.turns, ...entry.data.turns] };
+      }
+      entry.historyStart = page.turnStart;
+    } else {
+      // A live update carries full turns. Reveal the next page from that newer copy.
+      entry.historyStart = Math.max(0, before - 10);
+    }
+    const { scroll } = entry;
+    const top = scroll.scrollTop;
+    const height = scroll.scrollHeight;
+    entry.pinnedBottom = false;
+    paintThread(entry, entry.data);
+    cancelAnimationFrame(entry.scrollFrame);
+    scroll.scrollTop = top + scroll.scrollHeight - height;
+    refreshXrefs();
+  } catch (error) {
+    footNote(`Could not load older messages: ${error.message}`, true);
+  } finally {
+    entry.historyLoading = false;
+    paintHistoryButton(entry);
+  }
+}
+
 /**
  * Follow-ups live in the card they are about, below its body, so asking again never pushes a
  * new card onto the canvas.
  */
 function paintThread(entry, data) {
   const turns = Array.isArray(data.turns) ? data.turns : [];
+  const offset = data.turnStart ?? 0;
+  const count = offset + turns.length;
   const last = turns[turns.length - 1];
-  // A withdrawn turn is not drawn, but it keeps its place in the list: each row carries the daemon's own
-  // index, so every act on a row names the turn the daemon holds rather than the row's place on screen.
-  const rows = turns.map((turn, index) => ({ turn, index })).filter(({ turn }) => !withdrawnTurn(turn));
+  const unfinished = turns.findIndex((turn) => turn.streaming || turn.status === "queued" || turn.status === "sent");
+  entry.historyStart = Math.max(offset, Math.min(entry.historyStart ?? offset, unfinished < 0 ? count : offset + unfinished));
+  paintHistoryButton(entry);
+  // A withdrawn turn keeps its index, so row actions still address the daemon's own turn.
+  const rows = turns.slice(entry.historyStart - offset)
+    .map((turn, index) => ({ turn, index: index + entry.historyStart }))
+    .filter(({ turn }) => !withdrawnTurn(turn));
   // A thread the card is created with is drawn as history, so this paint is the last one that can say
   // the conversation is opening: read before `threadSeen` is seeded below.
   const firstPaint = entry.threadSeen === undefined;
   // News is a turn that was not there before, or the last turn's answer landing; a thread the
   // card is created with is history. Either way it fires once per real answer.
-  const seen = entry.threadSeen ?? { count: turns.length, answered: Boolean(last?.reply) };
+  const seen = entry.threadSeen ?? { count, answered: Boolean(last?.reply) };
   // A card created with no turns carries no conversation to open, so the paint that gives it its first
   // one is the paint that opens it, exactly as a first paint would.
-  const opened = !firstPaint && seen.count === 0 && turns.length > 0;
-  const fresh = turns.length > seen.count || (Boolean(last?.reply) && !seen.answered);
-  entry.threadSeen = { count: turns.length, answered: Boolean(last?.reply) };
+  const opened = !firstPaint && seen.count === 0 && count > 0;
+  const fresh = count > seen.count || (Boolean(last?.reply) && !seen.answered);
+  entry.threadSeen = { count, answered: Boolean(last?.reply) };
   // A card whose every turn was taken back has nothing to read, so its strip takes no border and no padding.
   entry.thread.hidden = rows.length === 0;
   // Reading position: an answer growing under someone who is already at the bottom keeps them
@@ -3614,10 +2361,28 @@ function stickyBody(data) {
     reply.appendChild(renderMarkdown(data.reply));
     holder.appendChild(reply);
   }
-  // The tree this thread works in, so its branch can be found without reading what the agent was
-  // told. A thread with no tree says why: the folder is not a repository, or git refused.
-  if (data.worktree) holder.appendChild(worktreeLine(data.worktree));
+  // The tree's branch lives in the card head; the body only keeps the worktree line when there is a
+  // skip reason or an ignore warning that needs room beyond the head's subtitle.
+  if (data.worktree && (data.worktree.skipped || data.worktree.ignored === false)) {
+    holder.appendChild(worktreeLine(data.worktree));
+  }
   return holder;
+}
+
+/** The branch name a thread commits on, or its detached base before it cuts one. */
+function worktreeLabel(tree) {
+  if (!tree || tree.skipped) return "";
+  return tree.branch ?? (tree.base ? `detached on ${tree.base}` : "");
+}
+
+/** Full tooltip text for a thread's worktree: branch (if named), path, and base branch. */
+function worktreeTitle(tree) {
+  if (!tree || tree.skipped) return "";
+  const parts = [];
+  if (tree.branch) parts.push(tree.branch);
+  if (tree.path) parts.push(tree.path);
+  if (tree.base) parts.push(`cut from ${tree.base}`);
+  return parts.join("\n");
 }
 
 /** The branch a thread commits on, and the path its work sits at, in one muted line. */
@@ -3631,7 +2396,7 @@ function worktreeLine(tree) {
   const branch = el("span", "tree-branch");
   // A tree on its detached base has no branch until the child cuts one, and the line says which base
   // it is standing on rather than leaving an empty slot the human has to interpret.
-  branch.textContent = tree.branch ?? `detached on ${tree.base}`;
+  branch.textContent = worktreeLabel(tree);
   line.appendChild(branch);
   if (tree.ignored === false) {
     const warn = el("span", "tree-warn");
@@ -3639,7 +2404,7 @@ function worktreeLine(tree) {
     warn.title = `${tree.path}\n.gitignore does not cover .agents/, so this tree shows in git status`;
     line.appendChild(warn);
   }
-  line.title = tree.path ? `${tree.path}\ncut from ${tree.base}` : "";
+  line.title = worktreeTitle(tree);
   return line;
 }
 
@@ -3841,21 +2606,25 @@ function makeCard(data, quiet = false) {
   head.innerHTML = `
     <span class="dot ${dotKind(kind)}"></span>
     <span class="title"></span>
+    <span class="pin-badge" title="pinned card" aria-hidden="true">${PIN_GLYPH}</span>
     <span class="role-chip"></span>
     <span class="mode-chip"></span>
     <span class="sub"></span>
     <span class="spacer"></span>
     <button type="button" class="ask-pill" aria-label="centre this question">answer needed</button>
     <span class="chip"></span>
-    ${kind === "sticky" ? `<span class="short-id" title="${data.id}">${String(data.id).slice(0, 8)}</span>` : ""}
-    <button type="button" class="download-note" title="download this note as .md and .pdf" aria-label="download this note as .md and .pdf">${DOWNLOAD_GLYPH}</button>
-    <button type="button" class="duplicate" title="duplicate this card" aria-label="duplicate this card">${DUPLICATE_GLYPH}</button>
-    <button class="pin" title="pin this card" aria-label="pin this card">${PIN_GLYPH}</button>
+    <button type="button" class="card-more" title="card actions" aria-label="card actions" aria-haspopup="menu" aria-expanded="false">⋯</button>
     <button class="min" title="minimize this card" aria-label="minimize this card">▾</button>
-    <button class="reply" title="ask a follow-up about this card" aria-label="ask a follow-up about this card">↩</button>
-    <button class="edit" title="edit this note" aria-label="edit this note">✎</button>
-    ${kind === "sticky" ? `<button type="button" class="trash" title="remove this thread, its conversation, and any folder and branch it worked in" aria-label="remove this thread">${TRASH_GLYPH}</button>` : ""}
-    <button class="close" title="close" aria-label="close">×</button>`;
+    <button class="close" title="close" aria-label="close">×</button>
+    <span class="card-actions-store" hidden>
+      ${kind === "sticky" ? `<span class="short-id"></span>` : ""}
+      <button type="button" class="download-note" title="download this note as .md and .pdf" aria-label="download this note as .md and .pdf">${DOWNLOAD_GLYPH}</button>
+      <button type="button" class="duplicate" title="duplicate this card" aria-label="duplicate this card">${DUPLICATE_GLYPH}</button>
+      <button class="pin" title="pin this card" aria-label="pin this card">${PIN_GLYPH}</button>
+      <button class="reply" title="ask a follow-up about this card" aria-label="ask a follow-up about this card">↩</button>
+      <button class="edit" title="edit this note" aria-label="edit this note">✎</button>
+      ${kind === "sticky" ? `<button type="button" class="trash" title="remove this thread, its conversation, and any folder and branch it worked in" aria-label="remove this thread">${TRASH_GLYPH}</button>` : ""}
+    </span>`;
   // One scroll column holds the note and its follow-ups, so a long card has one scrollbar.
   const scroll = el("div", "card-scroll");
   const body = el("div", "body");
@@ -3879,7 +2648,7 @@ function makeCard(data, quiet = false) {
   // A restored card is one you already had, so it does not carry a "new" tag.
   if (replaying || quiet) badge.style.visibility = "hidden";
   badge.textContent = "new";
-  head.insertBefore(badge, head.querySelector(".close"));
+  head.insertBefore(badge, head.querySelector(".card-more"));
   if (!replaying) {
     card.classList.add("fresh");
     // Watched only while it can still stop being new.
@@ -3911,6 +2680,7 @@ function makeCard(data, quiet = false) {
     subEl: head.querySelector(".sub"),
     chipEl: head.querySelector(".chip"),
     askPill: head.querySelector(".ask-pill"),
+    duplicateBtn: head.querySelector(".duplicate"),
     data,
   };
   byId.set(data.id, entry);
@@ -3934,11 +2704,15 @@ function makeCard(data, quiet = false) {
     event.stopPropagation();
     centreQuestion(entry);
   });
-  // The id is how a thread is named in a message and in a bug report, so its card head wears the
-  // first eight of it in the head's right-hand row, and one click on those eight letters puts the
-  // whole id on the clipboard; the tooltip is the whole id too, and the footer repeats it if the clipboard is refused.
+  head.querySelector(".card-more")?.addEventListener("click", (event) => {
+    event.stopPropagation();
+    cardMenu.openFor(entry, event.currentTarget);
+  });
+  // The id is how a thread is named in a message and in a bug report, so the card store keeps it
+  // and one click in the menu puts the whole id on the clipboard; the footer repeats it if refused.
   const shortId = head.querySelector(".short-id");
   if (shortId) {
+    shortId.textContent = String(data.id).slice(0, 8);
     shortId.title = String(data.id);
     shortId.setAttribute("aria-label", `copy the thread id of ${data.title || "this card"}`);
     shortId.addEventListener("click", (event) => {
@@ -3957,7 +2731,10 @@ function makeCard(data, quiet = false) {
   });
   // A duplicate is asked of the daemon and drawn from its broadcast, so the press only sends the id: a
   // thread comes back as a new card with a new id, and a plain card as a copy of itself.
-  head.querySelector(".duplicate").addEventListener("click", (event) => {
+  head.addEventListener("contextmenu", (event) => {
+    if (entry.data.answersWith) actOpenMenu(event, card);
+  });
+  entry.duplicateBtn.addEventListener("click", (event) => {
     event.stopPropagation();
     void duplicateCard(entry);
   });
@@ -4092,19 +2869,14 @@ function makeCard(data, quiet = false) {
   });
 
   grip.addEventListener("pointerdown", (event) => {
-    if (event.button !== 0 || mobileOn()) return;
+    if (event.button !== 0) return;
     event.stopPropagation();
     event.preventDefault();
     const sx = event.clientX;
     const sy = event.clientY;
     const ow = card.offsetWidth;
     const oh = card.offsetHeight;
-    // A resize started wide and released narrow must put back exactly what it held, marks included.
-    const sizedBefore = card.dataset.sized;
-    const autoBefore = card.classList.contains("auto-height");
     const move = (ev) => {
-      // Past the breakpoint the canvas is hidden: stop measuring the presentation.
-      if (mobileOn()) return;
       const width = `${Math.max(240, ow + uiPx(ev.clientX - sx) / view.k)}px`;
       if (card.style.width !== width) {
         entry.thread.classList.remove("defer-turn-layout");
@@ -4120,18 +2892,6 @@ function makeCard(data, quiet = false) {
     const up = () => {
       removeEventListener("pointermove", move);
       removeEventListener("pointerup", up);
-      // Released narrow, the sizes since the crossing are the presentation: put back what the
-      // press found and write nothing.
-      if (mobileOn()) {
-        card.style.width = `${ow}px`;
-        card.style.height = `${oh}px`;
-        if (sizedBefore === undefined) delete card.dataset.sized;
-        else card.dataset.sized = sizedBefore;
-        card.classList.toggle("auto-height", autoBefore);
-        scheduleMap();
-        scheduleArrows();
-        return;
-      }
       const rect = {
         x: Math.round(parseFloat(card.style.left)),
         y: Math.round(parseFloat(card.style.top)),
@@ -4175,6 +2935,8 @@ function paintFooter() {
   const selected = document.querySelector(".card.active");
   const data = selected ? byId.get(selected.dataset.id)?.data : null;
   const threadId = data ? (data.type === "sticky" ? data.id : (data.answersWith?.thread ?? data.threadRoot)) : null;
+  const quota = quotaLabel(runtimeOf(data));
+  footCtx.title = quota;
   const held = threadId ? threadFacts.get(threadId) : null;
   const money = (value) => (value > 0 ? `$${value < 0.01 ? value.toFixed(4) : value.toFixed(3)}` : "");
   const counts = (stats) => [stats.messages ? `${stats.messages} msgs` : "", stats.tools ? `${stats.tools} tools` : ""].filter(Boolean).join(" · ");
@@ -4188,7 +2950,8 @@ function paintFooter() {
     model.title = where;
     tokens.innerHTML = stats.input || stats.output ? `↑${shortNum(stats.input)} ↓${shortNum(stats.output)}${stats.cacheRead ? ` cache ${shortNum(stats.cacheRead)}` : ""}` : "";
     cost.textContent = money(stats.cost);
-    footCtx.textContent = stats.context ? `ctx ${compact(stats.context)}${stats.contextMax ? `/${compact(stats.contextMax)} · ${Math.round((stats.context / stats.contextMax) * 100)}%` : ""}` : "";
+    const ctx = stats.context ? `ctx ${compact(stats.context)}${stats.contextMax ? `/${compact(stats.contextMax)} · ${Math.round((stats.context / stats.contextMax) * 100)}%` : ""}` : "";
+    footCtx.textContent = [ctx, quota].filter(Boolean).join(" · ");
     footRun.textContent = held.running ? "running" : counts(stats);
     return;
   }
@@ -4322,9 +3085,6 @@ function dragGroup(card) {
 function startCardDrag(card, event, holdHandle = null) {
   // The text is not being selected, so the browser must not start selecting it.
   event.preventDefault();
-  // There is no canvas to drag on at a narrow width, and a drag there would measure and save
-  // the presentation instead of the board. The gestures stay desktop-only.
-  if (mobileOn()) return;
   const group = dragGroup(card);
   for (const other of group) other.classList.add("dragging");
   const sx = event.clientX;
@@ -4394,13 +3154,6 @@ function startCardDrag(card, event, holdHandle = null) {
     }
     for (const spot of from) {
       spot.card.classList.remove("dragging");
-      // A drag started wide and released narrow moved the hidden canvas: the cards go back where
-      // they were and nothing is written, the way a cancelled press behaves.
-      if (mobileOn()) {
-        spot.card.style.left = `${spot.x}px`;
-        spot.card.style.top = `${spot.y}px`;
-        continue;
-      }
       const x = Math.round(parseFloat(spot.card.style.left));
       const y = Math.round(parseFloat(spot.card.style.top));
       // The selection carries cards the drag never carried, so a card whose place the board already
@@ -4480,8 +3233,9 @@ function rememberThread(data) {
   const role = data.role || "";
   const parent = data.parentThread || "";
   const status = data.status || "";
-  if (known.title === title && known.role === role && known.parent === parent && known.status === status) return;
-  threadMeta.set(data.id, { title, role, parent, status });
+  const transcript = data.capabilities?.transcript;
+  if (known.title === title && known.role === role && known.parent === parent && known.status === status && known.transcript === transcript) return;
+  threadMeta.set(data.id, { title, role, parent, status, transcript });
   // A master's sub line says which child it is waiting on, so a child that starts or settles repaints the
   // card above it. One level is all the depth rule allows, so this cannot walk a chain.
   if (parent && known.status !== status) {
@@ -4504,15 +3258,30 @@ function masterTitle(threadId) {
 }
 
 /**
- * A spawned card says who spawned it. Its own status follows, because a child that has not spoken
- * yet has no body line to carry it, and `queued` is the one word a human needs there.
+ * A thread's head subtitle carries its working branch once it has a worktree, instead of repeating
+ * `sent` while the live border and activity strip already say the run is active. A spawned child
+ * names its master beside the branch, and a brand-new card with no worktree yet keeps `queued`.
  */
 function stickySub(data) {
-  const status = data.status || "queued";
-  if (!data.parentThread) return status;
   // A hidden master has no card on the board, so the child carries its name in the payload.
-  const master = masterTitle(data.parentThread) || data.parentTitle || "";
-  return master ? `spawned by ${master} · ${status}` : `spawned · ${status}`;
+  const master = data.parentThread ? (masterTitle(data.parentThread) || data.parentTitle || "") : "";
+  const origin = data.parentThread ? (master ? `spawned by ${master}` : "spawned") : "";
+  const branch = worktreeLabel(data.worktree);
+  if (branch) {
+    const text = origin ? `${branch} · ${origin}` : branch;
+    const title = [origin, worktreeTitle(data.worktree)].filter(Boolean).join("\n");
+    return { text, title };
+  }
+  if (data.worktree?.skipped) {
+    const text = origin ? `${origin} · no worktree` : "no worktree";
+    const title = [origin, `no worktree: ${data.worktree.skipped}`].filter(Boolean).join("\n");
+    return { text, title };
+  }
+  const status = data.status || "queued";
+  const shown = status === "sent" ? "" : status;
+  if (!origin) return { text: shown, title: "" };
+  const text = shown ? `${origin} · ${shown}` : origin;
+  return { text, title: text };
 }
 
 /**
@@ -4522,7 +3291,11 @@ function stickySub(data) {
 function bossSub(data, entry) {
   if (data.mode === "boss") {
     const waiting = runningChild(entry.id);
-    if (waiting) return `waiting on ${waiting}`;
+    if (waiting) {
+      const text = `waiting on ${waiting}`;
+      const title = [text, worktreeTitle(data.worktree)].filter(Boolean).join("\n");
+      return { text, title };
+    }
   }
   return stickySub(data);
 }
@@ -4608,7 +3381,6 @@ function paintCard(entry, data) {
   if (pausedOnly(entry.data, data)) {
     entry.data = data;
     entry.subEl.textContent = questionSub(data);
-    syncMobileTile(entry);
     return;
   }
   entry.data = data;
@@ -4629,13 +3401,15 @@ function paintCard(entry, data) {
   // The thread is remembered before the sub line is written: a boss's line asks which of its children is
   // still running, and that answer comes from what the cards have said so far.
   rememberThread(data);
-  entry.subEl.textContent = isHtml
-    ? `${(data.html ?? "").split("\n").length} lines`
+  const sub = isHtml
+    ? { text: `${(data.html ?? "").split("\n").length} lines`, title: "" }
     : data.type === "question"
-      ? questionSub(data)
+      ? { text: questionSub(data), title: "" }
       : data.type === "sticky"
         ? bossSub(data, entry)
-        : noteSub(data, entry);
+        : { text: noteSub(data, entry), title: "" };
+  entry.subEl.textContent = sub.text;
+  entry.subEl.title = sub.title;
   // The role is the promise a child was started under, so the card wears it as a chip. A thread the
   // human made has no role and the chip takes no space.
   const role = data.type === "sticky" ? data.role || "" : "";
@@ -4696,7 +3470,6 @@ function paintCard(entry, data) {
   paintThread(entry, data);
   fitContent(entry, data);
   syncRailCard(entry);
-  syncMobileTile(entry);
 }
 
 /**
@@ -4705,9 +3478,6 @@ function paintCard(entry, data) {
  * resized keeps that size. An answered sticky does the same for its reply.
  */
 function fitContent(entry, data) {
-  // The narrow presentation fixes the open card to the screen, so growing and saving a
-  // measured size here would write the presentation into the saved rect. Desktop growth only.
-  if (mobileOn()) return;
   if (entry.card.dataset.sized === "user" || entry.card.classList.contains("mini")) return;
   // An answer still being written would make the card grow, and grow it again, and every growth
   // writes this card's place to the daemon. It fits once, when the run has settled.
@@ -4718,8 +3488,6 @@ function fitContent(entry, data) {
   // column's scrollbar while the card sits at its default height.
   if (data.type !== "note" && data.type !== "question" && !answeredSticky && !threaded) return;
   requestAnimationFrame(() => {
-    // Scheduled while wide, run while narrow: the presentation must never be measured or saved.
-    if (mobileOn()) return;
     if (entry.card.dataset.sized === "user") return;
     // The note and its follow-ups share one column, so one measurement covers both.
     const tight = entry.scroll.scrollHeight > entry.scroll.clientHeight + 2;
@@ -4727,9 +3495,7 @@ function fitContent(entry, data) {
     entry.card.classList.add("auto-height");
     requestAnimationFrame(() => {
       // The card can be closed between the two frames, and a snapshot replay clears and
-      // re-creates the same id, so only this same entry may still claim a place. A crossing to
-      // the narrow presentation in between must not measure or save the screen, either.
-      if (mobileOn()) return;
+      // re-creates the same id, so only this same entry may still claim a place.
       if (byId.get(entry.id) !== entry) return;
       const w = entry.card.offsetWidth;
       const h = entry.card.offsetHeight;
@@ -4765,16 +3531,14 @@ function cardChanged(before, after) {
   // gaining a turn: compare what each turn draws, not only how many there are.
   const was = before.turns || [];
   const now = after.turns || [];
-  if (was.length !== now.length) return true;
+  if (was.length !== now.length || before.turnStart !== after.turnStart) return true;
   return now.some((turn, at) => {
     const old = was[at] || {};
     return (
-      old.text !== turn.text ||
-      old.status !== turn.status ||
+      turnShape(old) !== turnShape(turn) ||
       old.reply !== turn.reply ||
-      JSON.stringify(old.images ?? null) !== JSON.stringify(turn.images ?? null) ||
-      JSON.stringify(old.timeline ?? null) !== JSON.stringify(turn.timeline ?? null) ||
-      (old.interim ?? []).join("\u0000") !== (turn.interim ?? []).join("\u0000")
+      Boolean(old.streaming) !== Boolean(turn.streaming) ||
+      timelineTexts(old) !== timelineTexts(turn)
     );
   });
 }
@@ -4808,7 +3572,7 @@ function bodySame(before, after) {
   );
 }
 
-function applyMessage(data, quiet = false) {
+function applyMessage(data, quiet = false, refreshLinks = true) {
   const existing = byId.get(data.id);
   if (existing) {
     if (!replaying && !quiet) {
@@ -4838,7 +3602,7 @@ function applyMessage(data, quiet = false) {
   }
   const entry = makeCard(data, quiet);
   // A card that arrives can be what another card's link was waiting for.
-  refreshXrefs();
+  if (refreshLinks) refreshXrefs();
   recomputePill();
   if (!sawFirstCard) {
     sawFirstCard = true;
@@ -4848,14 +3612,10 @@ function applyMessage(data, quiet = false) {
   // centring below, so no scroll into view is needed (and the viewport cannot scroll).
   // A question blocks the agent, so it lands under the eye and the keyboard. A replay brings
   // back cards the user already has, so it never pulls the view or steals the focus.
-  // A question already on screen keeps the view: a second one must not pull it away. On the
-  // narrow presentation an open card is on screen instead, so a second question never pulls
-  // the reader out of the card being read; from the picker it lands as it always does.
-  const onScreen = mobileOn()
-    ? mobileId !== null
-    : [...byId.values()].some(
-        (record) => record !== entry && record.data.type === "question" && record.data.status === "open" && isVisible(record.card),
-      );
+  // A question already on screen keeps the view: a second one must not pull it away.
+  const onScreen = [...byId.values()].some(
+    (record) => record !== entry && record.data.type === "question" && record.data.status === "open" && isVisible(record.card),
+  );
   if (!replaying && !quiet && data.type === "question" && data.status === "open" && !onScreen && !typingSomewhere()) {
     // One frame later: fitContent grows the card in its own rAF, so centring now would measure
     // the default height and leave the lower options under the fold.
@@ -4923,7 +3683,12 @@ function closeCard(entry) {
  * copy landed. A thread comes back as a new card of its own with a new id; the cards the original owns
  * stay bound to it, and the copy carries the conversation it was forked with.
  */
+function canDuplicateCard(data) {
+  return data?.type !== "sticky" || data.capabilities?.duplicate !== false;
+}
+
 async function duplicateCard(entry) {
+  if (!canDuplicateCard(entry.data)) return;
   try {
     const response = await fetch(`/duplicate?${auth}`, {
       method: "POST",
@@ -4982,7 +3747,7 @@ function dropCard(entry) {
   paintSelection();
   paintFocus();
   scheduleMap();
-  mobileCardDropped(record.id);
+  cardMenu.closeFor(record.id);
 }
 
 /** Free the rectangle a closed card was holding so later cards can fill the gap. */
@@ -4995,9 +3760,6 @@ function releaseSpot(card) {
 
 /** Deliberate re-pack of everything, only ever triggered by the user. */
 function tidy() {
-  // Desktop-only: re-packing measures and writes saved rects, which the narrow presentation
-  // never does. Nothing to re-pack into while the canvas is hidden.
-  if (mobileOn()) return;
   occupied.length = 0;
   const ordered = [...cards].sort((a, b) => (a.dataset.kind === "html" ? -1 : 0) - (b.dataset.kind === "html" ? -1 : 0));
   let cursor = { x: 60, y: 60 };
@@ -5020,10 +3782,6 @@ function tidy() {
  * something stands; two threads that then overlap are left for tidy to sort out.
  */
 function stack() {
-  // The narrow presentation hides every card but the open one: the hidden ones measure 0 and the
-  // open one measures the screen, so cascading here would persist the presentation into the saved
-  // rects the desktop later resumes. Desktop-only, like tidy.
-  if (mobileOn()) return;
   for (const thread of new Set(cards.map((card) => card.dataset.threadRoot))) {
     if (!thread) continue;
     const root = byId.get(thread);
@@ -5082,8 +3840,7 @@ function recomputePill() {
 function jumpToFresh() {
   const record = attentionCard();
   if (!record) return;
-  // The narrow presentation opens the card itself; the zoom below is the desktop canvas's.
-  if (!mobileOn()) view.k = Math.min(1.1, Math.max(view.k, 0.6));
+  view.k = Math.min(1.1, Math.max(view.k, 0.6));
   // A question takes the keyboard with it, the way it does when it arrives.
   if (questionWants(record.data)) centreQuestion(record);
   else centerOn(record);
@@ -5123,9 +3880,6 @@ function isVisible(card) {
  * the reader, and a card taller than the screen shows the field the focus is on, not its top.
  */
 function reveal(node) {
-  // The narrow presentation shows one card at the size of the screen: the desktop view behind it
-  // is hidden and must not move under a focus the reader can already see.
-  if (mobileOn()) return;
   // A control touched to the header or the composer edge reads as cramped, so it keeps a margin.
   const margin = 12;
   const box = uiRect(node);
@@ -5141,538 +3895,9 @@ function reveal(node) {
 }
 
 function updateEmpty() {
-  if (emptyHint) emptyHint.style.display = cards.length ? "none" : "grid";
+  if (emptyHint) emptyHint.hidden = !boardReady || cards.length > 0;
+  if (boardLoading) boardLoading.hidden = boardReady || cards.length > 0;
 }
-
-// ---------- mobile picker: the decisions -----------------------------------
-/**
- * The mobile picker's decisions, and none of its paint: which cards belong to one thread
- * group, which card stands for a group with no thread card of its own, the short words a tile
- * carries, and the next card in a group. Every function here takes what it needs as an argument
- * and touches no page, so `test/mobile-picker.test.ts` loads this block whole and drives it
- * directly. It must therefore keep calling nothing of the board's while it is being defined.
- *
- * Ownership follows the wire: a thread card (`sticky`) is its own group; anything else belongs
- * to `ownerThread`, then `threadRoot`, then `answersWith.thread` — the same walk `windowOf`
- * reads. `parentThread` is lineage (where a child came from), never ownership, so it groups
- * nothing: a child thread is a group of its own, which is how the rail's lineage list is told
- * apart from the card that answers for it. A card nothing owns is the unattached `Board`
- * group, and it comes last however early it arrived.
- */
-
-/** The group key for cards no thread claims. */
-const MOBILE_BOARD_GROUP = "__board__";
-/** The tile's words stop here, so a tile is three lines of one sentence at most. */
-const MOBILE_SNIPPET_MAX = 140;
-
-/** The thread a card belongs to. `sticky` decides for itself; the wire decides for the rest. */
-function mobileOwnerOf(id, type, data) {
-  if (type === "sticky") return id;
-  const owner = data?.ownerThread || data?.threadRoot || data?.answersWith?.thread || "";
-  return owner && owner !== id ? owner : "";
-}
-
-/** Plain words from one wire field, collapsed to one lane and cut to the tile's share. */
-function mobileLane(words) {
-  const flat = String(words ?? "").replace(/\s+/g, " ").trim();
-  if (flat.length <= MOBILE_SNIPPET_MAX) return flat;
-  return `${flat.slice(0, MOBILE_SNIPPET_MAX - 1).trimEnd()}…`;
-}
-
-/** The short words a tile carries for its card: the newest words the card already says. */
-function mobileSnippet(data) {
-  const d = data || {};
-  if (d.type === "sticky") {
-    const turns = Array.isArray(d.turns) ? d.turns : [];
-    const last = turns[turns.length - 1];
-    return mobileLane(last?.reply || last?.text || d.reply || d.text) || "thread";
-  }
-  if (d.type === "question") {
-    const asked = Array.isArray(d.questions) ? d.questions : [];
-    return mobileLane(asked[0]?.question || d.text || d.question) || "question";
-  }
-  if (d.type === "html") {
-    return mobileLane(String(d.html ?? "").replace(/<[^>]*>/g, " ")) || mobileLane(d.title) || "html page";
-  }
-  // A note: its first worded line, without the marks that say it is a heading or a quote.
-  const line = String(d.markdown ?? "")
-    .split("\n")
-    .map((part) => part.trim().replace(/^[#>\-+*]\s*/, "").trim())
-    .find((part) => part);
-  return mobileLane(line) || "note";
-}
-
-/**
- * Groups for the picker: `entries` in cards-array order (arrival order, stable across ordinary
- * repaints), and `exists` naming whether a group key names a card on the board. The grid never
- * re-ranks for the card being read: groups stand in
- * arrival order with the unattached board group last, so a rebuild cannot promote a tapped group
- * or lift an unowned Board above the conversation, and the kept scroll stays where it was.
- * Inside a group the surface comes first: the
- * key itself when it names a card (a thread, or the note cards cascade under), otherwise for
- * a thread with no card of its own the first card answering for it, the way `cardOfThread`
- * reads it — so a hidden thread still stands somewhere.
- */
-function mobileGroups(entries, exists) {
-  const order = new Map();
-  entries.forEach((entry, at) => order.set(entry.id, at));
-  const byKey = new Map();
-  for (const entry of entries) {
-    const key = mobileOwnerOf(entry.id, entry.type, entry.data) || MOBILE_BOARD_GROUP;
-    let group = byKey.get(key);
-    if (!group) {
-      group = { key, cards: [] };
-      byKey.set(key, group);
-    }
-    group.cards.push(entry);
-  }
-  // The card a group heads stands at the head of its own group: a note cards cascade under
-  // names itself there even when nothing owns it, so it leaves the unattached group. Only an
-  // unattached head is pulled across: a head another thread owns stays where its owner puts
-  // it, and the group below reads under its own first card instead.
-  const boardGroup = byKey.get(MOBILE_BOARD_GROUP);
-  if (boardGroup) {
-    for (const group of byKey.values()) {
-      if (group === boardGroup || !exists(group.key)) continue;
-      const at = boardGroup.cards.findIndex((entry) => entry.id === group.key);
-      if (at < 0) continue;
-      const [head] = boardGroup.cards.splice(at, 1);
-      group.cards.unshift(head);
-    }
-  }
-  const groups = [...byKey.values()]
-    .filter((group) => group.cards.length)
-    .map((group) => {
-    const board = group.key === MOBILE_BOARD_GROUP;
-    // The key itself stands for the group only when it is one of its cards (a thread, or an
-    // unattached cascade head pulled above): a head another thread owns is not here, so the
-    // surface is a card of this group — the first answering for the key when the key names
-    // nothing, the first card as it stands otherwise.
-    const surface = board
-      ? ""
-      : group.cards.some((entry) => entry.id === group.key)
-        ? group.key
-        : (group.cards.find((entry) => entry.data?.answersWith?.thread === group.key)?.id ??
-          group.cards[0]?.id ??
-          "");
-    const cards = surface && surface !== group.cards[0]?.id
-      ? [group.cards.find((entry) => entry.id === surface), ...group.cards.filter((entry) => entry.id !== surface)]
-      : group.cards;
-    const surfaceEntry = cards.find((entry) => entry.id === surface);
-    const label = board
-      ? "Board"
-      : (surfaceEntry?.title || (surfaceEntry?.type === "sticky" ? "new thread" : "card"));
-    return {
-      key: group.key,
-      board,
-      surface,
-      label,
-      cards: cards.map((entry) => entry.id),
-      firstAt: Math.min(...group.cards.map((entry) => order.get(entry.id))),
-    };
-  });
-  groups.sort((a, b) => {
-    if (a.board !== b.board) return a.board ? 1 : -1;
-    return a.firstAt - b.firstAt;
-  });
-  return groups.map(({ firstAt, ...rest }) => rest);
-}
-
-/**
- * The next card in a group, or the one before it: neighbours are read from the group as it
- * stands, so ordinary repaints never shift the ends and there is no wrap and no hop between
- * groups. An end, or a card not in the group, answers `null`.
- */
-function mobileStep(group, currentId, delta) {
-  if (!group?.cards?.length) return null;
-  const at = group.cards.indexOf(currentId);
-  if (at < 0) return null;
-  return group.cards[at + delta] ?? null;
-}
-
-/**
- * A tile's status: the one state word the card already owns (`railState`), read through the
- * state the caller hands in so the tile and the rail row cannot disagree.
- */
-function mobileStatus(entry, stateOf) {
-  const { text, wants } = stateOf(entry);
-  const dot = text === "sent" ? "running" : text === "answered" ? "idle" : "";
-  return { text: dot ? "" : text, wants, dot, tooltip: dot ? text : "" };
-}
-
-/** The decisions block, handed to the test as one core, the way the explorer's is. */
-const mobileCore = {
-  ownerOf: mobileOwnerOf,
-  snippet: mobileSnippet,
-  groups: mobileGroups,
-  step: mobileStep,
-  status: mobileStatus,
-  BOARD_GROUP: MOBILE_BOARD_GROUP,
-};
-// ---------- mobile picker: the decisions end -------------------------------
-
-// ---------- mobile picker ---------------------------------------------------
-/**
- * At a narrow width the board is a picker: tiles grouped by thread, one tap opening the card
- * the board already drew, at the size of the screen in front of the reader.
- *
- * Nothing here re-draws a card: an open card is the DOM `makeCard` built — frames and fields
- * included — kept in `#world` and restyled to the viewport by CSS alone, so an html card keeps
- * its frame rather than loading its page again. Desktop geometry, `view.k/x/y` and saved rects
- * are left untouched: no `placeCard`, no `saveLayout`, no `fitAll` here, and the pan, zoom and
- * drag paths steady the view rather than move it while the picker is up. Only the explicit
- * path — `centerOn`, and what calls it (links, the pill, a new thread, the ask pill) — opens
- * a card on mobile; boot auto-fit frames and opens nothing, the way it always did.
- */
-const mobileMql = window.matchMedia("(max-width: 720px)");
-/** Whether the narrow presentation is up. Every mobile touch reads this and nothing else. */
-const mobileOn = () => mobileMql.matches;
-/** The card that is open in the narrow presentation; `null` reads the picker. */
-let mobileId = null;
-/** The card "All cards" highlights: the last one opened, kept while the picker reads. */
-let lastMobileId = null;
-/** The picker's own scroll, saved as a card opens and put back as it closes. */
-let pickerScroll = 0;
-/** One tile per card, keyed by card id, updated in place as cards repaint. */
-const mobileTiles = new Map();
-
-/**
- * The widest the screen in front of the reader may be: the visual viewport, so a keyboard caps
- * the open card rather than covering it. Published for the mobile CSS alone.
- */
-const setMobileViewport = () => {
-  const height = Math.round(uiPx(window.visualViewport?.height ?? window.innerHeight));
-  document.documentElement.style.setProperty("--mvh", `${height}px`);
-};
-window.visualViewport?.addEventListener("resize", setMobileViewport);
-window.addEventListener("resize", setMobileViewport);
-setMobileViewport();
-
-/** Cards in board order, as the decisions read them: arrival order, never repaint order. */
-function mobileEntries() {
-  const entries = [];
-  for (const cardEl of cards) {
-    const entry = byId.get(cardEl.dataset.id);
-    if (!entry) continue;
-    entries.push({ id: entry.id, type: entry.data.type, title: entry.titleEl.textContent, data: entry.data });
-  }
-  return entries;
-}
-
-/** Groups for the picker now: arrival order, the unattached last, never re-ranked. */
-function mobileGroupsNow() {
-  return mobileCore.groups(mobileEntries(), (key) => byId.has(key));
-}
-
-const mobileGroupsEl = document.getElementById("mobileGroups");
-const mobileScrollEl = document.getElementById("mobileScroll");
-const mobilePickerEl = document.getElementById("mobilePicker");
-const mobileBarEl = document.getElementById("mobileBar");
-const mobileBackEl = document.getElementById("mobileBack");
-const mobilePrevEl = document.getElementById("mobilePrev");
-const mobileNextEl = document.getElementById("mobileNext");
-const mobilePosEl = document.getElementById("mobilePos");
-
-/** What one tile says for its card: the words the card already painted, written as text. */
-function paintMobileTile(held, entry) {
-  const title = entry.titleEl.textContent;
-  if (held.title.textContent !== title) held.title.textContent = title;
-  const preview = mobileCore.snippet(entry.data);
-  if (held.preview.textContent !== preview) held.preview.textContent = preview;
-  paintMobileTileStatus(held, entry);
-}
-
-/**
- * Status only, for the per-second tick: the title and preview come from a repaint and must not be
- * rewritten (or regrouped) every second while a card streams or settles. The state word itself
- * ages, so it is re-read and written only when it changed.
- */
-function paintMobileTileStatus(held, entry) {
-  const { text, wants, dot, tooltip } = mobileCore.status(entry, railState);
-  if ((held.status.dataset.state || "") !== dot) {
-    if (dot) held.status.dataset.state = dot;
-    else delete held.status.dataset.state;
-    held.status.classList.toggle("studio-status-dot", Boolean(dot));
-    held.status.title = tooltip;
-  }
-  if (held.status.textContent !== text) held.status.textContent = text;
-  held.node.classList.toggle("wants", wants);
-}
-
-/** One tile for a card, built into the groups on the full pass and patched in place after. */
-function mobileTileFor(entry) {
-  const node = el("button", "mobile-tile");
-  node.type = "button";
-  const title = el("span", "mobile-title");
-  const preview = el("span", "mobile-preview");
-  const status = el("span", "mobile-status");
-  node.append(title, preview, status);
-  node.addEventListener("click", () => openMobileCard(entry.id));
-  const held = { node, title, preview, status };
-  mobileTiles.set(entry.id, held);
-  return held;
-}
-
-/** Rebuild the groups from the cards on the board, keeping the scroll where it was. */
-function renderMobilePicker() {
-  if (!mobileOn()) return;
-  const top = mobileScrollEl.scrollTop;
-  mobileTiles.clear();
-  const groups = mobileGroupsNow();
-  const sections = groups.map((group) => {
-    const section = el("section", "mobile-group");
-    section.dataset.key = group.key;
-    const head = el("p", "mobile-group-head");
-    const name = el("span", "mobile-group-name");
-    name.textContent = group.label;
-    const count = el("span", "mobile-group-count");
-    count.textContent = String(group.cards.length);
-    head.append(name, count);
-    const grid = el("div", "mobile-tiles");
-    for (const id of group.cards) {
-      const entry = byId.get(id);
-      if (!entry) continue;
-      const held = mobileTileFor(entry);
-      paintMobileTile(held, entry);
-      grid.appendChild(held.node);
-    }
-    section.append(head, grid);
-    return section;
-  });
-  if (!sections.length) {
-    const empty = el("p", "mobile-empty");
-    empty.textContent = "no cards yet — press + for a thread, card, or command, or t for a thread";
-    sections.push(empty);
-  }
-  mobileGroupsEl.replaceChildren(...sections);
-  updateMobileCurrent();
-  // A structural change rebuilds the groups while a card stands open: the bar's place and ends
-  // follow the group as it stands, the way opening the card reads them — from the groups just
-  // built, not a second rebuild.
-  syncMobileBar(groups.find((group) => group.cards.includes(mobileId)) ?? null);
-  mobileScrollEl.scrollTop = top;
-}
-
-/** A repaint refreshes its tile in place; a card the grid has never seen rebuilds the groups. */
-function syncMobileTile(entry) {
-  if (!mobileOn() || !entry) return;
-  // A snapshot replay paints every card before reconcileMobile runs once at the end: syncing the
-  // picker per card would rebuild (or at least re-read) all groups N times over the same cards.
-  if (replaying) return;
-  const held = mobileTiles.get(entry.id);
-  if (!held) {
-    renderMobilePicker();
-    return;
-  }
-  paintMobileTile(held, entry);
-  // A repaint can rename the group or move the card into another one (an owner or a title lands
-  // on the stream like any other change): the heads follow in place, and only a card that changed
-  // groups rebuilds, keeping the scroll where it was.
-  const group = mobileGroupsNow().find((one) => one.cards.includes(entry.id));
-  const section = held.node.closest("section");
-  if (!group || !section) {
-    renderMobilePicker();
-    return;
-  }
-  if (section.dataset.key !== group.key) {
-    renderMobilePicker();
-    return;
-  }
-  const name = section.querySelector(".mobile-group-name");
-  if (name && name.textContent !== group.label) name.textContent = group.label;
-  const count = section.querySelector(".mobile-group-count");
-  const total = String(group.cards.length);
-  if (count && count.textContent !== total) count.textContent = total;
-  // A live rename of the open card's own group renames the bar too, from the group already read
-  // here rather than rebuilding the groups again inside syncMobileBar.
-  if (group.cards.includes(mobileId)) syncMobileBar(group);
-}
-
-/** The last opened card wears the picker ring, so "All cards" lands where the reader left. */
-function updateMobileCurrent() {
-  for (const [id, held] of mobileTiles) {
-    held.node.setAttribute("aria-current", id === lastMobileId ? "true" : "false");
-  }
-}
-
-/**
- * Open the card the board already drew, at the screen in front of the reader. The choice that
- * opened it (a tap, a link, the pill, `t`) has already picked it; this only shows it, and the
- * picker's scroll is saved first so they can be put back. Returns whether the card opened.
- */
-function openMobileCard(id) {
-  if (!mobileOn()) return false;
-  const entry = byId.get(id);
-  if (!entry) return false;
-  if (mobileId !== id) dictation.cancel();
-  if (!mobileId) pickerScroll = mobileScrollEl.scrollTop;
-  mobileId = id;
-  lastMobileId = id;
-  for (const cardEl of cards) cardEl.classList.toggle("mobile-open", cardEl.dataset.id === id);
-  document.body.classList.add("mobile-open");
-  mobilePickerEl.classList.remove("on");
-  mobileBarEl.classList.add("on");
-  // The picker ring follows the last opened card, so "All cards" lands where the reader left.
-  updateMobileCurrent();
-  selectCard(entry.card);
-  flashCard(entry.card);
-  // A question reached by tile or step is read through the keyboard like one landed on the
-  // board: ringChoice gives the first choice the highlight (and takes the keyboard to the list
-  // and scrolls it into view) only when no choice is ringed yet.
-  if (questionWants(entry.data)) ringChoice(entry);
-  syncMobileBar();
-  return true;
-}
-
-/**
- * "All cards": back to the grid, at the scroll it had, with the last card marked. A card
- * opened from elsewhere (a link, the pill) may sit away from the kept scroll, so it is come
- * to the short way rather than leaving the ring off screen.
- */
-function backMobile() {
-  if (!mobileId) return;
-  dictation.cancel();
-  mobileId = null;
-  document.body.classList.remove("mobile-open");
-  for (const cardEl of cards) cardEl.classList.remove("mobile-open");
-  mobileBarEl.classList.remove("on");
-  mobilePickerEl.classList.add("on");
-  // "All cards" gives up the card being read, the way Escape gives up the selection: the footer
-  // and the dimming follow the grid rather than the card left behind.
-  selectCard(null);
-  clearSelection();
-  mobileScrollEl.scrollTop = pickerScroll;
-  updateMobileCurrent();
-  const held = mobileTiles.get(lastMobileId);
-  if (held) {
-    const grid = uiRect(mobileScrollEl);
-    const box = uiRect(held.node);
-    if (box.bottom < grid.top || box.top > grid.bottom) {
-      held.node.scrollIntoView({ block: "nearest" });
-    }
-    // The keyboard goes back where the reader was, without moving the grid again.
-    held.node.focus({ preventScroll: true });
-  }
-}
-
-/** The next card in this group, or the one before it. No wrap, no hop between groups. */
-function stepMobile(delta) {
-  if (!mobileId) return;
-  const group = mobileGroupsNow().find((held) => held.cards.includes(mobileId));
-  const next = mobileCore.step(group ?? null, mobileId, delta);
-  if (next) openMobileCard(next);
-}
-
-/** The bar reads like the groups do: group name and place, ends disabled. */
-function syncMobileBar(group) {
-  if (!mobileId) return;
-  // A caller that just built the groups hands the open card's group in (or null when there is
-  // none), so the bar does not rebuild them again; a caller with none asks for them now.
-  const held = group === undefined ? mobileGroupsNow().find((one) => one.cards.includes(mobileId)) : group;
-  if (!held || !held.cards.includes(mobileId)) return;
-  const at = held.cards.indexOf(mobileId);
-  mobilePosEl.textContent = `${held.label} · ${at + 1}/${held.cards.length}`;
-  mobilePrevEl.disabled = at <= 0;
-  mobileNextEl.disabled = at >= held.cards.length - 1;
-}
-
-mobileBackEl.addEventListener("click", backMobile);
-mobilePrevEl.addEventListener("click", () => stepMobile(-1));
-mobileNextEl.addEventListener("click", () => stepMobile(1));
-
-/**
- * A snapshot rebuilds the cards, so the open card is looked for again: the same id opens its
- * new DOM, and a card that is no longer here leaves the reader at the grid. An ordinary
- * repaint never comes through here — the card stays open and its tile is patched instead.
- */
-function reconcileMobile() {
-  if (!mobileOn()) return;
-  // The picker already stands open: the visible scroll is the reader's place, so the rebuild
-  // keeps it (renderMobilePicker restores it) instead of jumping to the scroll saved when a
-  // card was last opened. An open card that left still returns to that saved scroll.
-  const pickerVisible = !mobileId && mobilePickerEl.classList.contains("on");
-  if (mobileId && !byId.has(mobileId)) {
-    mobileId = null;
-    document.body.classList.remove("mobile-open");
-    for (const cardEl of cards) cardEl.classList.remove("mobile-open");
-    mobileBarEl.classList.remove("on");
-    mobilePickerEl.classList.add("on");
-  } else if (mobileId) {
-    for (const cardEl of cards) cardEl.classList.toggle("mobile-open", cardEl.dataset.id === mobileId);
-    // A snapshot rebuilds the DOM: the open card is the card being read again, so the footer and
-    // the dimming agree with the reader.
-    const entry = byId.get(mobileId);
-    if (entry) selectCard(entry.card);
-    mobilePickerEl.classList.remove("on");
-    mobileBarEl.classList.add("on");
-  } else {
-    mobilePickerEl.classList.add("on");
-    mobileBarEl.classList.remove("on");
-  }
-  renderMobilePicker();
-  if (!mobileId && !pickerVisible) mobileScrollEl.scrollTop = pickerScroll;
-}
-
-/**
- * A closed card leaves the groups; the open one leaving sends the reader back to the grid at
- * the kept scroll. Called where the card leaves the board, so a close elsewhere lands here too.
- */
-function mobileCardDropped(id) {
-  if (!mobileOn()) return;
-  if (mobileId === id) {
-    mobileId = null;
-    document.body.classList.remove("mobile-open");
-    mobileBarEl.classList.remove("on");
-    mobilePickerEl.classList.add("on");
-    mobileScrollEl.scrollTop = pickerScroll;
-  }
-  renderMobilePicker();
-}
-
-/**
- * A width that crosses the breakpoint keeps what it had: an open card stays open at the new
- * width, the grid stays the grid, both ways across. Off the narrow width the mobile classes
- * go and the desktop view — never moved — is what was there.
- */
-function mobileBreakpoint() {
-  // A card that left while wide leaves no reader behind, either way across the breakpoint.
-  if (mobileId && !byId.has(mobileId)) mobileId = null;
-  if (!mobileOn()) {
-    document.body.classList.remove("mobile-open");
-    mobilePickerEl.classList.remove("on");
-    mobileBarEl.classList.remove("on");
-    // A tab that started narrow never framed the desktop view: frame it now that there is one.
-    // The snapshot holds its first framing until this crossing, so it is not lost on the way.
-    if (!framedView) {
-      framedView = true;
-      if (cards.length) fitAll();
-    }
-    return;
-  }
-  if (mobileId) {
-    for (const cardEl of cards) cardEl.classList.toggle("mobile-open", cardEl.dataset.id === mobileId);
-    mobilePickerEl.classList.remove("on");
-    mobileBarEl.classList.add("on");
-  } else {
-    mobilePickerEl.classList.add("on");
-    mobileBarEl.classList.remove("on");
-  }
-  renderMobilePicker();
-}
-mobileMql.addEventListener("change", () => {
-  linkControls.closeFor();
-  dictation.cancel();
-  // The mobile layout has a different text width. Remember fresh heights on return to the board.
-  for (const { thread } of byId.values()) {
-    thread.classList.remove("defer-turn-layout");
-    deferOldTurns(thread);
-  }
-  mobileBreakpoint();
-});
-
-// A narrow tab starts at the picker, never inside a card.
-if (mobileOn()) mobileBreakpoint();
-
 
 // ---------- view ---------------------------------------------------------
 /**
@@ -5699,7 +3924,7 @@ function saveLayout(cardId, rect, mini, pinned) {
  * exactly as it was. Only the header stays on the canvas.
  */
 function setMini(card, mini) {
-  if (mini && !mobileOn()) {
+  if (mini) {
     const inst = byId.get(card.dataset.id)?.composer;
     if (inst) dictation.cancel(inst);
   }
@@ -5789,76 +4014,6 @@ async function saveNote(entry, markdown) {
     });
   } catch {
     // A failed save leaves the text on screen; the next reload shows the server's copy.
-  }
-}
-
-/**
- * The name a download is saved under, as the daemon wrote it into the answer's own header. Falls back to a
- * plain name, because a name that cannot be read is worth less than a file that arrives.
- */
-function downloadName(response) {
-  const said = response.headers.get("content-disposition") || "";
-  const named = /filename="([^"]+)"/.exec(said);
-  return named ? named[1] : "note.pdf";
-}
-
-function saveDownload(url, name = "") {
-  const link = el("a");
-  link.href = url;
-  link.download = name;
-  document.body.appendChild(link);
-  link.click();
-  link.remove();
-}
-
-/** Returns the object URL for the caller to release after handing the download to the browser. */
-function saveBlob(name, blob) {
-  const url = URL.createObjectURL(blob);
-  saveDownload(url, name);
-  return url;
-}
-
-/**
- * The note as two files the browser takes. The daemon answers with the pdf itself, and the tab already
- * holds the card's own markdown, so the second file is built here from the same words the pdf was laid out
- * from and named with the same name save one extension. Both are handed to the browser's own download:
- * the folder is whichever that browser saves to, the receipt is its download list, and nothing on this
- * machine is written or opened by the board.
- */
-async function downloadCard(entry) {
-  // Drawing a note's pictures runs a browser per picture, so a press takes a moment: the arrow says so and
-  // stops taking presses until the answer is back, because a second press would start the work again.
-  const button = entry.head.querySelector(".download-note");
-  if (button?.disabled) return;
-  if (button) {
-    button.disabled = true;
-    button.classList.add("busy");
-  }
-  try {
-    const response = await fetch(`/card/pdf?${auth}`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ cardId: entry.id }),
-    });
-    if (!response.ok) throw new Error((await response.text()).slice(0, 160) || response.statusText);
-    const pdfName = downloadName(response);
-    const mdName = pdfName.replace(/\.pdf$/i, ".md");
-    // Both files are ready before either is pressed, so a pdf that fails leaves no lone markdown behind.
-    const files = [
-      { name: mdName, blob: new Blob([entry.data.markdown ?? ""], { type: "text/markdown;charset=utf-8" }) },
-      { name: pdfName, blob: await response.blob() },
-    ];
-    const urls = files.map((file) => saveBlob(file.name, file.blob));
-    // The bytes are the browser's from here, so the objects behind the links have nothing left to hold.
-    setTimeout(() => urls.forEach((url) => URL.revokeObjectURL(url)), 60_000);
-    footNote(`md and pdf saved by the browser · ${mdName} · ${pdfName}`);
-  } catch (error) {
-    footNote(`could not download the note: ${error.message || error}`, true);
-  } finally {
-    if (button) {
-      button.disabled = false;
-      button.classList.remove("busy");
-    }
   }
 }
 
@@ -5988,11 +4143,6 @@ function flashCard(card) {
 
 /** Centre the view on a card and ring it, so a reference lands where it points. */
 function centerOn(record) {
-  // On the narrow presentation the explicit path opens the card; the desktop view is never moved.
-  if (mobileOn()) {
-    openMobileCard(record.id);
-    return;
-  }
   const card = record.card;
   const width = viewport.clientWidth;
   const height = viewport.clientHeight;
@@ -6009,16 +4159,6 @@ function centerOn(record) {
 
 /** Centre a question and put the keyboard on its choices, so the number keys are one press away. */
 function centreQuestion(record) {
-  // On the narrow presentation the card opens in place and the choices take the keyboard.
-  if (mobileOn()) {
-    // openMobileCard rings the first choice when none is ringed — that already took the keyboard
-    // to the list and scrolled it into view, so marking again would only repeat it. A ring the
-    // keyboard placed elsewhere still resets to the first choice here.
-    const hadRing = questionOptions(record).some((button) => button.classList.contains("hl"));
-    openMobileCard(record.id);
-    if (hadRing) markChoice(record, 0);
-    return;
-  }
   // The rule jumpToFresh uses: never arrive so far out that the ring and the text stop reading.
   view.k = Math.min(1.1, Math.max(view.k, 0.6));
   centerOn(record);
@@ -6145,8 +4285,6 @@ function openQuestion() {
   const marked = document.querySelector(".card.active");
   const record = marked ? byId.get(marked.dataset.id) : null;
   if (!record || !questionWants(record.data)) return null;
-  // The narrow presentation hides the desktop geometry: the open card is the visible question.
-  if (mobileOn()) return record.id === mobileId ? record : null;
   if (record.card.classList.contains("mini") || !isVisible(record.card)) return null;
   return record;
 }
@@ -6245,7 +4383,7 @@ let knownWorkspaceList = [];
 let namedWorkspaces = new Set();
 function loadWorkspaces(refresh = false) {
   if (refresh) knownWorkspaces = null;
-  knownWorkspaces ??= fetch("/workspaces", { cache: "no-store" })
+  knownWorkspaces ??= fetch("/workspaces?view=links", { cache: "no-store" })
     .then(async (response) => {
       await checkResponse(response);
       const payload = await response.json();
@@ -6445,22 +4583,10 @@ viewport.addEventListener("wheel", (event) => {
       scroller.scrollTop += step;
       return;
     }
-    // At a narrow width the open card shows the screen, not the canvas: the wheel already
-    // scrolled its column, and at its end it stays there rather than panning a view that
-    // nobody sees. The fold the desktop resumes with is never moved.
-    if (mobileOn()) {
-      event.preventDefault();
-      return;
-    }
     event.preventDefault();
     view.x -= event.deltaMode === 0 ? uiPx(event.deltaX) : wheelPixels(event, event.deltaX);
     view.y -= event.deltaMode === 0 ? uiPx(event.deltaY) : wheelPixels(event, event.deltaY);
     applyViewSoon();
-    return;
-  }
-  // Ctrl (or command) plus wheel zooms, so at a narrow width there is no canvas zoom to take.
-  if (mobileOn()) {
-    event.preventDefault();
     return;
   }
   event.preventDefault();
@@ -6497,10 +4623,11 @@ function beginPan(event) {
     view.y += uiPx(ev.clientY - lastY);
     lastX = ev.clientX;
     lastY = ev.clientY;
-    applyView();
+    applyView({ gesture: true });
   };
   const up = () => {
     viewport.classList.remove("dragging");
+    boardCamera.settle();
     removeEventListener("pointermove", move);
     removeEventListener("pointerup", up);
     removeEventListener("pointercancel", up);
@@ -6611,8 +4738,6 @@ addEventListener("blur", () => heldModifier(false));
 document.addEventListener("pointerdown", (event) => {
   if (event.button !== 1 || !(event.target instanceof Element)) return;
   if (event.target.closest(".sheet")) return;
-  // The picker and its bar are not the canvas either.
-  if (event.target.closest("#mobilePicker, #mobileBar")) return;
   // Chromium opens its autoscroll compass on a middle press and would keep the pointer for it.
   event.preventDefault();
   beginPan(event);
@@ -6642,9 +4767,6 @@ function boardBounds() {
 }
 
 function fitAll() {
-  // The narrow presentation shows the picker or one card, never the canvas, so framing the
-  // board here would only sort the hidden view the desktop later resumes. Desktop frames only.
-  if (mobileOn()) return;
   const bounds = boardBounds();
   if (!bounds) return;
   const { minX, minY, maxX, maxY } = bounds;
@@ -6667,8 +4789,6 @@ function fitAll() {
  * changes the zoom, because there is nothing to hold still.
  */
 function resetZoom() {
-  // Desktop-only: the narrow presentation has no canvas zoom to return to.
-  if (mobileOn()) return;
   if (!cards.length) {
     view.k = 1;
     applyView();
@@ -6810,10 +4930,10 @@ const mapToBoard = (local) =>
   mapShown ? { x: (local.x - mapShown.ox) / mapShown.s, y: (local.y - mapShown.oy) / mapShown.s } : null;
 
 /** Put a board point in the middle of the screen; applyView tells the map to follow. */
-function centreAt(point) {
+function centreAt(point, gesture = false) {
   view.x = viewport.clientWidth / 2 - point.x * view.k;
   view.y = viewport.clientHeight / 2 - point.y * view.k;
-  applyView();
+  applyView({ gesture });
 }
 
 /** The card under a point on the map; the last drawn wins, so the one on top is the one hit. */
@@ -6852,9 +4972,10 @@ mapCanvas.addEventListener("pointerdown", (event) => {
     // A press that barely moved is the click above; past that the window follows the pointer.
     if (!dragging && Math.abs(at.x - from.x) + Math.abs(at.y - from.y) < 3) return;
     dragging = true;
-    centreAt(mapToBoard(at));
+    centreAt(mapToBoard(at), true);
   };
   const up = () => {
+    if (dragging) boardCamera.settle();
     removeEventListener("pointermove", move);
     removeEventListener("pointerup", up);
     removeEventListener("pointercancel", up);
@@ -6909,6 +5030,12 @@ document.getElementById("tidy").addEventListener("click", () => {
 document.getElementById("stack").addEventListener("click", () => {
   closeHeaderMenus();
   stack();
+});
+document.getElementById("mobileViewBtn")?.addEventListener("click", () => {
+  closeHeaderMenus();
+  const nextUrl = new URL(location.href);
+  nextUrl.searchParams.set("view", "mobile");
+  location.assign(nextUrl.toString());
 });
 // The thread order is the human's furniture too: the button says what the board does now, and
 // its title says what a click will do.
@@ -7880,19 +6007,29 @@ function trEntryNode(entry) {
 }
 
 async function trLoad() {
-  if (!trThread) return;
+  const threadId = trThread;
+  if (!threadId) return;
   let data;
   try {
-    const res = await fetch(`/transcript/${encodeURIComponent(trThread)}?${auth}`);
+    const res = await fetch(`/transcript/${encodeURIComponent(threadId)}?${auth}`);
+    if (threadId !== trThread) return;
+    if (res.status === 409) {
+      // A closed row from a fresh snapshot does not include capabilities.
+      threadMeta.set(threadId, { ...threadMeta.get(threadId), transcript: false });
+      trClose();
+      footNote("transcripts are not available for this thread", true);
+      return;
+    }
     if (!res.ok) {
       trNoteEl.textContent = res.status === 404 ? "no session file yet" : `error ${res.status}`;
       return;
     }
     data = await res.json();
   } catch {
-    trNoteEl.textContent = "the daemon did not answer";
+    if (threadId === trThread) trNoteEl.textContent = "the daemon did not answer";
     return;
   }
+  if (threadId !== trThread) return;
   trTitleEl.textContent = data.title || data.threadId.slice(0, 8);
   trNoteEl.textContent = [data.status, data.branch || (data.base ? `detached on ${data.base}` : "")]
     .filter(Boolean)
@@ -7967,13 +6104,23 @@ function actOpenMenu(event, rowEl) {
   if (!id) return;
   const closedInfo = railClosedData.get(id);
   const entry = byId.get(id);
-  const isThread = Boolean(closedInfo) || entry?.data?.type === "sticky";
+  const runtime = runtimeOf(entry?.data);
+  const threadId = entry?.data.type === "sticky" ? id : runtime?.thread;
   const items = [];
   if (closedInfo) {
     items.push(actMenuItem("reopen", () => reopenCard(closedInfo.row, closedInfo.name)));
+    const { row } = closedInfo;
+    if (row.harness !== "agy" && (row.capabilities?.transcript ?? threadMeta.get(id)?.transcript) !== false) {
+      items.push(actMenuItem("debug", () => trOpen(id)));
+    }
+  } else if (threadId && runtime?.capabilities?.transcript !== false) {
+    items.push(actMenuItem("debug", () => trOpen(threadId)));
   }
-  if (isThread) {
-    items.push(actMenuItem("debug", () => trOpen(id)));
+  if (entry?.data.answersWith) {
+    items.push(actMenuItem("model", () => openPick("model", rowEl, false, null, null, entry)));
+    if (runtime.capabilities?.thinkingLevels?.length) {
+      items.push(actMenuItem("thinking effort", () => openPick("thinking", rowEl, false, null, null, entry)));
+    }
   }
   if (!items.length) return;
   event.preventDefault();
@@ -9184,7 +7331,7 @@ const fieldUsable = (inst) => {
 
 function dictationTarget(inst) {
   return inst.key && composers.get(inst.key) === inst && inst.root.isConnected && fieldUsable(inst) &&
-    !inst.msg.disabled && !inst.msg.readOnly && (!mobileOn() || mobileId === inst.key);
+    !inst.msg.disabled && !inst.msg.readOnly;
 }
 
 function syncDictation(inst) {
@@ -9315,7 +7462,6 @@ function makeComposer(entry) {
     refRow: root.querySelector(".refs"),
     paths: root.querySelector(".paths"),
     shots: root.querySelector(".shots"),
-    modeBtn: root.querySelector(".mode-toggle"),
     forkBtn: root.querySelector(".fork"),
     pickModeBtn: root.querySelector(".mode-pick"),
     pickPathBtn: root.querySelector(".path-pick"),
@@ -9324,8 +7470,6 @@ function makeComposer(entry) {
     ctxBtn: root.querySelector(".ctx-btn"),
     ctxLabel: root.querySelector(".ctx-label"),
     cmdBtn: root.querySelector(".cmd-pick"),
-    // Steering cuts a run short, so it is a choice about this message rather than about the board.
-    sendMode: "queue",
     // A fork asks a new thread instead of the one that answers the card, and is one send's choice.
     forkNext: false,
     // Whether the human dragged the field's corner: their height wins over the one the words ask for.
@@ -9369,6 +7513,12 @@ function makeComposer(entry) {
     pending: [],
     picked: new Map(),
   };
+  inst.quota = el("span", "quota-summary");
+  inst.quota.hidden = true;
+  root.append(inst.quota);
+  inst.commandOutput = el("pre", "command-output");
+  inst.commandOutput.hidden = true;
+  root.querySelector(".type").append(inst.commandOutput);
   wireComposer(inst);
   composers.set(key, inst);
   return inst;
@@ -9517,13 +7667,9 @@ function wireComposer(inst) {
     inst.msg.focus();
     takeDropped(inst, event.dataTransfer);
   });
-  if (inst.entry) dictation.bindButton(inst, inst.mic, mobileOn);
+  if (inst.entry) dictation.bindButton(inst, inst.mic, () => false);
   inst.send.addEventListener("click", () => void sendMessage(inst));
   inst.stopBtn.addEventListener("click", () => void stopRun(inst));
-  inst.modeBtn.addEventListener("click", () => {
-    inst.sendMode = inst.sendMode === "steer" ? "queue" : "steer";
-    paintHint(inst);
-  });
   inst.forkBtn.addEventListener("click", () => {
     inst.forkNext = !inst.forkNext;
     paintFork(inst);
@@ -9547,6 +7693,7 @@ function wireComposer(inst) {
   // A command runs in the thread behind a card, so a field with no card of its own has none to offer.
   inst.cmdBtn.hidden = !cardOf(inst);
   inst.cmdBtn.addEventListener("click", () => {
+    if (!allowsCommandChips(inst)) return;
     // The menu answers this field, so it becomes the one the board is working with, the way the files
     // chip makes its own field current: a hint that lands while the list is up then lands here.
     activeComposer = inst;
@@ -9610,13 +7757,6 @@ function paintHint(inst) {
   // thread card stops its own run, the bottom bar has no card and stops the whole board.
   inst.stopBtn.hidden = !running;
   inst.stopBtn.title = cardOf(inst) ? "stop this card's run — press again to kill it" : "stop every run on this board";
-  inst.modeBtn.textContent = inst.sendMode;
-  inst.modeBtn.classList.toggle("steer", inst.sendMode === "steer");
-  inst.modeBtn.title = running
-    ? inst.sendMode === "steer"
-      ? "steer: this message interrupts the run in flight — click for queue"
-      : "queue: this message waits for the run in flight — click for steer"
-    : "nothing is running, so this message goes now — click to choose steer next time";
   sayHint(inst, linkUp ? "" : "offline", !linkUp);
 }
 
@@ -9709,26 +7849,72 @@ const CTX_FULL = 80;
  * What answers this field. A thread card carries its own runtime; the bottom bar of a one-session
  * board has nothing under it, and its chips speak for the board's defaults instead.
  */
+function runtimeOf(data) {
+  return data?.type === "sticky" ? data : data?.answersWith ?? null;
+}
+
 function answeringRuntime(inst = activeComposer) {
-  return cardOf(inst)?.data ?? null;
+  return runtimeOf(cardOf(inst)?.data);
+}
+
+function allowsCommandChips(inst) {
+  const runtime = answeringRuntime(inst) ?? boardConfig;
+  return runtime.capabilities?.commandChips ?? runtime.harness !== "agy";
+}
+
+// Quota is account-wide: all cards and the model picker share one read.
+let quotaSummary = "";
+let quotaRead;
+let quotaReadAt = -Infinity;
+
+function rememberQuota(summary) {
+  quotaReadAt = Date.now();
+  quotaSummary = summary;
+  for (const inst of composers.values()) paintComposerQuota(inst);
+  paintFooter();
+  return summary;
+}
+
+function readAgyQuota() {
+  if (quotaRead) return quotaRead;
+  if (Date.now() - quotaReadAt < 60_000) return Promise.resolve(quotaSummary);
+  quotaRead = fetch(usageUrl({ harness: "agy", auth })).then(async (response) => {
+    await checkResponse(response);
+    return formatQuotaSummary(await response.json()) || "No quota reported";
+  }).catch(error => `Could not read quota: ${error.message || error}`)
+    .then(rememberQuota).finally(() => { quotaRead = null; });
+  return quotaRead;
+}
+
+function quotaLabel(runtime) {
+  if (!runtime?.capabilities?.quota) return "";
+  void readAgyQuota();
+  return `Ultra · ${quotaSummary || "loading quota…"}`;
+}
+
+function paintComposerQuota(inst) {
+  const label = quotaLabel(answeringRuntime(inst));
+  inst.quota.hidden = !label;
+  inst.quota.textContent = label;
+  inst.quota.title = label;
 }
 
 /** The context of the thread this field talks to, against the window it talks into. */
 function answeringCtx(inst) {
   const held = cardOf(inst);
   if (!held) return null;
-  const stats = held.data.stats ?? {};
+  const runtime = runtimeOf(held.data);
+  if (!runtime) return null;
+  const stats = runtime.stats ?? {};
   const context = Number(stats.context) || 0;
   const max = Number(stats.contextMax) || 0;
   // The daemon divides for the same reason the footer does; the ratio is the fallback for a board
   // written before it worked out the percentage itself.
-  const said = Number(stats.contextPercent);
+  const said = stats.contextPercent ?? NaN;
   const percent = Number.isFinite(said) ? said : context && max ? (context / max) * 100 : NaN;
-  // A thread nobody has asked anything has no figure at all, and then there is nothing to draw. A
-  // thread whose window pi has not reported is different: it has a size, and pressing the button is
-  // still the thing to do, so it says the size and leaves the fill out.
-  if (!context) return null;
-  return { threadId: held.id, context, max, percent, running: held.data.status === "sent" };
+  const canCompact = runtime.capabilities?.compact ?? Boolean(context);
+  if (!context && !canCompact) return null;
+  return { cardId: held.id, context, max, percent, canCompact };
 }
 
 function paintCtx(inst) {
@@ -9737,18 +7923,17 @@ function paintCtx(inst) {
   if (!held) return;
   const known = Number.isFinite(held.percent);
   const percent = known ? Math.round(held.percent) : 0;
-  const busy = inst.compacting === held.threadId;
+  const busy = inst.compacting === held.cardId;
   const shown = Math.max(0, Math.min(100, percent));
-  inst.ctxLabel.textContent = busy ? "compacting…" : known ? `ctx ${percent}%` : `ctx ${compact(held.context)}`;
+  inst.ctxBtn.disabled = busy || !held.canCompact;
+  inst.ctxLabel.textContent = busy ? "compacting…" : known ? `ctx ${percent}%` : held.context ? `ctx ${compact(held.context)}` : "compact";
   inst.ctxBtn.style.setProperty("--fill", `${known ? shown : 0}%`);
   inst.ctxBtn.classList.toggle("hot", known && percent >= CTX_HOT && percent < CTX_FULL);
   inst.ctxBtn.classList.toggle("full", known && percent >= CTX_FULL);
   inst.ctxBtn.classList.toggle("working", busy);
-  const size = held.context && held.max ? `ctx ${compact(held.context)}/${compact(held.max)}` : `${compact(held.context)} tokens in this thread, window not reported yet`;
-  inst.ctxBtn.title = held.running
-    ? `${size} · compaction waits until this thread stops answering`
-    : `${size} · compact the context, the same as /compact`;
-  inst.ctxBtn.setAttribute("aria-label", known ? `context ${percent}% used, compact it` : `compact the context, ${compact(held.context)} tokens`);
+  const size = held.context && held.max ? `ctx ${compact(held.context)}/${compact(held.max)}` : held.context ? `${compact(held.context)} context tokens` : "context usage not reported";
+  inst.ctxBtn.title = `${size} · ${held.canCompact ? "compact the context while idle" : "manual compaction unavailable"}`;
+  inst.ctxBtn.setAttribute("aria-label", inst.ctxBtn.title);
 }
 
 /**
@@ -9763,7 +7948,7 @@ function paintUsage(inst) {
   const held = cardOf(inst);
   let stats;
   if (held) {
-    stats = held.data.stats ?? held.data.answersWith?.stats ?? {};
+    stats = answeringRuntime(inst)?.stats ?? {};
   } else {
     stats = { input: 0, output: 0, messages: 0, cost: 0 };
     for (const thread of threadFacts.values()) {
@@ -9779,23 +7964,25 @@ function paintUsage(inst) {
   const requests = Number(stats.messages) || 0;
   const cost = Number(stats.cost) || 0;
   const money = cost > 0 && cost < 0.01 ? `$${cost.toFixed(4)}` : `$${cost.toFixed(2)}`;
-  inst.usage.textContent = `${compact(input)}/${compact(output)} tok. (${compact(requests)} req.) ~ ${money}`;
-  inst.usage.title = `Input ${input} tok · Output ${output} tok · ${requests} requests · ${money}`;
+  const showCost = cost > 0 || (held ? !answeringRuntime(inst)?.capabilities?.quota
+    : boardConfig.harness !== "agy" && ![...threadFacts.values()].some(thread => thread.hasQuota));
+  inst.usage.textContent = `${compact(input)}/${compact(output)} tok. (${compact(requests)} req.)${showCost ? ` ~ ${money}` : ""}`;
+  inst.usage.title = `Input ${input} tok · Output ${output} tok · ${requests} requests${showCost ? ` · ${money}` : ""}`;
 }
 
 async function compactField(inst) {
   const held = answeringCtx(inst);
   // One thread at a time, and only the button that is waiting says so: a compaction in another card
   // leaves this one working.
-  if (!held || inst.compacting === held.threadId) return;
-  inst.compacting = held.threadId;
+  if (!held?.canCompact || inst.compacting === held.cardId) return;
+  inst.compacting = held.cardId;
   paintCtx(inst);
   footNote("compacting the context…");
   try {
     const response = await fetch(`/compact?${auth}`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ cardId: held.threadId }),
+      body: JSON.stringify({ cardId: held.cardId }),
     });
     if (!response.ok) throw new Error((await response.text()).trim() || response.statusText);
     const payload = await response.json();
@@ -9895,7 +8082,8 @@ function paintRefs(inst) {
   // A card that has not arrived yet keeps its place: a reconnect may rebuild a field before the card
   // it names, and the chip is drawn once the card is here.
   const shown = inst.named.filter((id) => byId.has(id));
-  inst.refRow.hidden = shown.length === 0 && inst.commands.length === 0;
+  const commands = allowsCommandChips(inst) ? inst.commands : [];
+  inst.refRow.hidden = shown.length === 0 && commands.length === 0;
   inst.refRow.replaceChildren(
     ...shown.map((id) => {
       const entry = byId.get(id);
@@ -9918,7 +8106,7 @@ function paintRefs(inst) {
     }),
     // A command the message carries takes a chip in the same row, so three skills and a sentence cost
     // one line of chips above the words.
-    ...inst.commands.map((name) => cmdChip(inst, name)),
+    ...commands.map((name) => cmdChip(inst, name)),
   );
   paintFork(inst);
   paintHint(inst);
@@ -9938,12 +8126,6 @@ function paintReferenceRings() {
 function showComposer(inst) {
   const entry = cardOf(inst);
   if (!entry) return;
-  // On the narrow presentation a card that is not open is nowhere to be seen: open it, so the
-  // field the keyboard is about to enter is the one on screen. No unfolding or centring here.
-  if (mobileOn()) {
-    if (entry.id !== mobileId) openMobileCard(entry.id);
-    return;
-  }
   // A folded card hides its field, so it unfolds first and the saved place follows.
   if (!entry.card.classList.contains("mini")) return;
   setMini(entry.card, false);
@@ -10087,13 +8269,13 @@ function paintMode(inst) {
 function forkTarget(inst) {
   for (const id of inst.named) {
     const held = byId.get(id);
-    if (held && held.data.type !== "sticky" && held.data.answersWith) return held;
+    if (held?.data.answersWith) return held.data.answersWith.capabilities?.duplicate === false ? null : held;
   }
   return null;
 }
 
 function paintFork(inst) {
-  const owned = Boolean(forkTarget(inst));
+  const owned = answeringRuntime(inst)?.capabilities?.duplicate !== false && Boolean(forkTarget(inst));
   inst.forkBtn.hidden = !owned;
   inst.forkBtn.disabled = !owned;
   inst.forkBtn.classList.toggle("on", owned && inst.forkNext);
@@ -10109,8 +8291,18 @@ function paintFork(inst) {
 const runtimePick = document.getElementById("runtimePick");
 const runtimeSearch = document.getElementById("runtimeSearch");
 const runtimeList = document.getElementById("runtimeList");
-/** {models, levels} from the daemon, read on the first open of either chip. */
+const runtimeTabs = el("div");
+const runtimeQuota = el("div", "pick-note quota-summary");
+const runtimeError = el("div", "pick-note is-trouble");
+runtimeSearch.before(runtimeTabs);
+runtimeList.before(runtimeQuota, runtimeError);
 let catalog = null;
+let piCatalog = null;
+let pickRevision = 0;
+let pickHarness = "";
+let pickTabState = "";
+let pickLevelState = "";
+let savingRuntime = false;
 /**
  * Whether the picker shows the whole catalogue instead of the scope pi cycles. A taste about this
  * browser, so it lives here rather than in the board's settings.
@@ -10129,6 +8321,8 @@ let pickAnchor = null;
 let pickBoard = false;
 /** The field whose chip opened the picker, when it was one: the board's settings are nobody's. */
 let pickInst = null;
+/** The card being configured, captured when the picker opens. */
+let pickTarget = null;
 /** The settings leaf whose row opened the picker, when it was one: its value is what the list marks as chosen. */
 let pickField = null;
 
@@ -10143,11 +8337,10 @@ function pickRuntime() {
   // A model leaf other than the board's own model (the helper model) is worth what its own value says:
   // the list has to mark that one as chosen, not the model a new thread starts with.
   if (picking === "model" && pickField && pickField.id !== "model") {
-    const text = String(pickField.value ?? "");
-    const at = text.indexOf("/");
-    return at < 0 ? { provider: "", model: text } : { provider: text.slice(0, at), model: text.slice(at + 1) };
+    return { harness: pickField.harness ?? "pi", ...parseModelValue(pickField.value) };
   }
-  return pickBoard ? boardConfig : (answeringRuntime(pickInst) ?? boardConfig);
+  if (pickTarget) return runtimeOf(byId.get(pickTarget.id)?.data) ?? {};
+  return boardConfig;
 }
 
 function shortModel(model) {
@@ -10217,20 +8410,34 @@ function paintRuntime(inst) {
   if (!inst) {
     for (const one of composers.values()) paintRuntime(one);
     paintBoardFacts();
+    if (picking === "model") syncModelTabs();
+    if (picking === "thinking" && pickTarget) {
+      const runtime = pickRuntime();
+      if (runtime.harness === "agy" && runtime.capabilities?.thinkingLevels) drawLevels();
+    }
     return;
   }
   const held = cardOf(inst);
-  const runtime = (held ? held.data : boardConfig) ?? {};
+  const runtime = answeringRuntime(inst) ?? boardConfig;
+  const effort = runtime.thinking || (runtime.harness === "agy" ? "" : "off");
   inst.modelBtn.textContent = shortModel(runtime.model);
-  inst.thinkBtn.textContent = runtime.thinking ? `think ${runtime.thinking}` : "think off";
+  inst.thinkBtn.textContent = effort ? `think ${thinkingLabel(effort)}` : "think";
+  inst.thinkBtn.disabled = runtime.capabilities?.thinkingLevels?.length === 0;
   paintHeat(inst, runtime.thinking);
   const where = held ? `“${cardName(held)}” answers with` : "a new thread starts with";
   inst.modelBtn.title = runtime.provider && runtime.model
-    ? `${where} ${runtime.provider}/${runtime.model}`
+    ? `${where} ${harnessLabel(runtime.harness ?? "pi")} · ${runtime.provider}/${runtime.model}`
     : "no model assigned — choose one";
-  inst.thinkBtn.title = `${held ? "this card" : "a new thread"} thinks at ${runtime.thinking || "off"}`;
+  inst.thinkBtn.title = effort ? `thinking effort: ${thinkingLabel(effort)}` : "choose thinking effort";
   paintCtx(inst);
+  paintComposerQuota(inst);
   paintUsage(inst);
+  const chips = allowsCommandChips(inst);
+  const changed = inst.commandChips !== chips;
+  inst.commandChips = chips;
+  inst.cmdBtn.hidden = !held || !chips;
+  if (changed && inst.commands.length) paintRefs(inst);
+  paintFork(inst);
   paintMode(inst);
   paintHint(inst);
 }
@@ -10243,12 +8450,14 @@ function paintBoardFacts() {
   threadFacts.clear();
   for (const entry of byId.values()) {
     const data = entry.data || {};
+    entry.duplicateBtn.hidden = !canDuplicateCard(data);
     const id = data.type === "sticky" ? entry.id : data.answersWith?.thread;
     if (!id) continue;
-    const runtime = data.type === "sticky" ? data : (data.answersWith ?? {});
+    const runtime = runtimeOf(data);
     threadFacts.set(id, {
       cardId: entry.id,
       stats: runtime.stats,
+      hasQuota: runtime.capabilities?.quota,
       running: data.type === "sticky" ? data.status === "sent" : runtime.running === true,
       provider: runtime.provider,
       model: runtime.model,
@@ -10269,7 +8478,9 @@ function closePick() {
   pickAnchor = null;
   pickBoard = false;
   pickInst = null;
+  pickTarget = null;
   pickField = null;
+  pickRevision += 1;
   runtimePick.hidden = true;
   runtimeSearch.value = "";
   // A picker opened from the board's settings has written the daemon's copy by now, through a route of
@@ -10381,9 +8592,10 @@ function pickHead(text) {
 /** One model, with the provider that offers it when the list has no provider heading, and the rest. */
 function modelRow(one, aside) {
   const here = pickRuntime();
-  const on = one.provider === here.provider && one.model === here.model;
+  const on = pickHarness === (here.harness ?? "pi") && one.provider === here.provider && one.model === here.model;
   const meta = [aside, one.context, one.thinking ? "thinks" : "", one.images ? "images" : ""].filter(Boolean).join(" · ");
-  return pickRow(one.model, meta, on, () => void chooseRuntime("model", one));
+  const body = formatModelPayload({ harness: pickHarness, provider: one.provider, model: one.model });
+  return pickRow(one.name ?? one.model, meta, on, () => void chooseRuntime("model", body));
 }
 
 /** A pattern pi holds that this machine has no model for: said in the list, never passed over. */
@@ -10418,13 +8630,13 @@ function drawModels(query) {
   const all = catalog?.models ?? [];
   // What pi cycles, from `enabledModels` in its settings: the one list the human edits with
   // /scoped-models, so nothing here is stored a second time.
-  const scoped = catalog?.scoped ?? [];
+  const scoped = pickHarness === "pi" ? catalog?.scoped ?? [] : [];
   const rows = [];
   if (catalogStale) rows.push(pickNote(catalogStale));
   // The daemon could not read pi's list and is showing what it knew before: said here so a scope row
   // that resolves to nothing reads as a list that may be out of date rather than as a machine without
   // that model.
-  if (catalog?.trouble) rows.push(pickNote(`pi would not list its models: ${catalog.trouble}`));
+  if (catalog?.trouble) rows.push(pickNote(`${harnessLabel(pickHarness)} would not list its models: ${catalog.trouble}`));
   // A search is a question about one model, so it asks the whole catalogue whatever the row below
   // says. The scope decides what browsing starts from, not what can be found.
   if (scoped.length && !showAllModels && !needle) {
@@ -10445,7 +8657,7 @@ function drawModels(query) {
     return;
   }
   if (needle) {
-    const hits = all.filter((one) => one.model.toLowerCase().includes(needle) || one.provider.toLowerCase().includes(needle));
+    const hits = all.filter((one) => [one.model, one.provider, one.name].some(value => value?.toLowerCase().includes(needle)));
     if (hits.length) rows.push(pickHead(hits.length > 200 ? `matches · first 200 of ${hits.length}` : "matches"));
     for (const one of hits.slice(0, 200)) rows.push(modelRow(one, one.provider));
   } else {
@@ -10537,25 +8749,87 @@ async function setTools(patch) {
   }
 }
 
-function drawLevels() {
+function drawLevels(catalogue) {
   const here = pickRuntime();
-  const chosen = (catalog?.models ?? []).find((one) => one.provider === here.provider && one.model === here.model);
-  // Pi clamps whatever it is given, so a model without reasoning only offers being off.
-  const levels = chosen && chosen.thinking === false ? ["off"] : (catalog?.levels ?? []);
-  // No level is stored until one is chosen, and that means pi's own default, which reads as off.
-  const current = here.thinking || "off";
-  const rows = levels.map((level) => pickRow(level, "", level === current, () => void chooseRuntime("thinking", level)));
-  if (chosen && chosen.thinking === false) rows.push(pickNote(`${shortModel(here.model)} does not think`));
+  const chosen = catalogue?.models?.find((one) => one.provider === here.provider && (one.model ?? one.id) === here.model);
+  const agy = here.harness === "agy";
+  const levels = agy ? here.capabilities?.thinkingLevels ?? chosen?.thinkingLevels ?? catalogue?.levels ?? []
+    : chosen?.thinking === false ? ["off"] : catalogue?.levels ?? [];
+  const current = here.thinking || (agy ? "" : "off");
+  const state = JSON.stringify([levels, current]);
+  if (state === pickLevelState) return;
+  pickLevelState = state;
+  const rows = levels.map((level) => pickRow(thinkingLabel(level), "", level === current, () => void chooseRuntime("thinking", level)));
   runtimeList.replaceChildren(...(rows.length ? rows : [pickNote("no level to choose")]));
 }
 
-async function openPick(which, anchor = null, forBoard = false, inst = null, field = null) {
-  if (picking === which && pickBoard === forBoard && pickInst === inst && pickField === field) {
+function syncModelTabs() {
+  const runtime = pickRuntime();
+  const allowedHarnesses = pickField?.allowedHarnesses ?? (pickField && pickField.id !== "model" ? ["pi"] : HARNESSES);
+  const active = allowedHarnesses.includes(runtime.harness) ? runtime.harness : allowedHarnesses[0];
+  const locked = Boolean(runtime.harnessLocked);
+  const browsed = locked || !allowedHarnesses.includes(pickHarness) ? active : pickHarness;
+  const state = `${locked}:${browsed}`;
+  if (state === pickTabState) return;
+  pickTabState = state;
+  runtimeTabs.hidden = allowedHarnesses.length < 2;
+  runtimeTabs.replaceChildren(createHarnessTabs({ allowedHarnesses, activeHarness: browsed, locked,
+    lockedReason: "Start a new thread to change harness.", onSelect: harness => {
+      pickTabState = `${locked}:${harness}`;
+      void browseModels(harness);
+    } }));
+  if (browsed !== pickHarness) void browseModels(browsed);
+}
+
+async function readModels(harness, card) {
+  const response = await fetch(modelsUrl({ harness, workspace, card, auth }));
+  await checkResponse(response);
+  return response.json();
+}
+
+async function browseModels(harness) {
+  const revision = ++pickRevision;
+  pickHarness = harness;
+  runtimeError.hidden = true;
+  catalog = null;
+  catalogStale = "";
+  runtimeList.replaceChildren(pickNote("reading what this machine has…"));
+  runtimeQuota.hidden = harness !== "agy";
+  if (harness === "agy") {
+    runtimeQuota.textContent = `Ultra · ${quotaSummary || "loading quota…"}`;
+    void readAgyQuota().then(summary => {
+      if (revision !== pickRevision) return;
+      runtimeQuota.textContent = `Ultra · ${summary}`;
+      placeRuntimePick();
+    });
+  }
+  placeRuntimePick();
+  try {
+    const data = await readModels(harness, pickTarget?.id);
+    if (revision !== pickRevision) return;
+    catalog = { ...data, models: data.models?.map(row => ({ ...row, model: row.model ?? row.id })) };
+    if (harness === "pi") piCatalog = catalog;
+  } catch (error) {
+    if (revision !== pickRevision) return;
+    catalog = harness === "pi" ? piCatalog : null;
+    catalogStale = `could not read ${harnessLabel(harness)} models: ${error.message || error}`;
+  }
+  drawModels(runtimeSearch.value);
+  placeRuntimePick();
+}
+
+async function openPick(which, anchor = null, forBoard = false, inst = null, field = null, target = cardOf(inst)) {
+  if (picking === which && pickBoard === forBoard && pickInst === inst && pickField === field && pickTarget === target) {
     closePick();
     return;
   }
+  const revision = ++pickRevision;
   picking = which;
   pickAnchor = anchor;
+  pickTarget = forBoard ? null : target;
+  pickHarness = pickTabState = pickLevelState = "";
+  runtimeTabs.hidden = runtimeQuota.hidden = runtimeError.hidden = true;
+  runtimeSearch.value = "";
   // A picker opens where a drawing sits, so a drawing that is up steps aside for it, and the rule holds
   // whichever of the two the human reaches first.
   hideFlowPeek();
@@ -10593,74 +8867,81 @@ async function openPick(which, anchor = null, forBoard = false, inst = null, fie
       pickNote(toolsTrouble ? `the tool list is unavailable: ${toolsTrouble}` : "asking the daemon for its tools…"),
     );
     await loadTools();
-    if (picking !== "tools") return; // closed while the list was loading
+    if (revision !== pickRevision) return;
     drawTools("");
     placeRuntimePick();
     runtimeSearch.focus();
     return;
   }
-  runtimeList.replaceChildren(pickNote("reading what this machine has…"));
-  // Read on every open, not once per page: the scope is pi's, and the human edits it in a console pi
-  // while this tab is open. The catalogue behind it is cached by the daemon, so this is one cheap
-  // request. A failed read keeps what the panel already had, because an old list beats an empty one.
-  try {
-    const response = await fetch(`/models?${auth}`);
-    if (!response.ok) throw new Error("the daemon would not list models");
-    catalog = await response.json();
-    catalogStale = "";
-  } catch (error) {
-    if (!catalog) {
-      runtimeList.replaceChildren(pickNote(error.message || "could not read the models"));
-      return;
-    }
-    // An old list beats an empty panel, but not silently: the scope on screen may not be pi's any more.
-    catalogStale = `could not reread pi's scope: ${error.message || error}`;
-  }
-  if (picking !== which) return; // closed while the catalog was loading
   if (which === "model") {
-    runtimeSearch.value = "";
-    drawModels("");
+    syncModelTabs();
     runtimeSearch.focus();
-  } else {
+    return;
+  }
+  const runtime = pickRuntime();
+  if (runtime.harness === "agy" && runtime.capabilities?.thinkingLevels) {
     drawLevels();
+  } else {
+    // Pi capabilities list harness-wide levels; the catalogue says whether the model can reason.
+    runtimeList.replaceChildren(pickNote("reading thinking levels…"));
+    placeRuntimePick();
+    try {
+      const catalogue = await readModels(runtime.harness ?? "pi", pickTarget?.id);
+      if (revision !== pickRevision) return;
+      drawLevels(catalogue);
+    } catch (error) {
+      if (revision !== pickRevision) return;
+      runtimeList.replaceChildren(pickNote(`could not read thinking levels: ${error.message || error}`));
+    }
   }
   placeRuntimePick();
 }
 
 /** Hand the choice to the daemon: the thread behind one card, or the default for a new one. */
 async function chooseRuntime(kind, value) {
-  // A settings leaf that is not the board's own model writes through its own template: the helper model
-  // goes to the crossroads' defaults, not to `/model`, which would change what a new thread starts with.
-  if (kind === "model" && pickField && pickField.id !== "model") {
-    const field = pickField;
-    const wrote = await writeLeaf(field, `${value.provider}/${value.model}`);
-    if (!wrote) {
-      closePick();
+  if (savingRuntime || picking !== kind) return;
+  const runtime = pickRuntime();
+  const levels = runtime.capabilities?.thinkingLevels;
+  if (pickTarget && !runtimeOf(byId.get(pickTarget.id)?.data)) return;
+  if (kind === "model" && (value.harness !== pickHarness || (runtime.harnessLocked && value.harness !== (runtime.harness ?? "pi")))) return;
+  if (kind === "thinking" && levels && !levels.includes(value)) return;
+  const revision = pickRevision;
+  const inst = pickInst;
+  savingRuntime = true;
+  runtimeError.hidden = true;
+  try {
+    // The helper model is Pi-only and lives in Home defaults, not in this board's runtime config.
+    if (kind === "model" && pickField && pickField.id !== "model") {
+      if (value.harness !== "pi") return;
+      if (await writeLeaf(pickField, `${value.provider}/${value.model}`)) {
+        hintLine(`helper model: ${shortModel(value.model)}`);
+        if (revision === pickRevision) closePick();
+      }
       return;
     }
-    hintLine(`helper model: ${shortModel(value.model)}`, false, pickInst);
-    closePick();
-    return;
-  }
-  const body = kind === "model" ? { provider: value.provider, model: value.model } : { level: value };
-  // A field's own card is what the daemon resolves to a thread. Editing the board's defaults from the
-  // settings panel sends no card, which is what makes it the default.
-  const target = pickBoard ? null : cardOf(pickInst);
-  if (target) body.cardId = target.id;
-  try {
-    const response = await fetch(`/${kind === "model" ? "model" : "thinking"}?${auth}`, {
+    const body = kind === "model" ? { ...value } : { level: value };
+    // An exact thread ID prevents a plain card whose owner changed from retargeting the write.
+    if (pickTarget) Object.assign(body, { cardId: runtime.thread ?? pickTarget.id, threadOnly: true });
+    const response = await fetch(`/${kind}?${auth}`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(body),
     });
     await checkResponse(response);
     const payload = await response.json();
-    if (payload.config) boardConfig = payload.config;
-    hintLine(kind === "model" ? `model: ${shortModel(value.model)}` : `thinking: ${value}`, false, pickInst);
-    closePick();
-    paintRuntime();
+    if (revision === pickRevision) closePick();
+    if (payload.config) applyConfig(payload.config);
+    const message = kind === "model" ? `model: ${shortModel(value.model)}` : `thinking: ${thinkingLabel(value)}`;
+    hintLine(payload.pendingNextTurn ? `${message} · applies on the next turn` : message, false, inst);
   } catch (error) {
-    hintLine(`could not set it: ${error.message || error}`, true);
+    const message = `could not set it: ${error.message || error}`;
+    if (revision === pickRevision) {
+      runtimeError.textContent = message;
+      runtimeError.hidden = false;
+      placeRuntimePick();
+    } else hintLine(message, true, inst);
+  } finally {
+    savingRuntime = false;
   }
 }
 
@@ -10739,10 +9020,13 @@ const LEVEL_HINTS = [
 ];
 /** How a child's commits reach the branch it was cut from, in the words the picker shows. */
 const CHILD_INTEGRATION_HINTS = [
-  ["merge", "keeps the merge in the history"],
-  ["cherry-pick", "lifts the commits across"],
-  ["rebase", "replays them"],
+  ["merge", "merge --no-ff", "keeps the merge in the history"],
+  ["rebase", "rebase + fast-forward", "no extra merge commit"],
 ];
+
+function childIntegrationLabel(value) {
+  return CHILD_INTEGRATION_HINTS.find(([id]) => id === value)?.[1] ?? value;
+}
 /** The four switches, by the id their pick list is opened with. */
 const CARD_LEVEL_KEYS = {
   code: "showCodeFragments",
@@ -10768,12 +9052,12 @@ function drawPathPick() {
   );
 }
 
-/** How a child's work comes back: three ways, each one a line of what it does to the history. */
+/** How a child's work comes back by default. */
 function drawChildIntegrationPick() {
   const now = boardConfig.childIntegration || "merge";
   runtimeList.replaceChildren(
     pickHead("how a child's work comes back"),
-    ...CHILD_INTEGRATION_HINTS.map(([name, hint]) => pickRow(name, hint, now === name, () => void pickChildIntegration(name))),
+    ...CHILD_INTEGRATION_HINTS.map(([id, label, hint]) => pickRow(label, hint, now === id, () => void pickChildIntegration(id))),
   );
 }
 
@@ -10827,7 +9111,7 @@ async function pickCard(which, value) {
 
 /** How a child's work lands, written on the board the way a card setting is. */
 async function pickChildIntegration(value) {
-  if (await patchConfig({ childIntegration: value })) hintLine(`a child's work comes back by: ${value}`);
+  if (await patchConfig({ childIntegration: value })) hintLine(`a child's work comes back by: ${childIntegrationLabel(value)}`);
   closePick();
 }
 
@@ -11433,6 +9717,7 @@ function leafShown(field) {
     return off ? `${off} off` : "all on";
   }
   if (field.type === "prompt" || field.type === "prose") return "";
+  if (field.id === "childIntegration") return childIntegrationLabel(field.value ?? "");
   const text = String(field.value ?? "");
   return text ? shortModel(text) : "";
 }
@@ -12246,7 +10531,7 @@ document.addEventListener(
     if (!cmdPick.hidden && !event.target.closest("#cmdPick")) closeCmdPick();
     // The prompt editor is opened from this panel and is part of it: a press inside it is not a press
     // outside the settings, which would otherwise shut the panel the editor was opened from.
-    if (event.target.closest("#runtimePick, #cmdPick, .composer, #boardConfig, #configBtn, #promptEditor, .header-menu, #viewBtn, #housekeepingBtn, #toolboxBtn, #newThread")) return;
+    if (event.target.closest("#runtimePick, #cmdPick, .composer, #boardConfig, #configBtn, #promptEditor, .header-menu, #viewBtn, #housekeepingBtn, #toolboxBtn, #newThread, #cardMenu, .card-more")) return;
     if (!runtimePick.hidden) closePick();
     if (!configPanel.hidden) shownConfig(false);
     closeHeaderMenus();
@@ -12266,6 +10551,11 @@ document.addEventListener(
     if (!runtimePick.hidden) {
       event.stopPropagation();
       closePick();
+      return;
+    }
+    if (cardMenu.isOpen()) {
+      event.stopPropagation();
+      cardMenu.close({ restoreFocus: true });
       return;
     }
     if (headerMenus.some(({ menu }) => !menu.hidden)) {
@@ -13589,16 +11879,21 @@ function exViewClear() {
   exViewRaw = "";
 }
 
-/**
- * A markdown preview is the board's own markdown, drawn from the text as it stands: the source a human
- * edited is what is drawn, not the text that was read. Links a file wrote for another file are read as
- * plain words here, because there is no card behind this frame for them to jump to, and a link that
- * would run a script is taken out rather than drawn — a file is read, not trusted.
- */
+// The preview lives outside the board viewport, so it handles its own workspace links.
+function exFollowPreviewLink(event) {
+  const link = event.target.closest("a.file-link");
+  if (!link) return;
+  event.preventDefault();
+  if (exEditorDirty()) return exEditorSay("unsaved changes — save or close before following a link", "bad");
+  void exEditOpen(link.dataset.path, "edit", "preview");
+}
+
+/** Render the current editor text with paths relative to the open file. */
 function exRenderMarkdownPreview() {
   const wrap = el("div", "ex-view-md");
   const body = el("div", "note-body");
-  body.append(renderMarkdown(exEditorPreview.getText()));
+  body.append(renderMarkdown(exEditorPreview.getText(), true, exEditorDoc.path));
+  body.addEventListener("click", exFollowPreviewLink);
   wrap.append(body);
   exViewBody.replaceChildren(wrap);
   for (const link of exViewBody.querySelectorAll("a[href]")) {
@@ -13718,7 +12013,7 @@ async function exGet(path) {
  * A read that fails leaves the modal standing with the reason in its status line, so the drawer's
  * selection and the tree under it are exactly as they were.
  */
-async function exEditOpen(path, target = "edit") {
+async function exEditOpen(path, target = "edit", mode = "source") {
   exConflict = null;
   exConflictBar.hidden = true;
   exEditorPreview.setHighlights([]);
@@ -13769,8 +12064,8 @@ async function exEditOpen(path, target = "edit") {
   exEditorSay(
     exEditorDoc.editable ? `read ${exEditorDoc.size} bytes` : "read only \u2014 this path is a link, or the workspace has no root",
   );
-  // A markdown or html file opens as it always did — in its source — with the toggle beside its name.
   exViewToggle.hidden = !["markdown", "html"].includes(exEditorKind);
+  if (mode === "preview" && exEditorKind === "markdown") return exSetViewMode("preview");
   if (exEditorDoc.editable) exEditorPreview.focus();
   else exEditorCloseBtn.focus();
 }
@@ -15208,6 +13503,7 @@ const CMD_CHIP_LIMIT = 5;
 /** One heading per source, in the order the list reads: what the board's extensions add first. */
 const CMD_GROUPS = [
   ["studio", "Studio"],
+  ["agy", "agy commands"],
   ["extension", "commands from extensions"],
   ["prompt", "prompt templates"],
   ["skill", "skills"],
@@ -15292,10 +13588,10 @@ function drawCmds(inst) {
   // A list with nothing in it says why it is empty: a list that could not be read offers the one thing
   // to do about it, and a filter that matched nothing says so rather than looking like a dead panel.
   if (inst.cmdTrouble) {
-    rows.push(pickNote(`pi would not list its commands: ${inst.cmdTrouble}`));
+    rows.push(pickNote(`${harnessLabel(answeringRuntime(inst)?.harness ?? "pi")} would not list its commands: ${inst.cmdTrouble}`));
     const again = pickRow("try again", "", false, () => void loadCmds(inst, true));
     again.tabIndex = -1;
-    again.title = "ask pi again, reading its list afresh";
+    again.title = "read the thread's command list again";
     rows.push(again);
   } else if (!matches.length) {
     rows.push(pickNote("no command matches"));
@@ -15374,7 +13670,7 @@ async function loadCmds(inst, fresh) {
  */
 function openCmdPick(inst, fromChip) {
   // A command runs in a thread, and a board with no thread card has none to run it in.
-  if (!cardOf(inst)) return;
+  if (!answeringRuntime(inst) || (fromChip && !allowsCommandChips(inst))) return;
   cmdInst = inst;
   inst.cmds = [];
   inst.cmdTrouble = "";
@@ -15396,6 +13692,15 @@ function openCmdPick(inst, fromChip) {
 function takeCmdRow(one) {
   const inst = cmdInst;
   if (!inst) return;
+  if (!allowsCommandChips(inst)) {
+    if (cmdQuery(inst) === null) return;
+    inst.msg.value = `/${one.name} `;
+    inst.cmdMute = false;
+    closeCmdPick();
+    growComposer(inst);
+    inst.msg.focus();
+    return;
+  }
   if (one.source === "studio" && one.name === "reload") {
     if (inst.send.disabled || dictation.owns(inst)) return;
     if (cmdQuery(inst) !== null) {
@@ -15574,29 +13879,29 @@ async function sendMessage(inst = activeComposer) {
     if (inst.pending.length) await Promise.allSettled([...inst.pending]);
     const draft = inst.msg.value;
     const typed = draft.trim();
-    if (!typed && inst.images.length === 0 && inst.picked.size === 0 && inst.commands.length === 0) return;
+    const sentCmds = allowsCommandChips(inst) ? [...inst.commands] : [];
+    if (!typed && inst.images.length === 0 && inst.picked.size === 0 && sentCmds.length === 0) return;
     // A `!` at the very front of a one-line draft is the shell, the way it is in a console pi. A draft with a
     // newline in it is prose that happens to start with `!` — nobody types a two-line command — and stays a
     // message, and a space before the `!` is a message too, so "!important" in a sentence is never run.
     if (!inst.dictated && draft.startsWith("!") && !draft.includes("\n")) return await runCommand(inst, draft, draft.slice(1).trim());
-    // A `/` at the very front of a one-line draft is a command pi runs in this thread, the way its own
-    // console reads it. A draft with a newline stays a message, and so does one written in a bar that has
-    // no thread behind it: there is nothing there to run a command in, which is why the chip is hidden too.
-    if (!inst.dictated && cardOf(inst) && draft.startsWith("/") && !draft.includes("\n")) return await runSlash(inst, draft);
+    // A one-line slash command needs an answering thread; on the board bar it stays a message.
+    if (!inst.dictated && answeringRuntime(inst) && draft.startsWith("/") && !draft.includes("\n")) return await runSlash(inst, draft);
     const text = inst.picked.size === 0 ? typed : `${typed}${typed ? "\n\n" : ""}${pickedPathsText(inst)}`;
     // What this message carries, so a pick or a keystroke made while it travels is still there.
     const sentPaths = [...inst.picked.keys()];
     const sentImages = [...inst.images];
     const sentNamed = [...inst.named];
-    // The commands the chips name, in the order they sit, so the daemon runs them as this one turn.
-    const sentCmds = [...inst.commands];
     // A picture on its own is a message. A message is read as words, so an empty draft with images on it
     // goes as the one line that names them, and the agent finds the picture beside it.
     const words = text || (sentImages.length ? IMAGE_ONLY_TEXT : "");
     // A fork is the human's choice for this one send, and is asked on behalf of a card the message names:
     // it is answered in a card the board has not drawn yet, so the caret follows the new card when it arrives.
-    const sentFork = inst.forkNext ? forkTarget(inst) : null;
+    const runtime = answeringRuntime(inst);
+    const sentFork = inst.forkNext && runtime?.capabilities?.duplicate !== false ? forkTarget(inst) : null;
     const card = cardOf(inst);
+    const wasRunning = !sentFork && (runtime ? (runtime.running ?? runtime.status === "sent") : metaRunning === true);
+    const wasCompacting = !sentFork && Boolean(inst.compacting);
     // The daemon refuses a body over about a megabyte as no body at all, so the pictures are stepped down
     // until the message fits. One that cannot be made to fit stays in the field, where the human still has
     // it: a message that went without its pictures would say something else.
@@ -15613,7 +13918,7 @@ async function sendMessage(inst = activeComposer) {
         commands: sentCmds.length ? sentCmds : undefined,
         fork: Boolean(sentFork) || undefined,
         text: words,
-        mode: inst.sendMode,
+        mode: "queue",
       },
       sentImages,
     );
@@ -15637,8 +13942,7 @@ async function sendMessage(inst = activeComposer) {
       }
     }
     await checkResponse(response);
-    // Which thread answered: a fork is a new one, drawn as a card of its own, and the answer is read there.
-    const made = sentFork ? await response.json().catch(() => null) : null;
+    const made = await response.json().catch(() => null);
     // Only what was sent leaves the field: a keystroke or a pick made while it travelled stays.
     if (inst.msg.value === draft) {
       inst.msg.value = "";
@@ -15662,13 +13966,15 @@ async function sendMessage(inst = activeComposer) {
     closeAtPick();
     // A fork is one send's choice, so the next comment goes to the thread of the card again.
     inst.forkNext = false;
-    if (made?.id) {
+    inst.commandOutput.hidden = true;
+    if (sentFork && made?.id) {
       // A fork answers in its own card, so the caret follows the answer instead of staying behind.
       focusThread(made.id);
     }
     // With no run in flight the message is being sent, not queued behind one. A compaction in flight
     // in this field queues it the same way, so the line says so rather than claiming it went.
-    sayHint(inst, inst.compacting ? "queued · waits for the compaction" : metaRunning !== true ? "sent" : inst.sendMode === "steer" ? "steered" : "queued");
+    sayHint(inst, made?.disposition === "queued_next" ? "queued next" : made?.disposition === "steered" ? "steered"
+      : wasCompacting ? "queued · waits for the compaction" : wasRunning ? "queued" : "sent");
     // The footer says where the message went when that is not simply this card: a fork is answered in a
     // new card, and a message about another card is worth naming.
     if (sentFork && made?.id) footNote(`a new thread answers ↳ ${cardName(sentFork)}`);
@@ -15718,7 +14024,7 @@ function nameCardWhenDrawn(inst, id) {
  * it quoted into the prompt ahead of the human's own words — the prepend a console pi does for its `!` line —
  * so there is no other plumbing and nothing is sent twice.
  *
- * A command is not a message to an agent, so the queue and steer choice does not reach it: it runs now, whether
+ * A command is not a message to an agent, so the message queue does not hold it: it runs now, whether
  * or not a run is in flight, and the only thing that waits is this field's own button.
  */
 async function runCommand(inst, draft, command) {
@@ -15776,6 +14082,9 @@ async function runCommand(inst, draft, command) {
  * where it stands, so the next thing done with it is a fix rather than a retype.
  */
 async function runSlash(inst, draft) {
+  const runtime = answeringRuntime(inst);
+  const threadId = runtime?.thread ?? cardOf(inst)?.id;
+  if (!threadId) return;
   // The first word is the command, the rest is its arguments, both as typed. A name that survives the
   // split is what the daemon is asked about; `etc/hosts` from `/etc/hosts is wrong` is one of those, and
   // its refusal is what turns a line written as prose back into a draft.
@@ -15795,7 +14104,7 @@ async function runSlash(inst, draft) {
     const response = await fetch(`/command?${auth}`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ cardId: cardOf(inst).id, name, args }),
+      body: JSON.stringify({ cardId: threadId, name, args }),
     });
     if (!response.ok) {
       // The daemon answers in plain text: it is the reason, so it is what the hint gives, and the draft
@@ -15813,12 +14122,15 @@ async function runSlash(inst, draft) {
     }
     // The `/` draft is spent with the menu that led to it, so the next slash opens a fresh one.
     inst.cmdMute = false;
+    if (ran.usage && runtime?.capabilities?.quota) rememberQuota(formatQuotaSummary(ran.usage) || "No quota reported");
+    inst.commandOutput.textContent = typeof ran.text === "string" ? ran.text : "";
+    inst.commandOutput.hidden = !inst.commandOutput.textContent;
     if (reload) {
       if (cmdInst === inst) void loadCmds(inst, false);
       hintLine("Slash menu refreshed · Pi will reload on next use", false, inst);
     } else {
       closeCmdPick();
-      hintLine(`/${name.slice(0, 32)} · ${ran.disposition || "sent"}`, false, inst);
+      hintLine(inst.commandOutput.hidden ? `/${name.slice(0, 32)} · ${ran.disposition || "sent"}` : "", false, inst);
     }
   } catch (error) {
     const gone = error instanceof TypeError; // fetch rejects like this when nothing answers
@@ -16084,15 +14396,6 @@ document.addEventListener("keydown", (event) => {
   // the card being read.
   if (!atPick.hidden) return;
   const target = explorerCore.escapeTarget(exOpenSurfaces());
-  // The open card is the narrow presentation's reader: with nothing standing over it, Escape goes
-  // back to all cards rather than only dropping the reading position. Drawers and sheets stand over
-  // the reader and keep their own Escape first.
-  if (mobileOn() && mobileId && (target === "" || target === "card")) {
-    event.preventDefault();
-    event.stopPropagation();
-    backMobile();
-    return;
-  }
   if (!target) return;
   // One press is spent here, once: nothing behind this surface hears it as well.
   event.preventDefault();
@@ -16314,7 +14617,7 @@ document.addEventListener("keydown", (event) => {
   // out of reach.
   if (panelUp() || openSheet() || !atPick.hidden || drawerSurface()) return;
   if (event.key.toLowerCase() === "m") {
-    if (event.shiftKey || event.repeat || event.isComposing || event.keyCode === 229 || event.defaultPrevented || mobileOn()) return;
+    if (event.shiftKey || event.repeat || event.isComposing || event.keyCode === 229 || event.defaultPrevented) return;
     if (document.activeElement?.closest("select, [contenteditable], [role='textbox']") || !cmdPick.hidden || !runtimePick.hidden || !pePanel.hidden || !trPanel.hidden) return;
     const active = world.querySelector(".card.active");
     const inst = active ? byId.get(active.dataset.id)?.composer : null;
@@ -16630,14 +14933,6 @@ function tick() {
     const entry = byId.get(id);
     if (entry) paintRailState(entry);
   }
-  // The tiles carry the same word, so they age with the rail while the picker reads — status
-  // only: the full sync would rebuild all groups once per tile and rewrite every preview.
-  if (mobileOn()) {
-    for (const [id, held] of mobileTiles) {
-      const entry = byId.get(id);
-      if (entry) paintMobileTileStatus(held, entry);
-    }
-  }
 }
 
 function syncTicker() {
@@ -16677,10 +14972,11 @@ let linkDelay = 500;
 
 function connect() {
   const protocol = location.protocol === "https:" ? "wss:" : "ws:";
-  const source = new WebSocket(`${protocol}//${location.host}/events?${auth}`);
+  const eventsPath = `/events?${auth}&history=recent`;
+  const source = new WebSocket(`${protocol}//${location.host}${eventsPath}`);
   let opened = false;
   const connectByEventSource = () => {
-    const fallback = new EventSource(`/events?${auth}`);
+    const fallback = new EventSource(eventsPath);
     fallback.onopen = () => setLive(true);
     fallback.onerror = () => {
       if (fallback.readyState === EventSource.CLOSED) setLive(false, "session expired or token refused — reopen the link pi printed");
@@ -16763,8 +15059,11 @@ function connect() {
       // badge, centre or restore a target again.
       try {
         for (const row of payload.activity || []) applyActivity(row);
-        for (const card of payload.cards || []) applyMessage(card);
+        for (const card of payload.cards || []) applyMessage(card, false, false);
         applyClosed(payload.closed);
+        boardReady = true;
+        updateEmpty();
+        refreshXrefs();
       } finally {
         replaying = false;
       }
@@ -16775,18 +15074,14 @@ function connect() {
       for (const id of [...drafts.keys()]) if (id && !byId.has(id)) drafts.delete(id);
       // Every thread comes back in the order the human chose, not the order the server lists.
       applyAllThreadOrder();
-      // A snapshot rebuilds the cards, so the open card is looked for again and the picker
-      // is drawn over the cards that came back.
-      reconcileMobile();
       sawFirstCard = (payload.cards || []).length > 0;
       // The chips say what a thread answers with, and the snapshot is the first time any thread is
       // known: without this they stay blank until some other card changes.
       paintRuntime();
       // Armed on the first snapshot even when it is empty: the usual start is an empty snapshot
       // and the first card frames through the new-card path, and the first reconnect must not
-      // throw that framing away. A narrow tab shows the picker, never the canvas, so the framing
-      // waits for the first wide width instead (mobileBreakpoint takes it there).
-      if (!framedView && !mobileOn()) {
+      // throw that framing away.
+      if (!framedView) {
         framedView = true;
         if (cards.length) fitAll();
       }
@@ -16835,10 +15130,6 @@ function connect() {
       } finally {
         replaying = wasReplaying;
       }
-      // The replaying guard skipped the per-card picker sync above, so a card put back by an
-      // undo draws its tile once here. A snapshot does not come through this branch: reconcile
-      // draws its picker once when the replay finishes.
-      if (payload.restored === true) renderMobilePicker();
       paintRuntime();
       // A quiet repaint and a card the tab already holds are not news; only an arrival or a
       // question that has just started blocking the agent is worth a blink in a background tab.
@@ -16855,12 +15146,32 @@ function connect() {
       hintLine(payload.text || "");
     } else if (payload.type === "clear") {
       clearBoard();
-      reconcileMobile();
     }
   };
 }
 
 const BOARD_START = () => {
+  const cfgThemeSelect = document.getElementById("cfgThemeSelect");
+  const cfgThemePreview = document.getElementById("cfgThemePreview");
+  bindThemeButton(document.getElementById("themeBtn"), { showText: true });
+  cfgThemeSelect?.addEventListener("change", () => {
+    if (!writeThemePreference(cfgThemeSelect.value)) cfgThemeSelect.value = readThemePreference();
+  });
+  watchTheme(({ preference }) => {
+    if (cfgThemeSelect) cfgThemeSelect.value = preference;
+    if (cfgThemePreview) cfgThemePreview.textContent = preference;
+    resetCharWidths();
+    diagrams.clear();
+    charts.clear();
+    if (window.mermaid) configureMermaidTheme();
+    if (window.Chart) applyChartTheme();
+    for (const entry of byId.values()) {
+      if (!entry.editing && entry.body.querySelector(".diagram, .chart")) {
+        paintCard(entry, entry.data);
+      }
+    }
+    scheduleMap();
+  });
   for (const surface of ["desktop", "mobile"]) {
     watchUiScale(surface, value => {
       const select = cfgTree.querySelector(`[data-ui-scale="${surface}"]`);
@@ -16869,7 +15180,6 @@ const BOARD_START = () => {
         const scale = Number(value) / 100;
         document.documentElement.style.setProperty("--board-ui-scale", String(scale));
         setCoordinateScale(scale);
-        setMobileViewport();
         closeHeaderMenus();
         window.dispatchEvent(new Event("desktop-ui-scale-change"));
         applyView();

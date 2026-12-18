@@ -9,6 +9,7 @@ import { extensionsDir, piCli } from "./child/argv.ts";
 import { basename, join } from "node:path";
 import { homedir } from "node:os";
 import { existsSync, readFileSync, readdirSync } from "node:fs";
+import type { Harness } from "./types.ts";
 
 
 
@@ -24,6 +25,48 @@ export function assignedModel(provider: unknown, model: unknown) {
 
 // Pi names seven levels and clamps whatever is chosen to what the model offers.
 export const THINKING_LEVELS = ["off", "minimal", "low", "medium", "high", "xhigh", "max"];
+export const AGY_PROVIDER = "agy";
+export const AGY_THINKING_LEVELS = ["low", "medium", "high", "xhigh"];
+
+/** Missing harness identity in legacy state always means Pi. */
+export function normalizeHarness(value: unknown): Harness {
+	return value === "agy" ? "agy" : "pi";
+}
+
+export function thinkingLevelsForHarness(harness: Harness): string[] {
+	return harness === "agy" ? AGY_THINKING_LEVELS : THINKING_LEVELS;
+}
+
+export function assignedModelForHarness(harness: Harness, provider: unknown, model: unknown) {
+	if ((harness === "agy") !== (provider === AGY_PROVIDER)) return undefined;
+	return assignedModel(provider, model);
+}
+
+type RuntimeInput = { harness?: unknown; provider?: unknown; model?: unknown; thinking?: unknown };
+
+/** Normalize saved settings without inventing a model assignment (ADR 004). */
+export function normalizeRuntime(settings: RuntimeInput = {}) {
+	const harness = normalizeHarness(settings.harness);
+	const thinking = settings.thinking;
+	return {
+		harness,
+		...assignedModelForHarness(harness, settings.provider, settings.model),
+		...(typeof thinking === "string" && thinkingLevelsForHarness(harness).includes(thinking) ? { thinking } : {}),
+	};
+}
+
+/** Apply an explicit runtime patch; a model pair and its harness cannot be inherited piecemeal. */
+export function updateRuntime(current: RuntimeInput, patch: RuntimeInput) {
+	const harness = normalizeHarness(patch.harness ?? current.harness);
+	const switched = harness !== normalizeHarness(current.harness);
+	const selection = switched || "provider" in patch || "model" in patch ? patch : current;
+	return normalizeRuntime({
+		harness,
+		provider: selection.provider,
+		model: selection.model,
+		thinking: switched || "thinking" in patch ? patch.thinking : current.thinking,
+	});
+}
 
 
 /**

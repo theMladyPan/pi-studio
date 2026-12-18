@@ -3,23 +3,23 @@
  * Opening and closing: the sweep that kills a child, the rows a closed thread leaves, and the reopen
  * that brings one back.
  */
-import { liveTurn, stopStream } from "../../child/run.ts";
+import { cancelThread, closeThreadChild, liveTurn, stopStream } from "../../child/run.ts";
 import { broadcast, card, closedCards, nudgeWelcome, resync, threadSettled, update, updateCard } from "../../bus.ts";
 import { CHILD_CLOSE_DELAY_MS, MAX_PUT_AWAY_CHILDREN } from "../../limits.ts";
 import { MAX_PLAIN_CARDS, MAX_THREADS, putAwayByBoard, scheduleSave } from "../../store.ts";
 import { ownedCards, refreshOwned } from "./message.ts";
 import { answer, fail, readJson } from "../../http.ts";
 import { field, refusal } from "./thread.ts";
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { cleanBoard, clearBoard, cardFor, plainCardFor, stopQueue, sweepTrees } from "../../cards.ts";
 import { existsSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
-import { finished, hasThreadInput } from "../../waiters.ts";
+import { finished, hasThreadInput, isCompacting } from "../../waiters.ts";
 import { liveThoughts, settleRows } from "../../thought.ts";
 import { settleTreeBranch } from "../../worktrees/name.ts";
 import { discardBranch, discardTree, retireWorktree, treeBranch, treeRepo } from "../../worktrees/retire.ts";
 import { fragmentsOf, removeFragment, removePreview, stepsNote, treeOf } from "../../worktrees/fragments.ts";
 import { sessionDir, sessionFile } from "../../session.ts";
-import { runtimeDefaults } from "../../workspaces.ts";
+import { normalizeRuntime } from "../../models.ts";
 import { basename, join } from "node:path";
 import { repoOf } from "../../git/repo.ts";
 import { retireAgentScratch } from "../../agent-scratch.ts";
@@ -41,12 +41,19 @@ export function closeThread(board, thread) {
 	// The child is ended, not merely asked to leave: it is working in a tree, and a tree whose thread
 	// is gone is what `clean` may sweep. A run still writing there would write into nothing.
 	killChild(board, thread);
-	try {
-		board.children.get(thread.id)?.stdin?.end();
-	} catch {
-		// The child is already gone, which is what this wanted.
+	const closing = closingChildren.get(thread);
+	if (closing) {
+		const status = thread.status;
+		thread.status = "dead";
+		return closing.then(() => {
+			thread.status = status;
+			finishCloseThread(board, thread);
+		});
 	}
-	board.children.delete(thread.id);
+	finishCloseThread(board, thread);
+}
+
+function finishCloseThread(board, thread) {
 	board.threads.delete(thread.id);
 	retireAgentScratch(thread.id);
 	// A thread that goes takes its place in the closed list with it.
@@ -86,10 +93,10 @@ function rememberClosed(board, entry) {
 
 
 
-/**
- * End a child without ending its thread. The session file stays, so the next message starts a fresh
- * child with the conversation it had; only the process goes.
- */
+// An agy child no longer receives input once detached, but may still be leaving its worktree.
+const closingChildren = new WeakMap();
+
+/** End a child without ending its thread or removing its session. */
 export function killChild(board, thread) {
 	// A child that died is not one whose answer is being read, and a kill leaves the thread idle: the
 	// put-away a finished answer queued must not fire on it. A close disarms it in `closeThread`; this is
@@ -99,9 +106,20 @@ export function killChild(board, thread) {
 	cancelAutoClose(thread);
 	const child = board.children.get(thread.id);
 	if (!child) return false;
-	// The child stops being this thread's voice before it is killed, so its death is not the run failing.
+	// Start protocol shutdown before detaching the child. Its final frames must not settle the run again.
+	if (thread.harness === "agy") {
+		const closing = Promise.all([closingChildren.get(thread), closeThreadChild(board, thread)]).finally(() => {
+			if (closingChildren.get(thread) === closing) closingChildren.delete(thread);
+		});
+		closingChildren.set(thread, closing);
+	} else {
+		// Pi's ordinary close ends stdin; kill remains a forced stop for a Pi that will not answer.
+		try { child.kill("SIGKILL"); } catch { /* Already gone. */ }
+		void closeThreadChild(board, thread).catch(() => {});
+	}
 	board.children.delete(thread.id);
-	const { turn, card: asked } = liveTurn(board, thread);
+	const running = thread.status === "running";
+	const { turn, card: asked } = running ? liveTurn(board, thread) : {};
 	if (turn) {
 		turn.streaming = false;
 		if (turn.status !== "answered") turn.status = "stopped";
@@ -115,22 +133,35 @@ export function killChild(board, thread) {
 	// A killed child never sends the end of the call it was in, and the rail would count that row as
 	// running until the daemon restarts.
 	settleRows(board, thread);
-	try {
-		// Stop asks the child to give up; kill is what happens when it does not.
-		child.kill("SIGKILL");
-	} catch {
-		// Already gone, which is what this wanted.
-	}
 	// A note that was being answered has to be told, or its caret blinks for ever.
 	if (asked) updateCard(board, asked);
 	update(board, thread);
 	scheduleSave(board);
-	// A killed child is the end of its run, so whoever waits on it stops waiting.
-	finished(thread, turn);
-	// A plugin subscribed to the board's events hears this run end the way it hears any other. A child
-	// killed between two runs ended none, so there is nothing to announce.
-	if (turn) threadSettled(board, thread, turn);
+	// A child killed between runs did not end a turn.
+	if (running) {
+		finished(thread, turn);
+		threadSettled(board, thread, turn);
+	}
 	return true;
+}
+
+/** Stop a disconnected spawn before asking Git what can be retired. */
+export async function retireCancelledSpawn(board, thread) {
+	const child = board.children.get(thread.id);
+	const piClosed = thread.harness !== "agy" && child && child.exitCode === null && child.signalCode === null
+		? new Promise(resolve => child.once("close", resolve)) : undefined;
+	killChild(board, thread);
+	await (closingChildren.get(thread) ?? piClosed);
+	// ACP shutdown has a deadline; if the process did not exit, its tree still belongs to it.
+	if (child?.pid && child.exitCode === null && child.signalCode === null) return;
+	if (board.threads.get(thread.id) !== thread || board.children.has(thread.id) || closingChildren.has(thread)
+		|| thread.status === "running" || hasThreadInput(thread) || isCompacting(thread)) return;
+	settleTreeBranch(board, thread);
+	// A kept tree keeps its card so the human can inspect the unfinished work.
+	if (removeThreadWhole(board, thread, "retire").kept) {
+		update(board, thread);
+		scheduleSave(board);
+	}
 }
 
 
@@ -222,13 +253,8 @@ function trimPutAway(board) {
 	away.sort((a, b) => a.closedAt - b.closedAt);
 	for (const old of away.slice(0, away.length - MAX_PUT_AWAY_CHILDREN)) {
 		if (!old.parentThread || old.status !== "idle" || ownedCards(board, old.id).length) continue;
-		// The record goes and nothing is killed: a child that had finished exits when its stdin closes, which is
-		// the end a restart gives it by not finding it at all.
-		try {
-			board.children.get(old.id)?.stdin?.end();
-		} catch {
-			// Already gone, which is what this wanted.
-		}
+		if (closingChildren.has(old) || (old.harness === "agy" && board.children.has(old.id))) continue;
+		void closeThreadChild(board, old).catch(() => {});
 		board.children.delete(old.id);
 		board.threads.delete(old.id);
 		retireAgentScratch(old.id);
@@ -388,13 +414,14 @@ export async function onClose(req, res, board, caller = { human: false }) {
 		return;
 	}
 	if (!thread) return void fail(res, 404, "no such card");
+	if (thread.status === "dead" && closingChildren.has(thread)) return void fail(res, 409, "this thread is closing");
 	// Closing this card closes the thread card, not the child's life: a child lives while it has a card,
 	// so one that still answers notes keeps running where those notes are read. The last card ends it.
 	const kept = ownedCards(board, thread.id);
 	if (kept.length) {
 		hideClosedCard(board, thread);
 	} else {
-		closeThread(board, thread);
+		await closeThread(board, thread);
 		broadcast(board, { type: "remove", id });
 	}
 	// Either way the card is off the board and the human may want it back, so both shapes are kept.
@@ -435,12 +462,20 @@ export async function onReopen(req, res, board) {
  */
 export async function onUndo(req, res, board) {
 	req.resume();
+	const expected = new URLSearchParams(req.url?.split("?")[1]).get("expected");
 	// An entry that is already back belongs to a second tab that got there first, so it is passed over
 	// rather than reported as the undo.
 	while (Array.isArray(board.trash) && board.trash.length) {
-		const entry = board.trash.pop();
+		const entry = board.trash.at(-1);
+		if (entry.kind === "card" && board.cards.has(entry.card.id)) {
+			board.trash.pop();
+			continue;
+		}
+		const id = entry.kind === "card" ? entry.card.id : entry.thread.id;
+		// A button that names a particular close must never restore a newer close from another tab.
+		if (expected !== null && expected !== id) return void fail(res, 409, "that item is no longer the last close");
+		board.trash.pop();
 		if (entry.kind === "card") {
-			if (board.cards.has(entry.card.id)) continue;
 			// The card keeps its id, its key and its rect, so whatever pointed at it and wherever it sat
 			// are both still true. `restored` says it is not an arrival: the tab draws it without the
 			// new-card badge and pill, because the human is looking at a card they already had.
@@ -519,6 +554,7 @@ function forkSession(board, thread, sessionId) {
  * nothing here touches `board.cards`, so a note the original wrote keeps answering to the original.
  */
 function duplicateThread(board, thread) {
+	if (thread.harness === "agy") throw refusal(409, "cannot duplicate an agy conversation");
 	if (thread.status === "dead") throw refusal(409, "thread ended");
 	if (thread.status === "running") throw refusal(409, "this thread has a run in progress");
 	const drawn = [...board.threads.values()].filter((held) => !held.hidden).length;
@@ -529,10 +565,8 @@ function duplicateThread(board, thread) {
 		title: thread.title,
 		sessionId,
 		status: "idle",
-		...runtimeDefaults(board),
-		...(thread.provider ? { provider: thread.provider } : {}),
-		...(thread.model ? { model: thread.model } : {}),
-		...(thread.thinking ? { thinking: thread.thinking } : {}),
+		...normalizeRuntime(thread),
+		...(sessionId || thread.turns?.length || thread.harnessLocked ? { harnessLocked: true } : {}),
 		...(thread.type ? { type: thread.type } : {}),
 		...(thread.parentThread ? { parentThread: thread.parentThread, depth: thread.depth ?? 0 } : {}),
 		...(thread.threadRoot ? { threadRoot: thread.threadRoot } : {}),
@@ -648,22 +682,11 @@ export function stopOnBoard(board, body) {
 	const id = field(body?.cardId, 100);
 	const asked = strict ? board.threads.get(id) : id ? threadForRuntime(board, id) : undefined;
 	if (strict && !asked) throw refusal(409, "this thread is no longer available");
-	const running = asked
-		? asked.status === "running"
-			? [asked]
-			: []
-		: [...board.threads.values()].filter((thread) => thread.status === "running");
+	const running = (asked ? [asked] : [...board.threads.values()]).filter(
+		thread => thread.status === "running" || (thread.harness === "agy" && isCompacting(thread)),
+	);
 	if (!running.length) throw refusal(409, asked ? "this thread has no run in progress" : "no run in progress");
-	for (const thread of running) {
-		// A child still starting has no run to abort, so the request is kept for its first turn.
-		thread.abortWanted = true;
-		try {
-			// Abort lets the child settle and report; the kill is only for a child that will not.
-			board.children.get(thread.id)?.stdin?.write(`${JSON.stringify({ id: randomUUID(), type: "abort" })}\n`);
-		} catch {
-			// A child already gone has nothing to abort.
-		}
-	}
+	for (const thread of running) void cancelThread(board, thread);
 	return { stopped: running.map((thread) => thread.id) };
 }
 
@@ -676,6 +699,7 @@ export async function onKill(req, res, board) {
 	const thread = threadForRuntime(board, field(body.cardId, 100));
 	if (!thread) return void fail(res, 404, "no thread answers this card");
 	if (!killChild(board, thread)) return void fail(res, 409, "this thread has no child running");
+	await closingChildren.get(thread);
 	answer(res, 200, { killed: thread.id });
 }
 
@@ -693,13 +717,24 @@ function trashTarget(board, asked) {
 
 
 
+function threadRemovalPreview(board, thread, running = thread.status === "running" || Boolean(thread.answering || thread.queued?.length)) {
+	const ownedIds = ownedCards(board, thread.id).map((card) => card.id);
+	const closedIds = (board.trash ?? []).filter((entry) => entry.card?.ownerThread === thread.id).map((entry) => entry.card.id);
+	const details = {
+		...removePreview(board, thread), cards: ownedIds.length, closedCards: closedIds.length,
+		running,
+	};
+	const previewKey = createHash("sha256").update(JSON.stringify([details, ownedIds, closedIds])).digest("hex");
+	return { ...details, previewKey };
+}
+
 /** What removing this card's thread would take: the branch, the folder and the work still in it. */
 export async function onRemovePreview(req, res, board) {
 	const body = await readJson(req, res);
 	if (!body) return;
 	const { thread, refusal } = trashTarget(board, field(body.card, 100));
 	if (refusal) return void fail(res, 404, refusal);
-	answer(res, 200, removePreview(board, thread));
+	answer(res, 200, threadRemovalPreview(board, thread));
 }
 
 
@@ -727,13 +762,7 @@ export function removeThreadWhole(board, thread, mode = "force", options = {}) {
 	if (retired?.kept) return { kept: retired.kept, path, branch: retired.branch || branch };
 	const steps = [];
 	cancelAutoClose(thread);
-	const stopped = killChild(board, thread);
-	try {
-		board.children.get(thread.id)?.stdin?.end();
-	} catch {
-		// The child is already gone, which is what this wanted.
-	}
-	board.children.delete(thread.id);
+	const stopped = killChild(board, thread) || options.childStopped;
 	steps.push({ what: "child", ok: true, note: stopped ? "the child was stopped" : "no child was running" });
 	// The cards it answered for go with it, and the rail's rows too: a row left behind reads as a thread the
 	// human can open, and there is nothing there to open.
@@ -752,8 +781,10 @@ export function removeThreadWhole(board, thread, mode = "force", options = {}) {
 	for (const row of board.activity) if (row.thread?.id === thread.id) liveThoughts.delete(row.id);
 	board.activity = dropped;
 	steps.push({ what: "card", ok: true, note: owned.length ? `the thread was dropped with ${owned.length} card(s)` : "the thread was dropped" });
-	const file = thread.sessionId ? sessionFile({ id: board.id, folder: board.folder }, thread.sessionId) : "";
-	steps.push(file ? unlinkStep(file) : { what: "session", ok: true, note: thread.sessionId ? "the transcript was already gone" : "this thread never had a transcript" });
+	const retainsSession = thread.harness === "agy" && thread.sessionId;
+	const file = thread.sessionId && thread.harness !== "agy" ? sessionFile({ id: board.id, folder: board.folder }, thread.sessionId) : "";
+	const sessionNote = retainsSession ? "agy retains provider-managed session data" : thread.sessionId ? "the transcript was already gone" : "this thread never had a transcript";
+	steps.push(file ? unlinkStep(file) : { what: "session", ok: true, note: sessionNote });
 	let retiredNote = null;
 	if (mode === "retire") {
 		// The proof above took the folder and the branch, so the only thing left here is to report them.
@@ -782,7 +813,7 @@ export function removeThreadWhole(board, thread, mode = "force", options = {}) {
 		...(retired?.ignoredPaths ? { ignoredPaths: retired.ignoredPaths } : {}),
 		...(retired?.discardedChanges ? { discardedChanges: retired.discardedChanges } : {}),
 		steps,
-		note: stepsNote(steps) ?? retiredNote,
+		note: [stepsNote(steps) ?? retiredNote, retainsSession ? sessionNote : null].filter(Boolean).join("; ") || null,
 	};
 }
 
@@ -796,7 +827,20 @@ export async function onRemove(req, res, board) {
 	if (!body) return;
 	const { thread, refusal } = trashTarget(board, field(body.card, 100));
 	if (refusal) return void fail(res, 404, refusal);
-	answer(res, 200, removeThreadWhole(board, thread, "force"));
+	const preview = body.previewKey === undefined ? undefined : threadRemovalPreview(board, thread);
+	const changed = "The thread changed. Open Delete thread again to review what would be removed.";
+	if (preview && body.previewKey !== preview.previewKey) return void fail(res, 409, changed);
+	let childStopped = false;
+	if (thread.harness === "agy" && (board.children.has(thread.id) || closingChildren.has(thread))) {
+		childStopped = killChild(board, thread) || closingChildren.has(thread);
+		await closingChildren.get(thread);
+		if (board.threads.get(thread.id) !== thread || board.children.has(thread.id) || closingChildren.has(thread)) {
+			return void fail(res, 409, changed);
+		}
+		// Shutdown changes the running flag, but any change to the work still needs a new review.
+		if (preview && threadRemovalPreview(board, thread, preview.running).previewKey !== preview.previewKey) return void fail(res, 409, changed);
+	}
+	answer(res, 200, removeThreadWhole(board, thread, "force", { childStopped }));
 }
 
 
@@ -825,7 +869,7 @@ function retireThreads(board, threads, options = {}, refusalOf = () => "") {
 	const kept = [];
 	for (const thread of threads) {
 		const { id, title } = thread;
-		const reason = board.children.has(id) ? "its child is still running" : refusalOf(thread);
+		const reason = board.children.has(id) || closingChildren.has(thread) ? "its child is still running" : refusalOf(thread);
 		if (reason) {
 			const tree = treeOf(board, thread);
 			const branch = (tree ? treeBranch(treeRepo(board, tree), tree) : "") || tree?.branch || "";
@@ -940,6 +984,8 @@ export async function onFragmentRemove(req, res, board) {
 /** Forget dead threads and their logs. Safe: nothing that can answer is touched. */
 export async function onClean(req, res, board) {
 	req.resume();
+	const closing = [...board.threads.values()].map(thread => closingChildren.get(thread)).filter(Boolean);
+	if (closing.length) await Promise.all(closing);
 	const result = cleanBoard(board);
 	resync(board);
 	nudgeWelcome();
@@ -951,6 +997,8 @@ export async function onClean(req, res, board) {
 /** Start over in this workspace, keeping the board's settings. */
 export async function onNew(req, res, board) {
 	req.resume();
+	const closing = [...board.threads.values()].map(thread => closingChildren.get(thread)).filter(Boolean);
+	if (closing.length) await Promise.all(closing);
 	clearBoard(board);
 	resync(board);
 	nudgeWelcome();

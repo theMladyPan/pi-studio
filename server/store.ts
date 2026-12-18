@@ -11,14 +11,15 @@ import { savedStickers } from "./card-stickers.ts";
 import { ownedCards } from "./routes/board/message.ts";
 import { activeConfig, homeDefaults, workspaceById } from "./workspaces.ts";
 import { answer, fail } from "./http.ts";
-import { assignedModel, THINKING_LEVELS } from "./models.ts";
+import { normalizeRuntime } from "./models.ts";
+import type { Harness } from "./types.ts";
 import { ROLE_NAMES } from "./child/roles.ts";
 import { MODE_NAMES, PATH_NAMES } from "./child/modes.ts";
 import { sweepTrees, thumbImages } from "./cards.ts";
 import { MAX_PUT_AWAY_CHILDREN } from "./limits.ts";
 import { ensureProjectStateDir, importLegacyProjectState, projectFolderGone } from "./state-storage.ts";
 import { ensureStateExcludes } from "./worktrees/make.ts";
-import { sessionFile } from "./session.ts";
+import { isPiSession, sessionFile } from "./session.ts";
 import { hasRecoverableTurn, recoverTurnTimelines } from "./recover-timelines.ts";
 import { existsSync, statSync } from "node:fs";
 
@@ -68,7 +69,7 @@ function cleanedTimeline(raw) {
 }
 
 /** Everything a `Turn` needs and nothing that dies with the process. */
-export function savedTurn(turn) {
+export function savedTurn(turn, harness: Harness = "pi") {
 	return {
 		text: turn.text,
 		// A turn is written as `answered` or as one of the two ends nothing is waiting on any more: a steer
@@ -77,7 +78,7 @@ export function savedTurn(turn) {
 		status:
 			turn.status === "answered"
 				? "answered"
-				: turn.status === "sent" && turn.mode === "steer" && !turn.streaming
+				: harness === "pi" && turn.status === "sent" && turn.mode === "steer" && !turn.streaming
 					? "sent"
 					: "stopped",
 		mode: turn.mode,
@@ -129,6 +130,10 @@ export function saveBoard(board) {
 		return;
 	}
 	const cardLinks = retainedCardLinks(board, board.cardLinks);
+	const ownersWithTurns = new Set([...board.cards.values()].filter((card) => card.ownerThread && card.turns?.length).map((card) => card.ownerThread));
+	for (const thread of board.threads.values()) {
+		if (hasHarnessLock(thread) || ownersWithTurns.has(thread.id)) thread.harnessLocked = true;
+	}
 	const payload = {
 		version: STATE_VERSION,
 		...(cardLinks.length ? { cardLinks } : {}),
@@ -141,12 +146,11 @@ export function saveBoard(board) {
 			id: thread.id,
 			title: thread.title,
 			sessionId: thread.sessionId,
-			provider: thread.provider,
-			model: thread.model,
-			...(thread.thinking ? { thinking: thread.thinking } : {}),
-			...(thread.stats ? { stats: thread.stats } : {}),
+			...normalizeRuntime(thread),
+			harnessLocked: thread.harnessLocked === true,
+			...(isPiSession(thread) && thread.stats ? { stats: thread.stats } : {}),
 			at: thread.at,
-			turns: thread.turns.map(savedTurn),
+			turns: thread.turns.map((turn) => savedTurn(turn, thread.harness)),
 			...(thread.rect ? { rect: thread.rect } : {}),
 			...savedStickers(thread.stickers),
 			...(thread.namedBy ? { namedBy: thread.namedBy } : {}),
@@ -195,7 +199,7 @@ export function saveBoard(board) {
 			...(card.key ? { key: card.key } : {}),
 			...(card.threadRoot ? { threadRoot: card.threadRoot } : {}),
 			...(card.ownerThread ? { ownerThread: card.ownerThread } : {}),
-			...(card.turns?.length ? { turns: card.turns.map(savedTurn) } : {}),
+			...(card.turns?.length ? { turns: card.turns.map((turn) => savedTurn(turn, board.threads.get(card.ownerThread)?.harness)) } : {}),
 			...(card.rect ? { rect: card.rect } : {}),
 			...savedStickers(card.stickers),
 			...(card.mini ? { mini: true } : {}),
@@ -235,7 +239,7 @@ const STORED_STATUSES = ["answered", "sent", "stopped"];
 
 
 /** Rebuild a thread from its file, never as something that is still running. */
-export function restoredTurns(raw) {
+export function restoredTurns(raw, harness: Harness = "pi") {
 	const turns = [];
 	for (const turn of Array.isArray(raw) ? raw : []) {
 		if (!turn || typeof turn.text !== "string") continue;
@@ -243,7 +247,7 @@ export function restoredTurns(raw) {
 			text: String(turn.text),
 			// A turn comes back as the file says, except anything this version cannot vouch for reads as
 			// stopped, because a turn in flight when the daemon died is nobody's work.
-			status: STORED_STATUSES.includes(turn.status) ? turn.status : "stopped",
+			status: STORED_STATUSES.includes(turn.status) && (harness === "pi" || turn.status !== "sent") ? turn.status : "stopped",
 			mode: turn.mode === "steer" ? "steer" : "queue",
 			at: Number.isFinite(turn.at) ? turn.at : Date.now(),
 			...(typeof turn.reply === "string" ? { reply: turn.reply } : {}),
@@ -289,9 +293,14 @@ export function restoredTurns(raw) {
 
 
 
+function hasHarnessLock(thread) {
+	return Boolean(thread.harnessLocked || thread.sessionId || (thread.turns?.length ?? 0) > 0);
+}
+
 export function restoredThread(raw, folder) {
 	if (!raw || typeof raw !== "object" || typeof raw.id !== "string") return null;
-	const turns = restoredTurns(raw.turns);
+	const runtime = normalizeRuntime(raw);
+	const turns = restoredTurns(raw.turns, runtime.harness);
 	const rect = cleanRect(raw.rect);
 	/** The thread as its file describes it, before the one repair a legacy file needs. */
 	const thread = {
@@ -299,9 +308,9 @@ export function restoredThread(raw, folder) {
 		title: typeof raw.title === "string" && raw.title ? raw.title : "thread",
 		sessionId: typeof raw.sessionId === "string" ? raw.sessionId : null,
 		status: "idle",
-		...assignedModel(raw.provider, raw.model),
-		...(THINKING_LEVELS.includes(raw.thinking) ? { thinking: raw.thinking } : {}),
-		...(raw.stats && typeof raw.stats === "object" ? { stats: raw.stats } : {}),
+		...runtime,
+		harnessLocked: hasHarnessLock(raw),
+		...(runtime.harness === "pi" && raw.stats && typeof raw.stats === "object" ? { stats: raw.stats } : {}),
 		at: Number.isFinite(raw.at) ? raw.at : Date.now(),
 		turns,
 		queued: [],
@@ -344,9 +353,9 @@ export function restoredThread(raw, folder) {
 	// already carries. A missing transcript leaves the turn as the file wrote it.
 	// Eligibility is decided before any session lookup, so a thread with nothing
 	// recoverable does no session I/O.
-	if (typeof folder === "string" && folder && typeof thread.sessionId === "string" && thread.sessionId && hasRecoverableTurn(thread.turns)) {
+	if (typeof folder === "string" && folder && isPiSession(thread) && thread.sessionId && hasRecoverableTurn(thread.turns)) {
 		try {
-			const file = sessionFile({ id: workspaceId(folder), folder }, thread.sessionId);
+			const file = sessionFile({ id: workspaceId(folder), folder }, thread);
 			if (file) recoverTurnTimelines(thread.turns, file);
 		} catch {
 			// Recovery is opportunistic; a board must still load.
@@ -375,7 +384,7 @@ function restoredQuestions(raw) {
 const CARD_SIZES = ["compact", "normal", "wide", "tall"];
 
 /** Rebuild a plain card from its file. One without the body its type needs is nothing, so it goes. */
-export function restoredPlainCard(raw) {
+export function restoredPlainCard(raw, harness: Harness = "pi") {
 	if (!raw || typeof raw !== "object" || typeof raw.id !== "string") return null;
 	// Source cards are retired: a saved one is dropped on load, its file lives in the drawer now.
 	if (raw.type === "source") return null;
@@ -416,7 +425,7 @@ export function restoredPlainCard(raw) {
 		...(typeof raw.threadRoot === "string" && raw.threadRoot ? { threadRoot: raw.threadRoot } : {}),
 		...(typeof raw.ownerThread === "string" && raw.ownerThread ? { ownerThread: raw.ownerThread } : {}),
 		...(() => {
-			const turns = restoredTurns(raw.turns);
+			const turns = restoredTurns(raw.turns, harness);
 			return turns.length ? { turns } : {};
 		})(),
 		...(rect ? { rect } : {}),
@@ -500,8 +509,11 @@ export function boardFor(workspace) {
 	const saved = readJsonFile(boardFile(workspace), null);
 	// A board is born with the crossroads' defaults; its own file takes over from there. Boards saved
 	// before this was called `config` kept the same three fields under `defaults`.
-	const born = saved?.config && typeof saved.config === "object" ? saved.config : saved?.defaults;
-	board.config = { ...homeDefaults, ...(born && typeof born === "object" ? born : {}) };
+	const storedConfig = saved?.config && typeof saved.config === "object" ? saved.config : saved?.defaults;
+	const born = storedConfig && typeof storedConfig === "object" ? storedConfig : {};
+	const { harness, provider, model, thinking, ...settings } = { ...homeDefaults, ...born };
+	// The runtime is one choice. Missing fields on a saved board never inherit from Home.
+	board.config = { ...settings, ...normalizeRuntime(saved ? born : homeDefaults) };
 	if (Array.isArray(saved?.trees)) {
 		board.trees = saved.trees.filter(
 			(tree) =>
@@ -532,8 +544,12 @@ export function boardFor(workspace) {
 		// A board written before source cards existed kept its notes under `notes`.
 		const plain = Array.isArray(saved.cards) ? saved.cards : Array.isArray(saved.notes) ? saved.notes : [];
 		for (const raw of plain.slice(-MAX_PLAIN_CARDS)) {
-			const card = restoredPlainCard(raw);
-			if (card && !board.cards.has(card.id)) board.cards.set(card.id, card);
+			const owner = board.threads.get(raw?.ownerThread);
+			const card = restoredPlainCard(raw, owner?.harness);
+			if (card && !board.cards.has(card.id)) {
+				board.cards.set(card.id, card);
+				if (owner && card.turns?.length) owner.harnessLocked = true;
+			}
 		}
 		for (const row of (Array.isArray(saved.activity) ? saved.activity : []).slice(-MAX_ACTIVITY)) {
 			if (row && typeof row.id === "string" && row.status !== "running") board.activity.push(row);

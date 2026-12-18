@@ -164,6 +164,75 @@ async function questionCard(daemon: Daemon, board: string) {
 }
 
 describe("routes", { concurrency: 8 }, () => {
+	test("Classic startup sends recent turns and pages older turns by their original index", async () => {
+		const state = mkdtempSync(join(tmpdir(), "pi-studio-history-"));
+		const folder = join(state, "project");
+		const id = "001122334455";
+		const turns = Array.from({ length: 31 }, (_, i) => ({
+			text: `message ${i}`,
+			status: i === 13 ? "stopped" : "answered",
+			...(i === 13 ? { error: "withdrawn" } : {}),
+			at: i,
+		}));
+		mkdirSync(join(folder, ".pi-studio"), { recursive: true });
+		writeFileSync(join(state, "workspaces.json"), JSON.stringify({ version: 1, workspaces: [{ id, name: "project", folder }] }));
+		writeFileSync(join(folder, ".pi-studio", "board.json"), JSON.stringify({
+			version: 1,
+			threads: [{ id: "thread", turns }, { id: "hidden", hidden: true, turns }],
+			cards: [{ id: "note", type: "note", markdown: "note body", turns }],
+		}));
+		const daemon = await boot(state);
+		const query = `workspace=${id}&token=${daemon.token}`;
+		try {
+			const ws = new WebSocket(liveUrl(daemon, `/events?${query}&history=recent`));
+			let snapshot;
+			try {
+				snapshot = await new Promise<{ type: string; cards: { id: string; turnStart: number; turns: { text: string }[] }[] }>((resolve, reject) => {
+					const timeout = setTimeout(() => reject(new Error("no board snapshot")), 5_000);
+					ws.addEventListener("message", (event) => { clearTimeout(timeout); resolve(JSON.parse(event.data)); }, { once: true });
+					ws.addEventListener("error", () => { clearTimeout(timeout); reject(new Error("no board stream")); }, { once: true });
+				});
+			} finally {
+				ws.close();
+			}
+			assert.equal(snapshot.type, "snapshot");
+			assert.deepEqual(snapshot.cards.map(({ id, turnStart, turns }) => [id, turnStart, turns.length, turns[0].text]), [
+				["thread", 21, 10, "message 21"], ["note", 21, 10, "message 21"],
+			]);
+			const stream = await fetch(`${daemon.base}/events?${query}&history=recent`);
+			assert.ok(stream.body);
+			const reader = stream.body.getReader();
+			try {
+				let text = "";
+				const decoder = new TextDecoder();
+				while (!text.includes("\n\n")) {
+					const part = await reader.read();
+					assert.equal(part.done, false);
+					text += decoder.decode(part.value, { stream: true });
+				}
+				assert.deepEqual(JSON.parse(text.split("\n\n")[0].slice(6)).cards, snapshot.cards);
+			} finally {
+				await reader.cancel();
+			}
+			const page = async (card: string, before: number) => get(daemon, `/card-history?${query}&card=${card}&before=${before}`);
+			const older = JSON.parse((await page("thread", 21)).body);
+			assert.equal(older.turnStart, 11);
+			assert.deepEqual(older.turns.map((turn: { text: string }) => turn.text), turns.slice(11, 21).map((turn) => turn.text));
+			assert.equal(older.turns[2].error, "withdrawn");
+			assert.equal(JSON.parse((await page("note", 1)).body).turns[0].text, "message 0");
+			assert.equal((await page("hidden", 21)).status, 404);
+			assert.equal((await page("thread", 0)).status, 400);
+			assert.equal((await get(daemon, `/card-history?workspace=${id}&card=thread&before=21`)).status, 403);
+			const full = JSON.parse((await get(daemon, `/state?${query}`)).body);
+			assert.equal(full.cards[0].turns.length, 31);
+			const links = JSON.parse((await get(daemon, `/workspaces?${query}&view=links`)).body);
+			assert.deepEqual(links.workspaces.find((row: { id: string }) => row.id === id), { id, name: "project", folder });
+		} finally {
+			daemon.child.kill();
+			removeTree(state);
+		}
+	});
+
 	test("the daemon boots, opens a workspace, and answers for its board", async () => {
 		const folder = mkdtempSync(join(tmpdir(), "pi-studio-routes-"));
 		const daemon = await boot(folder);
@@ -845,17 +914,18 @@ describe("routes", { concurrency: 8 }, () => {
 		const folder = mkdtempSync(join(tmpdir(), "pi-studio-routes-integration-"));
 		const daemon = await boot(folder);
 		try {
-			const saved = await post(daemon, "/defaults", { childIntegration: "cherry-pick" });
+			const saved = await post(daemon, "/defaults", { childIntegration: "rebase" });
 			assert.equal(saved.status, 200, saved.body.slice(0, 200));
 			const answered = JSON.parse(saved.body).defaults;
-			assert.equal(answered.childIntegration, "cherry-pick");
+			assert.equal(answered.childIntegration, "rebase");
 
 			// Written where the daemon reloads its defaults from, so the next board on this folder inherits it.
 			const written = JSON.parse(readFileSync(join(folder, "workspaces.json"), "utf8"));
-			assert.equal(written.defaults.childIntegration, "cherry-pick");
+			assert.equal(written.defaults.childIntegration, "rebase");
 
-			const refused = await post(daemon, "/defaults", { childIntegration: "squash" });
-			assert.equal(refused.status, 400);
+			for (const childIntegration of ["cherry-pick", "squash"]) {
+				assert.equal((await post(daemon, "/defaults", { childIntegration })).status, 400);
+			}
 		} finally {
 			daemon.child.kill();
 			await removeTree(folder);
@@ -883,7 +953,9 @@ describe("routes", { concurrency: 8 }, () => {
 			assert.equal(partial.childIntegration, "merge");
 			assert.equal(partial.dimOthers, false, "a switch nobody touched changed with the one that was");
 
-			assert.equal((await postTo(daemon, board.id, "/config", { childIntegration: "squash" })).status, 400);
+			for (const childIntegration of ["cherry-pick", "squash"]) {
+				assert.equal((await postTo(daemon, board.id, "/config", { childIntegration })).status, 400);
+			}
 		} finally {
 			daemon.child.kill();
 			await removeTree(folder);
@@ -1264,7 +1336,11 @@ describe("routes", { concurrency: 8 }, () => {
 			const gone = JSON.parse((await get(daemon, `/state?token=${daemon.token}&workspace=${board.id}`)).body);
 			assert.equal(gone.cards.some((card: any) => card.id === id), false, "the note was not closed");
 
-			const undone = await postTo(daemon, board.id, "/undo", {});
+			assert.equal((await postTo(daemon, board.id, "/close", { cardId: base })).status, 200);
+			const undoCard = (expected: string) => get(daemon, `/undo?${new URLSearchParams({ token: daemon.token, workspace: board.id, expected })}`, { method: "POST" });
+			assert.equal((await undoCard(id)).status, 409, "a newer close must not be undone by this card's button");
+			assert.equal(JSON.parse((await undoCard(base)).body).restored, base);
+			const undone = await undoCard(id);
 			assert.equal(undone.status, 200);
 			assert.equal(JSON.parse(undone.body).restored, id);
 			const back = JSON.parse((await get(daemon, `/state?token=${daemon.token}&workspace=${board.id}`)).body);
@@ -2203,6 +2279,54 @@ describe("routes", { concurrency: 8 }, () => {
 			}
 			assert.equal(told("a first draft"), false, "the child was told the draft that was replaced");
 			assert.equal(told("the second draft"), true, `the child was told ${JSON.stringify(framesOf(stub).filter((frame) => frame.type === "prompt").map((frame) => frame.message))}`);
+		} finally {
+			daemon.child.kill();
+			for (const gone of [stateHome, folder, stub.root]) await removeTree(gone);
+		}
+	});
+
+	test("a message waiting behind a run can be nudged into a steer on the run in flight", async () => {
+		const stateHome = mkdtempSync(join(tmpdir(), "pi-studio-queue-steer-"));
+		const folder = mkdtempSync(join(tmpdir(), "pi-studio-queue-steer-work-"));
+		const stub = stubPi(mkdtempSync(join(tmpdir(), "pi-studio-stub-pi-")));
+		const flags = dirname(stub.envFile);
+		const daemon = await bootWithModel(stateHome, stub.root);
+		try {
+			const board = JSON.parse((await post(daemon, "/workspace", { folder })).body).board;
+			const threadId = JSON.parse((await postTo(daemon, board.id, "/thread", {})).body).threadId;
+
+			writeFileSync(join(flags, "hold"), "1");
+			assert.equal((await postTo(daemon, board.id, "/message", { cardId: threadId, text: "the first words" })).status, 200);
+			const firstQueued = JSON.parse((await postTo(daemon, board.id, "/message", { cardId: threadId, text: "stays queued" })).body).turn as number;
+			const secondQueued = JSON.parse((await postTo(daemon, board.id, "/message", { cardId: threadId, text: "nudge draft" })).body).turn as number;
+			assert.equal((await postTo(daemon, board.id, "/message/edit", { cardId: threadId, turn: secondQueued, text: "nudge now" })).status, 200);
+
+			const nudged = await postTo(daemon, board.id, "/message/steer", { cardId: threadId, turn: secondQueued });
+			assert.equal(nudged.status, 200, nudged.body);
+			assert.deepEqual(JSON.parse(nudged.body), { steered: secondQueued, turn: 0, disposition: "steered" });
+
+			for (let tries = 0; tries < 100 && !framesOf(stub).some((frame) => frame.type === "steer"); tries++) {
+				await new Promise((done) => setTimeout(done, 20));
+			}
+			const steerFrames = framesOf(stub).filter((frame) => frame.type === "steer");
+			assert.equal(steerFrames.length, 1, "expected exactly one steer frame for the nudged message");
+			assert.ok(String(steerFrames[0].message).includes("nudge now"), "the steer frame did not carry the edited queued words");
+
+			const after = await threadState(daemon, board.id, threadId);
+			assert.equal(after.queued.length, 1, "the unsteered queued message should remain waiting");
+			assert.equal(after.queued[0].text, "stays queued");
+			assert.equal(after.turns[firstQueued].status, "queued");
+			assert.equal(after.turns[secondQueued].status, "stopped");
+			assert.equal(after.turns[secondQueued].error, "withdrawn");
+			assert.equal(after.turns[0].steers?.[0]?.text, "nudge now", "the answering turn did not record the nudged steer");
+			assert.ok(
+				after.turns[0].timeline?.some((entry: any) => entry.kind === "steer" && entry.text === "nudge now"),
+				"the answering turn timeline did not record the nudged steer",
+			);
+
+			// Steering a turn that is already sent or already promoted is refused.
+			assert.equal((await postTo(daemon, board.id, "/message/steer", { cardId: threadId, turn: 0 })).status, 409);
+			assert.equal((await postTo(daemon, board.id, "/message/steer", { cardId: threadId, turn: secondQueued })).status, 409);
 		} finally {
 			daemon.child.kill();
 			for (const gone of [stateHome, folder, stub.root]) await removeTree(gone);

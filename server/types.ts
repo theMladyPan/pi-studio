@@ -4,6 +4,51 @@
  * rather than beside whichever module happens to build them first.
  */
 
+import { thinkingLevelsForHarness } from "./models.ts";
+
+export type Harness = "pi" | "agy";
+
+export type HarnessCapabilities = {
+	images: boolean;
+	steer: "live" | "queue";
+	compact: boolean;
+	transcript: boolean;
+	duplicate: boolean;
+	commandChips: boolean;
+	quota: boolean;
+	thinkingLevels: string[];
+};
+
+export function capabilitiesForHarness(harness: Harness, thinkingLevels = thinkingLevelsForHarness(harness)): HarnessCapabilities {
+	const pi = harness === "pi";
+	return {
+		images: true,
+		steer: pi ? "live" : "queue",
+		compact: true,
+		transcript: pi,
+		duplicate: pi,
+		commandChips: pi,
+		quota: !pi,
+		thinkingLevels: [...thinkingLevels],
+	};
+}
+
+type CardRuntime = {
+	harness: Harness;
+	harnessLocked: boolean;
+	capabilities: HarnessCapabilities;
+	provider?: string;
+	model?: string;
+	thinking?: string;
+	stats?: Record<string, unknown>;
+};
+
+/** Runtime shown on a plain card that has a thread answering for it. */
+export type PlainCardAnswersWith = CardRuntime & {
+	thread: string;
+	running: boolean;
+};
+
 /** `daemon.json`: what the last run left behind, read back so a restarted daemon keeps its token. */
 export type DaemonRecord = {
 	token: string;
@@ -16,7 +61,7 @@ export type DaemonRecord = {
  * there only when the thread carries one: a card that says `modeAtRun` is a card whose run in flight follows
  * a mode other than the one chosen on it, which is how the head says a choice is waiting.
  */
-export type ThreadCard = {
+export type ThreadCard = CardRuntime & {
 	id: string;
 	type: string;
 	title: string;
@@ -28,6 +73,8 @@ export type ThreadCard = {
 	/** The mode the run in flight follows, set only when it differs from the mode the card shows. */
 	modeAtRun?: string;
 	turns: unknown[];
+	/** Absolute index of the first supplied turn. Omitted on full cards. */
+	turnStart?: number;
 	rect?: { x: number; y: number; w: number; h: number };
 	stickers?: import("./card-stickers.ts").StickerKind[];
 	mini?: boolean;
@@ -40,10 +87,6 @@ export type ThreadCard = {
 	role?: string;
 	path?: string;
 	pathChosenBy?: string;
-	provider?: string;
-	model?: string;
-	thinking?: string;
-	stats?: Record<string, unknown>;
 	worktree?: { base?: string; path: string; repo?: string };
 };
 

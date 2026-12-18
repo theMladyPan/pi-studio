@@ -19,7 +19,7 @@ import { answer, fail, readBody, rejectUpgrade, send, serveStatic, upgradeWebSoc
 import { activeConfig, activeHomeDefaults, describeWorkspace, ensureScratch, reloadWorkspaces, welcomeClients, workspaceById, workspaceList, workspaces } from "./workspaces.ts";
 import { boardFor, boardFrom, boards, flushBoard } from "./store.ts";
 import { boardSettingsValues, settingsDocument } from "./settings-document.ts";
-import { boardMeta, cardsFor } from "./cards.ts";
+import { boardMeta, cardHistory, cardsFor } from "./cards.ts";
 import { closedCards } from "./bus.ts";
 import { BUILTIN_TOOLS, CHILD_EXTENSIONS, THINKING_LEVELS, modelCatalog, readScope, resolveScope, saidScopeProblems } from "./models.ts";
 import { onDefaults, onForgetWorkspace, onOpenWorkspace, onPickFile, onPickFolder, onScratchEmpty, onSettingsAudio, onSettingsOpenAiKey, onSettingsDefaults, onSettingsGeneral, onSettingsTlsGenerate } from "./routes/crossroads.ts";
@@ -33,14 +33,14 @@ import { LOOPBACK, bindHosts, bindSource, boardLinks, childBaseUrl as childBaseU
 import { onMode, onPath, onThread, onThreadSpawn, onThreadWait } from "./routes/board/thread.ts";
 import { onBoardStatus, onStatus } from "./routes/board/status.ts";
 import { onAnswer, onAsk, onPause } from "./routes/board/answer.ts";
-import { onMessage, onMessageDrop, onMessageEdit } from "./routes/board/message.ts";
+import { onMessage, onMessageDrop, onMessageEdit, onMessageSteer } from "./routes/board/message.ts";
 import { onDrop } from "./routes/board/drop.ts";
 import { onCompact, onConfig, onLayout, onModel, onSticker, onThinking } from "./routes/board/config.ts";
 import { onPrompt, onPromptWrite, onPrompts, onWorkspacePrompt, onWorkspacePromptWrite } from "./routes/board/prompts.ts";
 import { flowDiagrams } from "./flow-diagrams.ts";
 import { onSkill } from "./routes/board/skill.ts";
 import { onCardPdf } from "./routes/board/pdf.ts";
-import { onClean, onCleanClosed, onClose, onDuplicate, onFragmentRemove, onFragments, onKill, onNew, onReopen, onRemove, onRemovePreview, onStop, onThreadCollect, onUndo } from "./routes/board/lifecycle.ts";
+import { onClean, onCleanClosed, onClose, onDuplicate, onFragmentRemove, onFragments, onKill, onNew, onReopen, onRemove, onRemovePreview, onStop, onThreadCollect, onUndo, threadForRuntime } from "./routes/board/lifecycle.ts";
 import { onShell } from "./routes/board/shell.ts";
 import { onGitInit, onGitMsg, onGitPage, onMobileGitChanges } from "./routes/gitgraph.ts";
 import { onPluginRegistry, onPluginReload, onVisualFile, onVisualPanels, onVisualRequest, VISUAL_PREFIX } from "./routes/plugins.ts";
@@ -53,8 +53,12 @@ import { startAgentScratchSweep } from "./agent-scratch.ts";
 import { onLog, onLogs, onLogsStream } from "./routes/logs.ts";
 import { startPlugins, stopPlugins } from "./plugins/manager.ts";
 import { createPluginService } from "./plugins/service.ts";
-import { commandList, forMenu } from "./commands.ts";
-import { workdirOf } from "./worktrees/make.ts";
+import { commandListForThread, forMenu } from "./commands.ts";
+import { createBoardMcpHandler } from "./routes/mcp.ts";
+import { CARD_SHOWS, cardSettings } from "./card-settings.ts";
+import { agyCatalog } from "./child/agy-catalog.ts";
+import { getAgyUsage } from "./child/agy-usage.ts";
+import { closeThreadChild, threadLiveOptions } from "./child/run.ts";
 import { migrateLegacyGlobalState } from "./state-storage.ts";
 
 
@@ -269,7 +273,7 @@ function startLiveStream(req, socket, head) {
 	client.onClose = forget;
 	send(new Set([client]), {
 		type: "snapshot",
-		cards: cardsFor(board),
+		cards: cardsFor(board, url.searchParams.get("history") === "recent"),
 		cardLinks: board.cardLinks,
 		closed: closedCards(board),
 		activity: board.activity,
@@ -406,9 +410,26 @@ export function httpsRedirectLocation(req, url) {
 	return `https://${hostname}:${tlsPort}${url.pathname}${url.search}`;
 }
 
+const boardMcp = createBoardMcpHandler({
+	resolveCaller: (token) => {
+		const caller = callerOf(token);
+		return caller?.human === false ? caller : null;
+	},
+	childBaseUrl,
+	cardRulesFor: ({ board }) => {
+		const settings = cardSettings(board.config);
+		return { verbosity: settings.cardsVerbosity, off: CARD_SHOWS.filter(key => settings[key] === "none") };
+	},
+});
+
 function requestHandler(req, res) {
 	void (async () => {
 		const url = requestUrl(req.url);
+		if (stopping) {
+			req.resume();
+			return fail(res, 503, "Studio is shutting down");
+		}
+		if (url.pathname === "/mcp/board") return boardMcp(req, res);
 		const httpsLocation = httpsRedirectLocation(req, url);
 		if (httpsLocation) {
 			res.writeHead(308, { Location: httpsLocation, "Cache-Control": "no-store" });
@@ -605,7 +626,7 @@ function requestHandler(req, res) {
 			res.writeHead(200, headers);
 			send(new Set([res]), {
 				type: "snapshot",
-				cards: cardsFor(board),
+				cards: cardsFor(board, url.searchParams.get("history") === "recent"),
 				cardLinks: board.cardLinks,
 				closed: closedCards(board),
 				activity: board.activity,
@@ -637,7 +658,10 @@ function requestHandler(req, res) {
 
 		// ----- crossroads -----
 		if (req.method === "GET" && url.pathname === "/workspaces") {
-			answer(res, 200, { workspaces: workspaceList().map(describeWorkspace), instance: INSTANCE });
+			const linksOnly = url.searchParams.get("view") === "links";
+			const rows = workspaceList();
+			const workspaces = linksOnly ? rows.map(({ id, name, folder }) => ({ id, name, folder })) : rows.map(describeWorkspace);
+			answer(res, 200, { workspaces, instance: INSTANCE });
 			return;
 		}
 		// What every board opened from here is born with. The crossroads sets it; a board may then
@@ -789,6 +813,7 @@ function requestHandler(req, res) {
 			if (!board) return;
 			const thread = board.threads.get(decodeURIComponent(pictureAt[1]));
 			if (!thread) return void fail(res, 404, "no such thread");
+			if (thread.harness === "agy") return void fail(res, 409, "transcripts are not available for agy threads");
 			const file = thread.sessionId ? sessionFile({ id: board.id, folder: board.folder }, thread.sessionId) : "";
 			const picture = file ? sessionImage(file, Number(pictureAt[2])) : null;
 			if (!picture) return void fail(res, 404, "no picture there");
@@ -806,6 +831,7 @@ function requestHandler(req, res) {
 			const id = decodeURIComponent(url.pathname.slice("/transcript/".length));
 			const thread = board.threads.get(id);
 			if (!thread) return void fail(res, 404, "no such thread");
+			if (thread.harness === "agy") return void fail(res, 409, "transcripts are not available for agy threads");
 			const file = thread.sessionId ? sessionFile({ id: board.id, folder: board.folder }, thread.sessionId) : "";
 			const entries = file ? transcriptOf(file) : null;
 			if (!entries) return void fail(res, 404, "this thread has no session file yet");
@@ -822,11 +848,32 @@ function requestHandler(req, res) {
 		}
 
 		// ----- board -----
+		if (req.method === "GET" && url.pathname === "/usage" && url.searchParams.get("harness") === "agy") {
+			return answer(res, 200, await getAgyUsage(url.searchParams.get("fresh") === "1"));
+		}
 		// What the composer's pickers offer: every model this machine can run, the levels pi names, and
 		// the scope pi cycles — pi's own `enabledModels`, which is where /scoped-models writes it. The
 		// scope is read here rather than cached with the catalogue, so an edit made in a console pi lands
 		// on the next open of the picker.
 		if (req.method === "GET" && url.pathname === "/models") {
+			if (url.searchParams.get("harness") === "agy") {
+				const cardId = url.searchParams.get("card");
+				const board = cardId ? boardFrom(url, res) : undefined;
+				if (cardId && !board) return;
+				const catalogue = await agyCatalog();
+				const thread = cardId ? threadForRuntime(board, cardId) : undefined;
+				const configOptions = thread?.harness === "agy" && board.children.has(thread.id) ? threadLiveOptions(thread) : null;
+				const choices = configOptions?.find(option => option.id === "model")?.options;
+				const thoughts = configOptions?.find(option => option.id === "thought_level")?.options;
+				const thinkingLevels = thoughts?.length ? thoughts.map(option => option.value) : catalogue.thinkingLevels;
+				const offered = choices?.length ? choices.map(({ value, name }) => ({ id: value, name })) : catalogue.models;
+				const models = offered.map(({ id, name }) => {
+					const known = catalogue.models.find(model => model.id === id);
+					return { provider: "agy", id, name, thinkingLevels: known && thoughts?.length
+						? thinkingLevels.filter(level => known.thinkingLevels.includes(level)) : known?.thinkingLevels ?? thinkingLevels };
+				});
+				return answer(res, 200, { models, thinkingLevels, levels: thinkingLevels, trouble: catalogue.trouble, configOptions });
+			}
 			const { models, levels, trouble } = await modelCatalog();
 			const scope = readScope();
 			const { scoped, problems } = resolveScope(scope, models);
@@ -859,12 +906,12 @@ function requestHandler(req, res) {
 			const board = boardFrom(url, res);
 			if (!board) return;
 			const cardId = url.searchParams.get("cardId") ?? "";
-			const thread = cardId ? board.threads.get(cardId) : undefined;
+			const thread = cardId ? threadForRuntime(board, cardId) : undefined;
 			if (cardId && !thread) return void fail(res, 409, "no thread answers this card");
-			const { commands, trouble } = await commandList(board, thread ? workdirOf(board, thread) : board.folder, url.searchParams.get("fresh") === "1");
+			const { commands, trouble } = await commandListForThread(board, thread, url.searchParams.get("fresh") === "1");
 			// A probe that failed is a 200 with no commands and the reason in `trouble`: the menu says what went
 			// wrong, where an error status would read as a daemon that has no such route.
-			answer(res, 200, { commands: forMenu(commands, Boolean(thread)), trouble });
+			answer(res, 200, { commands: forMenu(commands, Boolean(thread && thread.harness !== "agy")), trouble });
 			return;
 		}
 		if (req.method === "GET" && url.pathname === "/prompts") {
@@ -889,6 +936,17 @@ function requestHandler(req, res) {
 			const board = boardFrom(url, res);
 			if (!board) return;
 			onWorkspacePrompt(url, res, board);
+			return;
+		}
+		if (req.method === "GET" && url.pathname === "/card-history") {
+			const id = url.searchParams.get("card");
+			const before = Number(url.searchParams.get("before"));
+			if (!id || !Number.isSafeInteger(before) || before < 1) return fail(res, 400, "card and a positive turn index are required");
+			const board = boardFrom(url, res);
+			if (!board) return;
+			const page = cardHistory(board, id, before);
+			if (!page) return fail(res, 404, "no such card");
+			answer(res, 200, page);
 			return;
 		}
 		if (req.method === "GET" && url.pathname === "/state") {
@@ -1082,6 +1140,7 @@ function requestHandler(req, res) {
 				"/message": onMessage,
 				"/message/edit": onMessageEdit,
 				"/message/drop": onMessageDrop,
+				"/message/steer": onMessageSteer,
 				"/layout": onLayout,
 				"/card/sticker": onSticker,
 				"/close": onClose,
@@ -1264,6 +1323,18 @@ async function stopPluginsOnExit() {
 	await stopPlugins();
 }
 
+async function stopRuntimeChildren() {
+	const closing = [];
+	for (const board of boards.values()) {
+		for (const [id, child] of board.children) {
+			const thread = board.threads.get(id);
+			if (thread?.harness === "agy") closing.push(closeThreadChild(board, thread));
+			else child.kill("SIGKILL");
+		}
+	}
+	await Promise.allSettled(closing);
+}
+
 export function shutdown() {
 	if (stopping) return;
 	stopping = true;
@@ -1271,24 +1342,19 @@ export function shutdown() {
 	for (const board of boards.values()) flushBoard(board);
 	dictation.stop();
 	stopAllTerminals();
-	for (const board of boards.values()) for (const child of board.children.values()) child.kill("SIGKILL");
-	// A plugin is a process this daemon started, so it is asked to stop before the daemon goes and the
-	// exit waits for it. The clock below is the end of that wait: a plugin that ignores `shutdown` is
-	// left to the operating system rather than keeping a stopped daemon alive.
-	const plugins = stopPluginsOnExit();
-	const done = () => {
-		void plugins.finally(() => process.exit(0));
-	};
+	const stopped = Promise.allSettled([stopRuntimeChildren(), stopPluginsOnExit()]);
+	const done = () => { void stopped.then(() => process.exit(0)); };
 	const bound = new Set([...mainServers, ...plainServers, server]);
 	for (const one of bound) {
 		try {
 			one.close(done);
+			one.closeAllConnections();
 		} catch {
 			// A server that never opened is already gone.
 		}
 	}
-	// A socket that will not close must not keep a stopped daemon alive.
-	setTimeout(() => process.exit(0), 1000).unref();
+	// A socket that will not close must not keep a stopped daemon alive, but ACP closes on its own clock.
+	setTimeout(done, 1000).unref();
 }
 
 
@@ -1517,8 +1583,13 @@ export function start({ connectDictation }: { connectDictation?: DictationConnec
 		stopping = true;
 		dictation.stop();
 		stopAllTerminals();
-		for (const board of boards.values()) for (const child of board.children.values()) child.kill("SIGKILL");
-		void stopPluginsOnExit().finally(() => process.exit(0));
+		const stopped = Promise.allSettled([stopRuntimeChildren(), stopPluginsOnExit()]);
+		// In-flight requests must not start another child after the shutdown sweep.
+		for (const one of new Set([...mainServers, ...plainServers, server])) {
+			one.close();
+			one.closeAllConnections();
+		}
+		void stopped.then(() => process.exit(0));
 	};
 	process.on("SIGTERM", stop);
 	process.on("SIGINT", stop);

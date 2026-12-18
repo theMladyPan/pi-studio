@@ -89,7 +89,15 @@ test("commit details and tag details answer in the Libre shape", async () => {
 	const held = details.commitDetails as { hash: string; fileChanges: unknown[] };
 	assert.equal(held.hash, head);
 	assert.ok(held.fileChanges.length > 0);
+	assert.ok(!Object.hasOwn(held, "refs"));
 	git(repo, "tag", "-a", "a-tag", "-m", "a tag made by the test");
+	git(repo, "update-ref", "refs/remotes/origin/fixture", head);
+	const withRefs = await one({ command: "commitDetails", repo, commitHash: head.slice(0, 7), includeRefs: true });
+	assert.deepEqual((withRefs.commitDetails as { refs: unknown }).refs, [
+		{ name: git(repo, "branch", "--show-current").trim(), type: "head" },
+		{ name: "origin/fixture", type: "remote" },
+		{ name: "a-tag", type: "tag" },
+	]);
 	const tag = await one({ command: "tagDetails", repo, tagName: "a-tag" });
 	assert.equal(tag.error, null);
 	assert.equal((tag.tagDetails as { tagName: string }).tagName, "a-tag");

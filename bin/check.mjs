@@ -60,6 +60,15 @@ const syntaxFiles = [
 	"public/client/request.js",
 	"public/client/settings-tree.js",
 	"public/client/chart-umd-min.js",
+	"public/client/theme.js",
+	"public/client/board/camera.js",
+	"public/client/board/card-download.js",
+	"public/client/board/card-menu.js",
+	"public/client/board/charts-and-diagrams.js",
+	"public/client/board/explorer-core.js",
+	"public/client/board/layout-geometry.js",
+	"public/client/board/sanitize-svg.js",
+	"public/client/mobile/app.js",
 	"public/client/gitgraph/host.js",
 	"public/welcome.js",
 	"bin/smoke.mjs",
@@ -168,7 +177,9 @@ const stages = [
 	},
 	{
 		name: "types",
-		work: () => run("types", typesCommand[0], [...typesCommand.slice(1), "-p", join(repo, "tsconfig.node.json")]).then((code) => code === 0),
+		work: async () =>
+			(await run("types", typesCommand[0], [...typesCommand.slice(1), "-p", join(repo, "tsconfig.node.json")])) === 0 &&
+			(await run("types", typesCommand[0], [...typesCommand.slice(1), "-p", join(repo, "tsconfig.client.json")])) === 0,
 	},
 	{
 		name: "test",

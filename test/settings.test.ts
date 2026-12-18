@@ -169,8 +169,8 @@ test("the two scopes share settings for boards, but have different prompt files"
 			"text editor",
 			"boss flow",
 			"a child's work comes back by",
-			"built-in",
-			"extensions",
+			"built-in (Pi only)",
+			"extensions (Pi only)",
 			"how often",
 			"written for",
 			"code",
@@ -219,7 +219,7 @@ test("the model leaf splits at the first slash, and one key carries the value ev
 	const [head, ...rest] = String(byId.model.value).split(byId.model.split);
 	assert.equal(head, "provider-c");
 	assert.equal(rest.join("/"), "family/model-c");
-	assert.deepEqual(byId.model.write.body, { provider: "@head", model: "@rest" });
+	assert.deepEqual(byId.model.write.body, { harness: "pi", provider: "@head", model: "@rest" });
 	assert.deepEqual(byId.helperModel.write.body, { helperProvider: "@head", helperModel: "@rest" });
 	assert.equal(byId.helperModel.split, "/");
 	assert.equal(byId.helperModel.value, "provider-d/family/model-d");
@@ -298,7 +298,8 @@ test("every leaf carries a value, and the defaults object the caller passed is w
 	assert.equal(byId.thinking.value, "high");
 	assert.equal(byId.editor.value, "/usr/bin/code");
 	assert.equal(byId.path.value, "simple");
-	assert.equal(byId.childIntegration.value, "cherry-pick");
+	assert.equal(byId.childIntegration.value, "merge", "the retired cherry-pick default falls back to merge");
+	assert.deepEqual(byId.childIntegration.options, ["merge", "rebase"]);
 	assert.equal(byId.dimOthers.value, false);
 	assert.deepEqual(byId.toolsOff.value, ["bash"]);
 	assert.deepEqual(byId.extensionsOff.value, []);

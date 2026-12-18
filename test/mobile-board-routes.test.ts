@@ -283,6 +283,10 @@ test("Firefox exercises the served mobile shell and conversation on an isolated 
 	git("add", "topic.txt");
 	git("commit", "-m", "Topic commit");
 	const selectedCommit = git("rev-parse", "HEAD");
+	const longBranch = "docs/keep-the-full-branch-name-readable-in-mobile-git-history";
+	git("branch", longBranch);
+	git("branch", "topic-marker");
+	git("tag", "-am", "Tagged by the mobile history fixture", "selected-tag");
 	await writeFile(join(fx.folder, "topic-latest.txt"), "later on topic\n");
 	git("add", "topic-latest.txt");
 	git("commit", "-m", "Later topic commit");
@@ -293,7 +297,7 @@ test("Firefox exercises the served mobile shell and conversation on an isolated 
 	const { threadId } = await made.json() as { threadId: string };
 	// @ts-expect-error The optional Firefox runner is plain JavaScript.
 	const { exerciseMobile } = await import("./mobile-board.firefox.mjs");
-	await exerciseMobile({ ...fx, threadId, reply, selectedCommit });
+	await exerciseMobile({ ...fx, threadId, reply, selectedCommit, longBranch });
 	assert.equal(git("branch", "--show-current"), "main");
 	assert.equal(git("rev-parse", "HEAD^2"), selectedCommit);
 	assert.notEqual(git("rev-parse", "topic"), selectedCommit);

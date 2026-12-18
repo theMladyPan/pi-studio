@@ -5,7 +5,6 @@ import { test } from "node:test";
 import { boardSettingsValues, settingsDocument } from "../server/settings-document.ts";
 import { PATH_NAMES, PROMPT_FOLDERS } from "../server/child/modes.ts";
 import { CARD_AUDIENCE, CARD_LEVELS, CARD_VERBOSITY } from "../server/card-settings.ts";
-import { CHILD_INTEGRATION } from "../server/integration.ts";
 import { THINKING_LEVELS } from "../server/models.ts";
 
 /**
@@ -168,7 +167,7 @@ test("a one-key body carries the control's value, and the model leaf splits at t
 	const [head, ...rest] = String(byId.model.value).split(byId.model.split);
 	assert.equal(head, "provider-c");
 	assert.equal(rest.join("/"), "family/model-c");
-	assert.deepEqual(byId.model.write.body, { provider: "@head", model: "@rest" });
+	assert.deepEqual(byId.model.write.body, { harness: "pi", provider: "@head", model: "@rest" });
 	// A board's `/thinking` reads `level`, which is the key its own route takes.
 	assert.deepEqual(byId.thinking.write.body, { level: "@value" });
 	for (const field of writtenLeaves) {
@@ -225,7 +224,7 @@ test("every leaf carries a value, and the board's own choices are the ones the p
 	// The lists are the daemon's own, not a copy written out here.
 	assert.deepEqual(byId.thinking.options, THINKING_LEVELS);
 	assert.deepEqual(byId.path.options, PATH_NAMES);
-	assert.deepEqual(byId.childIntegration.options, CHILD_INTEGRATION);
+	assert.deepEqual(byId.childIntegration.options, ["merge", "rebase"]);
 	assert.deepEqual(byId.cardsVerbosity.options, CARD_VERBOSITY);
 	assert.deepEqual(byId.cardsAudience.options, CARD_AUDIENCE);
 	for (const id of ["showCodeFragments", "showMathFormulas", "showCharts", "showReferences"]) {
@@ -241,8 +240,8 @@ test("every leaf carries a value, and the board's own choices are the ones the p
 			"text editor",
 			"boss flow",
 			"a child's work comes back by",
-			"built-in",
-			"extensions",
+			"built-in (Pi only)",
+			"extensions (Pi only)",
 			"how often",
 			"written for",
 			"code",

@@ -157,8 +157,13 @@
 }
 
 .mobile-git .mg-commit-row {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) auto;
+  position: relative;
+}
+
+.mobile-git .mg-commit-row > .mg-actions {
+  position: absolute;
+  inset-block-start: 0;
+  inset-inline-end: 0;
 }
 
 .mobile-git :is(.mg-row + .mg-row, .mg-commit-row + .mg-commit-row) {
@@ -170,21 +175,42 @@
 }
 
 .mobile-git .mg-commit {
-  block-size: 68px;
+  align-items: stretch;
+  min-block-size: 60px;
   padding-block: 0;
   padding-inline-start: 0;
 }
 
-.mobile-git .lanes {
+.mobile-git .mg-commit .mg-copy {
+  align-content: center;
+  padding-block: var(--studio-space-s);
+}
+
+.mobile-git .mg-lanes {
   --bg: var(--studio-color-panel);
-  display: block;
+  position: relative;
   flex: none;
   max-inline-size: 36%;
+}
+
+.mobile-git .mg-commit:hover .mg-lanes {
+  --bg: var(--studio-color-surface-hover);
+}
+
+.mobile-git .mg-lanes > .lanes {
+  position: absolute;
+  inset-inline-start: 0;
+  inline-size: 100%;
+}
+
+.mobile-git .mg-lanes > .lanes:first-child {
+  inset-block-start: 0;
   block-size: 100%;
 }
 
-.mobile-git .mg-commit:hover .lanes {
-  --bg: var(--studio-color-surface-hover);
+.mobile-git .mg-lanes > .lanes:last-child {
+  inset-block-start: 50%;
+  transform: translateY(-50%);
 }
 
 .mobile-git .lanes path {
@@ -196,14 +222,6 @@
 .mobile-git .lanes .lane-shadow {
   stroke: var(--bg);
   stroke-width: 4;
-}
-
-.mobile-git .lanes :is(circle, rect) {
-  /* drawLanes uses a 24-unit viewBox; keep its dots round in the taller rows. */
-  transform: scaleY(.353);
-  transform-box: fill-box;
-  transform-origin: center;
-  vector-effect: non-scaling-stroke;
 }
 
 .mobile-git .mg-copy {
@@ -220,10 +238,8 @@
 }
 
 .mobile-git .mg-subject {
-  display: -webkit-box;
-  overflow: hidden;
-  -webkit-box-orient: vertical;
-  -webkit-line-clamp: 2;
+  /* The action target overlaps only the subject's column. */
+  margin-inline-end: calc(44px - var(--studio-space-m));
 }
 
 .mobile-git .mg-summary {
@@ -234,18 +250,35 @@
   white-space: nowrap;
 }
 
-.mobile-git .mg-ref {
-  min-inline-size: 3ch;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  background: var(--studio-color-accent-subtle);
-  color: var(--studio-color-accent);
+.mobile-git .mg-refs {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: var(--studio-space-xs);
+  min-inline-size: 0;
+  font-size: var(--studio-type-label);
+}
+
+.mobile-git :is(.mg-ref, .mg-ref-count) {
+  max-inline-size: 100%;
   border-radius: var(--studio-radius-small);
   padding-inline: var(--studio-space-xs);
 }
 
-.mobile-git .mg-head {
-  flex: none;
+.mobile-git .mg-ref {
+  background: var(--studio-color-accent-subtle);
+  color: var(--studio-color-accent);
+  overflow-wrap: anywhere;
+}
+
+.mobile-git .mg-ref-count {
+  color: var(--studio-color-text-muted);
+  box-shadow: inset 0 0 0 var(--studio-border-width) var(--studio-color-divider);
+}
+
+.mobile-git .mg-ref .mg-head {
+  margin-inline-start: var(--studio-space-xs);
+  color: var(--studio-color-text);
 }
 
 .mobile-git :is(.mg-summary, .mg-note, .mg-meta, .mg-chevron) {

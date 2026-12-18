@@ -68,6 +68,7 @@ export function mountItemWheel({ root, actionsFor, notify, allowHold = () => tru
 		if (!menu) return;
 		const { layer, opener, row, previousFocus } = menu;
 		menu = undefined;
+		row.classList?.remove?.("is-wheel-source");
 		layer.remove();
 		if (opener.isConnected) opener.focus?.({ preventScroll: true });
 		if (doc.activeElement === opener) return;
@@ -129,6 +130,7 @@ export function mountItemWheel({ root, actionsFor, notify, allowHold = () => tru
 		const host = row.closest("dialog") ?? doc.body;
 		const done = doneLabel ? doc.createElement("button") : null;
 		menu = { layer, row, opener, previousFocus: doc.activeElement, host, actions, choices, done, armed: -1 };
+		row.classList?.add?.("is-wheel-source");
 		layer.append(...choices);
 		if (done) {
 			done.type = "button";

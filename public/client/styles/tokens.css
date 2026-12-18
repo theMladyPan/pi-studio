@@ -6,6 +6,7 @@
    redefines a legacy name. Runtime geometry (zoom, drawer sizes) is not a token.
    Fonts keep the existing names and glyphs; sizes and per-icon metrics stay with each consumer. */
 :root {
+  color-scheme: dark;
   /* Surfaces: page, panel, raised, inset, hover. */
   --studio-color-page: #0d1117;
   --studio-color-panel: #161b22;
@@ -13,6 +14,8 @@
   --studio-color-inset: #090d13;
   --studio-color-surface-hover: #21262d;
   --studio-color-scrim: rgb(1 4 9 / .66);
+  --studio-color-canvas-dot: #1a212e;
+  --studio-color-header-bg: rgb(22 27 34 / .88);
   /* Dividers vs field edges: decorative lines use divider; a control edge uses
      control-border (#657285) so it stays visible on panel/raised/hover fills. */
   --studio-color-divider: #30363d;
@@ -24,11 +27,15 @@
   --studio-color-on-solid: var(--studio-color-page);
   /* Status: action/focus, success, warning, error text, destructive fill, needs-answer. */
   --studio-color-accent: #58a6ff;
+  --studio-color-accent-strong: #1f6feb;
+  --studio-color-on-accent-strong: #ffffff;
   --studio-color-success: #3fb950;
   --studio-color-warning: #d29922;
   --studio-color-danger-text: #ff9189;
   --studio-color-danger-strong: #f85149;
   --studio-color-needs-human: #db61a2;
+  --studio-color-code-ink: #d2a8ff;
+  --studio-color-code-accent: #a371f7;
   /* Paper stickers use the same light inks in both Board themes. */
   --studio-color-sticker-edge: #fff9ec;
   --studio-color-sticker-ink: #192034;
@@ -55,6 +62,16 @@
   --studio-shadow-card: 0 8px 24px rgb(1 4 9 / .5);
   --studio-shadow-popover: 0 18px 40px rgb(0 0 0 / .55);
   --studio-shadow-status-running: 0 0 0 3px color-mix(in srgb, var(--studio-color-warning) 16%, transparent);
+  /* Stacking order across canvas, bars, menus, and dialogs. */
+  --studio-z-canvas: 1;
+  --studio-z-header: 20;
+  --studio-z-drawer: 25;
+  --studio-z-minimap: 28;
+  --studio-z-fab: 30;
+  --studio-z-menu: 40;
+  --studio-z-tooltip: 50;
+  --studio-z-toast: 60;
+  --studio-z-modal: 80;
   /* Corners: inline, control, panel, pill. */
   --studio-radius-small: 4px;
   --studio-radius-control: 6px;
@@ -76,6 +93,36 @@
   /* Font stacks. */
   --studio-font-ui: system-ui, -apple-system, "Segoe UI", sans-serif;
   --studio-font-mono: ui-monospace, SFMono-Regular, "SF Mono", Menlo, Consolas, "DejaVu Sans Mono", monospace;
+}
+
+:root[data-theme="light"] {
+  color-scheme: light;
+  --studio-color-page: #f5f8fb;
+  --studio-color-panel: #ffffff;
+  --studio-color-raised: #eef3f8;
+  --studio-color-inset: #e7eef6;
+  --studio-color-surface-hover: #eaf1f8;
+  --studio-color-scrim: rgb(20 39 61 / .48);
+  --studio-color-canvas-dot: #cfd9e5;
+  --studio-color-header-bg: rgb(255 255 255 / .88);
+  --studio-color-divider: #d3dee9;
+  --studio-color-divider-emphasis: #a7b8cb;
+  --studio-color-control-border: #8193a6;
+  --studio-color-text: #14283b;
+  --studio-color-text-muted: #4a6278;
+  --studio-color-on-solid: #ffffff;
+  --studio-color-accent: #1b61a2;
+  --studio-color-accent-strong: #1b61a2;
+  --studio-color-on-accent-strong: #ffffff;
+  --studio-color-success: #217541;
+  --studio-color-warning: #855300;
+  --studio-color-danger-text: #a52924;
+  --studio-color-danger-strong: #b3322d;
+  --studio-color-needs-human: #92406f;
+  --studio-color-code-ink: #6f42c1;
+  --studio-color-code-accent: #8250df;
+  --studio-shadow-card: 0 8px 24px rgb(20 39 61 / .14);
+  --studio-shadow-popover: 0 18px 40px rgb(20 39 61 / .24);
 }
 
 /* Shared icon faces, without merging their glyph sets: same-origin sources the daemon already

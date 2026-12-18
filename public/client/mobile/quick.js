@@ -1,4 +1,5 @@
 import { copyText } from "../clipboard.js";
+import { createHarnessTabs, formatModelPayload, formatQuotaSummary, harnessLabel, modelsUrl, thinkingLabel, usageUrl } from "../model-picker.js";
 import { mountItemWheel } from "./item-wheel.js";
 
 const TOOLS = [
@@ -60,7 +61,10 @@ function modeName(card) {
 	return MODES.find(([id]) => id === card?.mode)?.[0] ?? "agent";
 }
 
-export function mountQuick({ launcher, wheel, sheet, inertRoots, request, navigate, pickAttachments }) {
+const harnessOf = (card) => card?.harness ?? "pi";
+const modelKey = (card) => modelName(card) ? `${harnessOf(card)}:${modelName(card)}` : "";
+
+export function mountQuick({ launcher, wheel, sheet, inertRoots, workspace, request, navigate, pickAttachments }) {
 	const compacting = new Set();
 	const listeners = new AbortController();
 	const { signal } = listeners;
@@ -96,8 +100,9 @@ export function mountQuick({ launcher, wheel, sheet, inertRoots, request, naviga
 	const git = tools.find(({ id }) => id === "git");
 
 	function liveThread() {
-		if (route?.kind !== "thread" || board.status === "signed-out" || board.status === "unavailable") return;
+		if ((route?.kind !== "thread" && route?.kind !== "card") || board.status === "signed-out" || board.status === "unavailable") return;
 		const card = threadFor(route.id);
+		if (route.kind === "card" && !card?.answersWith) return;
 		if (card && card.status !== "stopped" && card.status !== "dead") return card;
 	}
 
@@ -115,10 +120,10 @@ export function mountQuick({ launcher, wheel, sheet, inertRoots, request, naviga
 		const zoom = Number(getComputedStyle(wheel).getPropertyValue("--mobile-ui-scale")) || 1;
 		const x = (trigger.left + trigger.width / 2 - bounds.left) / zoom;
 		const y = (trigger.top + trigger.height / 2 - bounds.top) / zoom;
-		const radius = Math.max(0, Math.min(126, x - 30, bounds.width / zoom - x - 30, y - 34));
+		const radius = Math.max(0, Math.min(152, x - 26, bounds.width / zoom - x - 26, y - 34));
 		const targets = tools.filter(({ el }) => !el.hidden);
 		const sector = Math.PI / targets.length;
-		const compact = zoom > 1 && (y < 160 || 2 * radius * Math.sin(sector / 2) < 56);
+		const compact = y < 160 || 2 * radius * Math.sin(sector / 2) < 60;
 		wheel.classList.toggle("is-compact", compact);
 		layout = { x, y, radius, bounds, targets, sector, zoom, compact };
 		wheel.style.setProperty("--quick-x", `${x}px`);
@@ -144,7 +149,7 @@ export function mountQuick({ launcher, wheel, sheet, inertRoots, request, naviga
 
 	function showWheel() {
 		const thread = liveThread();
-		for (const { id, el } of tools) el.hidden = id === "git" ? route?.kind === "git" : THREAD_TOOLS.has(id) && !thread;
+		for (const { id, el } of tools) el.hidden = id === "git" ? route?.kind === "git" : THREAD_TOOLS.has(id) && (!thread || (route.kind === "card" && (id === "mode" || id === "attach")));
 		const gitLabel = route?.kind === "commit" || route?.kind === "diff" ? "Git graph" : "Git";
 		if (git.label !== gitLabel) {
 			git.label = gitLabel;
@@ -188,6 +193,7 @@ export function mountQuick({ launcher, wheel, sheet, inertRoots, request, naviga
 	function dismiss() {
 		const wasOpen = hideWheel() || Boolean(panel);
 		panel?.read?.abort();
+		panel?.quotaRead?.abort();
 		panel?.itemWheel?.destroy();
 		panel = undefined;
 		backdropPress = false;
@@ -197,7 +203,9 @@ export function mountQuick({ launcher, wheel, sheet, inertRoots, request, naviga
 
 	function threadFor(threadId) {
 		const card = board?.cards.get(threadId);
-		return card?.type === "sticky" ? card : undefined;
+		return card?.type === "sticky" ? card : card?.answersWith ? {
+			...card, ...card.answersWith, status: card.answersWith.running ? "sent" : "answered",
+		} : undefined;
 	}
 
 	function writeBlock(p, thread) {
@@ -217,20 +225,40 @@ export function mountQuick({ launcher, wheel, sheet, inertRoots, request, naviga
 		p.refresh?.(thread);
 	}
 
-	async function read(p, path, query, receive) {
-		p.read?.abort();
+	async function read(p, path, query, receive, channel = "read") {
+		p[channel]?.abort();
 		const controller = new AbortController();
-		p.read = controller;
+		p[channel] = controller;
 		const result = await request(path, { method: "GET", query, signal: controller.signal, mutation: false });
 		if (panel !== p || controller.signal.aborted) return;
-		p.read = undefined;
+		p[channel] = undefined;
 		receive(result);
+	}
+
+	function readQuota(p, quota, harness) {
+		p.quotaRead?.abort();
+		quota.hidden = harness !== "agy";
+		if (quota.hidden) return;
+		text(quota, "Loading agy quota…");
+		void read(p, usageUrl({ harness }), undefined, (result) => {
+			text(quota, result.outcome === "ok" ? formatQuotaSummary(result.data) || "No agy quota reported."
+				: result.error || "Could not load agy quota.");
+		}, "quotaRead");
 	}
 
 	function settingsPanel(p) {
 		const model = p.id === "model";
 		const key = `${p.id}/${p.threadId}`;
-		const valueOf = model ? modelName : modeName;
+		const valueOf = model ? modelKey : modeName;
+		const thinkingKey = `thinking/${p.threadId}`;
+		const tabs = node("div");
+		const quota = node("p", "quota");
+		const thinking = node("div", "thinking");
+		const effort = (thread) => thread?.thinking ?? "";
+		let browsed;
+		let tabState;
+		let renderedEffort;
+		let thinkingButtons = [];
 		const current = node("p", "current");
 		const notice = node("p", "muted");
 		notice.setAttribute("role", "status");
@@ -240,7 +268,7 @@ export function mountQuick({ launcher, wheel, sheet, inertRoots, request, naviga
 		filter.placeholder = "Find a model";
 		filter.setAttribute("aria-label", "Find a model");
 		const catalogNote = node("p", "muted");
-		const retry = button("Retry model list", "control", loadModels);
+		const retry = button("Retry model list", "control", () => browse(browsed));
 		const more = button("More models", "control", () => {
 			limit += MODEL_PAGE;
 			drawOptions();
@@ -248,14 +276,15 @@ export function mountQuick({ launcher, wheel, sheet, inertRoots, request, naviga
 		});
 		const review = button("Review and enable changes", "control", () => {
 			writes.delete(key);
+			if (model) writes.delete(thinkingKey);
 			refresh();
 		});
 		let catalog;
 		let options = [];
 		let limit = MODEL_PAGE;
 		filter.hidden = retry.hidden = more.hidden = review.hidden = true;
-		p.body.append(node("p", "muted", "Changes apply only to the open thread."), current, notice, review);
-		if (model) p.body.append(filter, catalogNote, retry);
+		if (model) p.body.append(tabs, filter, current, notice, review, quota, thinking, catalogNote, retry);
+		else p.body.append(node("p", "muted", "Changes apply only to the open thread."), current, notice, review);
 		p.body.append(list, more);
 
 		function drawOptions() {
@@ -273,52 +302,102 @@ export function mountQuick({ launcher, wheel, sheet, inertRoots, request, naviga
 			refresh();
 		}
 
-		function loadModels() {
-			p.catalogStarted = true;
-			retry.hidden = true;
+		function browse(harness) {
+			browsed = harness;
+			limit = MODEL_PAGE;
+			filter.value = "";
+			catalog = options = [];
+			list.replaceChildren();
+			filter.hidden = more.hidden = retry.hidden = true;
 			text(catalogNote, "Loading models…");
-			void read(p, "/models", undefined, (result) => {
+			readQuota(p, quota, harness);
+			void read(p, modelsUrl({ harness, workspace, card: p.threadId }), undefined, (result) => {
 				if (result.outcome !== "ok" || !Array.isArray(result.data?.models)) {
 					text(catalogNote, result.error || "Could not load models.");
 					retry.hidden = false;
 					return;
 				}
 				p.catalogNote = result.data.trouble;
-				catalog = result.data.models.map(({ provider, model, context }) => ({
-					value: `${provider}/${model}`, label: model, detail: context ? `${provider} · ${context} context` : provider,
-					body: { provider, model },
-				}));
+				catalog = result.data.models.map(({ provider, model, id, name, context }) => {
+					const body = formatModelPayload({ harness, provider, model: model ?? id });
+					return { value: modelKey(body), label: name ?? body.model, detail: context ? `${provider} · ${context} context` : provider, body };
+				});
 				filter.hidden = catalog.length === 0;
 				drawOptions();
 			});
+			refresh();
 		}
 
-		async function save(fields) {
-			const thread = threadFor(p.threadId);
+		function settingBlock(thread) {
 			const held = writes.get(key);
-			if (panel !== p || writeBlock(p, thread) || held?.pending || held?.unknown) return;
-			const before = valueOf(thread);
-			const wanted = model ? modelName(fields) : fields.mode;
+			const thought = model && writes.get(thinkingKey);
+			return writeBlock(p, thread) || held?.pending || held?.unknown || thought?.pending || thought?.unknown;
+		}
+
+		async function save(fields, isThinking = false) {
+			const thread = threadFor(p.threadId);
+			if (panel !== p || settingBlock(thread)) return;
+			if (model && (isThinking ? browsed !== harnessOf(thread) || !thread.capabilities?.thinkingLevels?.includes(fields.level)
+				: fields.harness !== browsed || (thread.harnessLocked && fields.harness !== harnessOf(thread)))) return;
+			const readValue = isThinking ? effort : valueOf;
+			const writeKey = isThinking ? thinkingKey : key;
+			const held = writes.get(writeKey);
+			const before = readValue(thread);
+			const wanted = isThinking ? fields.level : model ? modelKey(fields) : fields.mode;
 			if ((held?.confirmed && held.before === before ? held.confirmed : before) === wanted) return;
-			const state = { pending: true };
-			writes.set(key, state);
+			const state = { pending: true, message: "" };
+			const label = isThinking ? "Thinking effort" : p.label;
+			writes.set(writeKey, state);
+			const other = writes.get(isThinking ? key : thinkingKey);
+			if (other) other.message = "";
 			refresh();
-			const result = await request(`/${p.id}`, { method: "POST", mutation: true, body: { cardId: p.threadId, threadOnly: true, ...fields } });
+			const result = await request(isThinking ? "/thinking" : `/${p.id}`, { method: "POST", mutation: true,
+				body: { cardId: p.threadId, threadOnly: thread.type === "sticky", ...fields } });
 			state.pending = false;
 			if (result.outcome === "ok" && result.data?.card?.id === p.threadId) {
 				state.before = before;
-				state.confirmed = valueOf(result.data.card);
-				state.message = `${p.label} updated.`;
+				state.confirmed = readValue(result.data.card.answersWith ?? result.data.card);
+				state.message = result.data.pendingNextTurn ? `${label} applies on the next turn.` : `${label} updated.`;
 			} else if (result.outcome === "unknown" || result.outcome === "ok") {
 				state.unknown = true;
-				state.message = `${p.label} change not confirmed. Review the current setting before trying again.`;
-			} else state.message = result.error || `${p.label} change was not applied.`;
+				state.message = `${label} change not confirmed. Review the current setting before trying again.`;
+			} else state.message = result.error || `${label} change was not applied.`;
 			// A later visit still sees a pending or uncertain write, but its callback never paints a different tool.
 			if (panel?.id === p.id && panel.threadId === p.threadId) refresh();
 		}
 
+		function paintModelControls(thread) {
+			const active = harnessOf(thread);
+			const locked = Boolean(thread?.harnessLocked);
+			const next = locked || !browsed ? active : browsed;
+			const state = `${locked}:${next}`;
+			if (tabState !== state) {
+				tabState = state;
+				tabs.replaceChildren(createHarnessTabs({ activeHarness: next, locked, onSelect: (harness) => {
+						tabState = `${locked}:${harness}`;
+						browse(harness);
+					}, lockedReason: "Start a new thread to change harness." }));
+			}
+			if (thread && next !== browsed) browse(next);
+			const thought = writes.get(thinkingKey);
+			const actual = effort(thread);
+			if (thought?.confirmed && thought.before !== actual) delete thought.confirmed;
+			const levels = browsed === active ? thread?.capabilities?.thinkingLevels ?? [] : [];
+			const levelKey = JSON.stringify(levels);
+			if (levelKey !== renderedEffort) {
+				renderedEffort = levelKey;
+				thinkingButtons = levels.map((level) => [level, button(thinkingLabel(level), "control", () => save({ level }, true))]);
+				thinking.replaceChildren(node("span", "muted", "Thinking effort"), ...thinkingButtons.map(([, el]) => el));
+			}
+			thinking.hidden = !levels.length;
+			for (const [level, el] of thinkingButtons) {
+				el.disabled = Boolean(settingBlock(thread));
+				el.setAttribute("aria-pressed", String(level === (thought?.confirmed || actual)));
+			}
+		}
+
 		p.refresh = (thread) => {
-			if (model && thread && !p.catalogStarted) loadModels();
+			if (model) paintModelControls(thread);
 			const block = writeBlock(p, thread);
 			const held = writes.get(key);
 			const actual = valueOf(thread);
@@ -327,13 +406,14 @@ export function mountQuick({ launcher, wheel, sheet, inertRoots, request, naviga
 			const modeLabel = MODES.find(([id]) => id === selected)?.[1];
 			const waiting = !model && thread?.status === "sent" && thread.modeAtRun && thread.modeAtRun !== selected;
 			list.hidden = !thread || (!model && Boolean(thread.parentThread));
-			text(current, !thread ? "" : model ? `Current model: ${selected || "Unassigned"}` : thread.parentThread
+			text(current, !thread ? "" : model ? `Current model: ${harnessLabel(selected.split(":", 1)[0] || harnessOf(thread))} · ${selected.slice(selected.indexOf(":") + 1) || "Unassigned"}` : thread.parentThread
 				? `Role: ${thread.role || "Spawned thread"}` : `Current mode: ${modeLabel}${waiting ? " · Applies on the next run" : ""}`);
-			text(notice, held?.pending ? "Saving…" : [held?.message, block].filter(Boolean).join(" "));
-			review.hidden = !held?.unknown || Boolean(block);
+			const thought = model && writes.get(thinkingKey);
+			text(notice, held?.pending || thought?.pending ? "Saving…" : [held?.message, thought?.message, block].filter(Boolean).join(" "));
+			review.hidden = !(held?.unknown || thought?.unknown) || Boolean(block);
 			for (const { el, value } of options) {
 				const pressed = String(Boolean(thread) && value === selected);
-				const disabled = String(Boolean(block || held?.pending || held?.unknown));
+				const disabled = String(Boolean(settingBlock(thread)));
 				if (el.getAttribute("aria-pressed") !== pressed) el.setAttribute("aria-pressed", pressed);
 				if (el.getAttribute("aria-disabled") !== disabled) el.setAttribute("aria-disabled", disabled);
 			}
@@ -350,9 +430,11 @@ export function mountQuick({ launcher, wheel, sheet, inertRoots, request, naviga
 		const meter = node("progress", "meter");
 		meter.setAttribute("aria-label", "Context window used");
 		const note = node("p", "muted");
+		const quota = node("p", "quota");
 		const feedback = node("p", "muted");
 		feedback.setAttribute("role", "status");
-		const blocked = (thread) => writeBlock(p, thread) || (thread.status === "sent" ? "Compact is available when the thread is idle."
+		const blocked = (thread) => writeBlock(p, thread) || (!thread.capabilities?.compact ? "Compact is unavailable for this thread."
+			: thread.status === "sent" ? "Compact is available when the thread is idle."
 			: !thread.stats?.context && !thread.turns?.some((turn) => turn.status === "answered" || turn.status === "stopped")
 				? "Run the thread before compacting its context." : "");
 		const compact = button("Compact", "control", async () => {
@@ -362,11 +444,11 @@ export function mountQuick({ launcher, wheel, sheet, inertRoots, request, naviga
 			refresh();
 			let result;
 			try {
-				result = await request("/compact", { method: "POST", body: { cardId: p.threadId, threadOnly: true } });
+				result = await request("/compact", { method: "POST", body: { cardId: p.threadId, threadOnly: threadFor(p.threadId).type === "sticky" } });
 			} catch { /* A missing response does not prove compaction failed. */ }
 			compacting.delete(p.threadId);
 			const { threadId, tokensBefore, estimatedTokensAfter } = result?.data ?? {};
-			p.compactNotice = result?.outcome === "ok" && threadId === p.threadId
+			p.compactNotice = result?.outcome === "ok" && threadId === (threadFor(p.threadId)?.answersWith?.thread ?? p.threadId)
 				? Number.isFinite(tokensBefore) && Number.isFinite(estimatedTokensAfter)
 					? `Compacted: ${numbers.format(tokensBefore)} → about ${numbers.format(estimatedTokensAfter)} tokens.` : "Context compacted."
 				: result?.outcome === "rejected" ? result.error || "Compact was refused."
@@ -376,8 +458,15 @@ export function mountQuick({ launcher, wheel, sheet, inertRoots, request, naviga
 				refresh();
 			}
 		});
-		p.body.append(figure, meter, note, compact, feedback);
+		p.body.append(figure, meter, note, quota, compact, feedback);
+		let quotaHarness;
 		p.refresh = (thread) => {
+			const harness = thread?.capabilities?.quota ? harnessOf(thread) : "";
+			if (quotaHarness !== harness) {
+				quotaHarness = harness;
+				readQuota(p, quota, harness);
+			}
+			compact.hidden = !thread?.capabilities?.compact;
 			const reason = blocked(thread);
 			const pending = compacting.has(p.threadId);
 			compact.disabled = Boolean(reason || pending);

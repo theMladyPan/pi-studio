@@ -8,7 +8,8 @@ import { answer } from "./http.ts";
 import { liveThoughts, settleRows, settleThoughts } from "./thought.ts";
 import { port } from "./main.ts";
 import { retireWorktree } from "./worktrees/retire.ts";
-import { stopStream, liveTurn } from "./child/run.ts";
+import { stopStream, liveTurn, threadLiveOptions } from "./child/run.ts";
+import { capabilitiesForHarness } from "./types.ts";
 import { INSTANCE } from "./paths.ts";
 import { stopShells } from "./command-shell.ts";
 import { stopTerminal } from "./terminal.ts";
@@ -16,7 +17,7 @@ import { activeConfig } from "./workspaces.ts";
 import { dictationAvailable } from "./dictation.ts";
 import { scheduleSave } from "./store.ts";
 import { randomUUID } from "node:crypto";
-import { finished, threadWaitTargets } from "./waiters.ts";
+import { finished, hasThreadInput, isCompacting, threadWaitTargets } from "./waiters.ts";
 import type { ThreadCard } from "./types.ts";
 import { retireAgentScratch } from "./agent-scratch.ts";
 
@@ -79,8 +80,37 @@ export function promptImages(images) {
 
 // ---------- the board the client draws -------------------------------------
 
+export const HISTORY_PAGE_SIZE = 10;
+
+/** Keep unfinished turns visible even when the queue extends past the recent history window. */
+function recentTurnStart(turns: { status?: string; streaming?: boolean }[]) {
+	const unfinished = turns.findIndex((turn) => turn.streaming || turn.status === "queued" || turn.status === "sent");
+	const recent = Math.max(0, turns.length - HISTORY_PAGE_SIZE);
+	return unfinished < 0 ? recent : Math.min(recent, unfinished);
+}
+
+function cardRuntime(thread, board: CardBoard | null) {
+	const harness = thread.harness ?? "pi";
+	const levels = threadLiveOptions(thread)?.find(option => option.id === "thought_level")?.options.map(option => option.value);
+	return {
+		harness,
+		// Keep in step with the write guard in routes/board/config.ts.
+		harnessLocked: Boolean(thread.harnessLocked || thread.sessionId || thread.turns?.length || thread.status === "running"
+			|| board?.children?.has(thread.id) || isCompacting(thread) || hasThreadInput(thread)
+			|| (board?.cards && [...board.cards.values()].some(card => card.ownerThread === thread.id && card.turns?.length))),
+		capabilities: capabilitiesForHarness(harness, levels),
+	};
+}
+
+type CardBoard = {
+	threads: ReadonlyMap<string, any>;
+	children?: ReadonlyMap<string, unknown>;
+	cards?: ReadonlyMap<string, any>;
+};
+
 /** A thread as the card the browser draws: a title, and the conversation under it. */
-export function cardFor(thread, board = null): ThreadCard {
+export function cardFor(thread, board: CardBoard | null = null, recent = false): ThreadCard {
+	const turnStart = recent ? recentTurnStart(thread.turns) : 0;
 	const answered = thread.turns.some((turn) => turn.status === "answered");
 	const status =
 		thread.status === "dead" ? "stopped" : thread.status === "running" ? "sent" : answered ? "answered" : "queued";
@@ -95,7 +125,9 @@ export function cardFor(thread, board = null): ThreadCard {
 		status,
 		mode: "queue",
 		// The pictures travel on the turn that carried them, so the card itself counts nothing.
-		turns: thread.turns.map((turn) => ({ ...turn })),
+		turns: thread.turns.slice(turnStart).map((turn) => ({ ...turn })),
+		...(turnStart ? { turnStart } : {}),
+		...cardRuntime(thread, board),
 	};
 	if (thread.rect) card.rect = thread.rect;
 	if (thread.mini) card.mini = true;
@@ -141,7 +173,8 @@ export function cardFor(thread, board = null): ThreadCard {
 
 
 /** A plain card as the browser draws it: markdown under a title, or a page, with no run behind it. */
-export function plainCardFor(card, board = null) {
+export function plainCardFor(card, board: CardBoard | null = null, recent = false) {
+	const turnStart = recent && card.turns ? recentTurnStart(card.turns) : 0;
 	const shown = {
 		id: card.id,
 		type: card.type,
@@ -154,7 +187,8 @@ export function plainCardFor(card, board = null) {
 		// countdown from this: a settled card is never waiting on one. Every card carries it rather than the
 		// question cards alone, so the browser reads one shape.
 		paused: card.type === "question" && card.status === "open" && card.paused === true,
-		...(card.turns?.length ? { turns: card.turns } : {}),
+		...(card.turns?.length ? { turns: turnStart ? card.turns.slice(turnStart) : card.turns } : {}),
+		...(turnStart ? { turnStart } : {}),
 		...(card.type === "note"
 			? { markdown: card.markdown }
 			: card.type === "html"
@@ -195,6 +229,7 @@ export function plainCardFor(card, board = null) {
 	const owner = board && ownerId ? board.threads.get(ownerId) : undefined;
 	if (owner && owner.status !== "dead") {
 		shown.answersWith = {
+			...cardRuntime(owner, board),
 			provider: owner.provider,
 			model: owner.model,
 			...(owner.thinking ? { thinking: owner.thinking } : {}),
@@ -210,13 +245,24 @@ export function plainCardFor(card, board = null) {
 
 
 /** Every card on a board: the threads, then the cards the human and the agents put there. */
-export function cardsFor(board) {
+export function cardsFor(board, recent = false) {
 	// A thread that answers for a card is not a card of its own: that card is the surface, and drawing
 	// both would show one conversation on two cards.
 	return [...board.threads.values()]
 		.filter((thread) => !thread.hidden)
-		.map((thread) => cardFor(thread, board))
-		.concat([...board.cards.values()].map((card) => plainCardFor(card, board)));
+		.map((thread) => cardFor(thread, board, recent))
+		.concat([...board.cards.values()].map((card) => plainCardFor(card, board, recent)));
+}
+
+/** Page backwards by persisted turn index. Withdrawn turns retain their indices. */
+export function cardHistory(board, id: string, before: number) {
+	const thread = board.threads.get(id);
+	const card = board.cards.get(id) ?? (thread && !thread.hidden ? thread : null);
+	if (!card) return null;
+	const turns = card.turns ?? [];
+	const end = Math.min(before, turns.length);
+	const turnStart = Math.max(0, end - HISTORY_PAGE_SIZE);
+	return { turnStart, turns: turns.slice(turnStart, end) };
 }
 
 

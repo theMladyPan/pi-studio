@@ -24,12 +24,11 @@ test("the page carries the drawer, its scrim, its stylesheet and the door in the
 	assert.match(page, /<link rel="stylesheet" href="\/client\/styles\/tokens\.css" \/>/, "the board links the shared roles first");
 	assert.match(page, /<link rel="stylesheet" href="\/client\/styles\/board\.css" \/>/, "the board's own sheet follows the shared roles");
 	assert.match(page, /<link rel="stylesheet" href="\/client\/kontainer-drawer\.css" \/>/, "the board links the drawer's own stylesheet");
-	// The order is the cascade: tokens, then board, then kontainer, then xterm at the foot of the page.
 	const tokensAt = page.indexOf("/client/styles/tokens.css");
 	const boardAt = page.indexOf("/client/styles/board.css");
 	const kontainerAt = page.indexOf("/client/kontainer-drawer.css");
-	const xtermAt = page.indexOf("/client/vendor/xterm.css");
-	assert.ok(tokensAt >= 0 && boardAt > tokensAt && kontainerAt > boardAt && xtermAt > kontainerAt, "tokens, board, kontainer and xterm link in that order");
+	assert.ok(tokensAt >= 0 && boardAt > tokensAt && kontainerAt > boardAt, "tokens, board and kontainer link in that order");
+	assert.doesNotMatch(page, /\/client\/vendor\/(?:xterm|addon-fit)/, "the terminal assets wait for the first open");
 	assert.match(page, /<div id="kontainerScrim" hidden><\/div>/, "the scrim under the drawer");
 	assert.match(page, /<section id="kontainerDrawer" class="drawer-shell drawer-slide" aria-label="kontainer" inert>/, "the drawer itself, shut and inert until it rolls down");
 	// The door stands with the other three in the toolbox, so the menu opens and closes it like them.
@@ -175,8 +174,8 @@ test("docker actions pop as blue running tasks, then green or red", () => {
 	assert.match(kontainerSource, /"k-task k-running"/, "running reads in its own blue");
 	assert.match(kontainerCss, /#kontainerDrawer \.k-tasks \{ position:fixed; bottom:14px; right:14px/, "the queue pins to the toast's own corner");
 	assert.match(kontainerCss, /#kontainerDrawer \.k-task\.k-running \{ border-color:var\(--k-accent\);/, "running is accented blue");
-	assert.match(kontainerCss, /#kontainerDrawer \.k-task\.k-done \{ border-color:rgba\(63,185,80/, "done is green");
-	assert.match(kontainerCss, /#kontainerDrawer \.k-task\.k-failed \{ border-color:rgba\(248,81,73/, "failed is red");
+	assert.match(kontainerCss, /#kontainerDrawer \.k-task\.k-done \{ border-color:(?:rgba\(63,185,80|color-mix\(in srgb, var\(--k-green\))/, "done is green");
+	assert.match(kontainerCss, /#kontainerDrawer \.k-task\.k-failed \{ border-color:(?:rgba\(248,81,73|color-mix\(in srgb, var\(--k-red\))/, "failed is red");
 	// A failed task already carries its error, so the caller's catch does not copy it.
 	assert.match(kontainerSource, /lastTaskFailure && String\(msg\) === lastTaskFailure\.msg/, "the plain toast bows out for the copy the task carries");
 });
@@ -354,7 +353,7 @@ test("Sources stratum sits first, with its own accent and meta", () => {
 	assert.match(kontainerSource, /const composeCount = sources\(\)\.filter\(\(s\) => s\.kind === "compose"\)\.length;/, "the meta counts compose files");
 	assert.match(kontainerSource, /`\$\{composeCount\} compose · \$\{buildFileCount\} file\$\{buildFileCount === 1 \? "" : "s"\}`/, "and build files");
 	assert.match(kontainerCss, /--k-cyan: #56d4dd/, "the drawer carries the cyan accent");
-	assert.match(kontainerCss, /\.k-stratum-head\.k-stratum-sources \{[^}]*rgba\(86,212,221,\.35\)/, "the sources head is cyan-lined");
+	assert.match(kontainerCss, /\.k-stratum-head\.k-stratum-sources \{[^}]*(?:rgba\(86,212,221,\.35\)|color-mix\(in srgb, var\(--k-cyan\) 35%)/, "the sources head is cyan-lined");
 	assert.match(kontainerCss, /grid-template-columns:minmax\(220px,\.95fr\) minmax\(205px,\.88fr\) minmax\(290px,1\.38fr\) minmax\(205px,\.86fr\); gap:42px/, "four strata draw the grid");
 	assert.match(kontainerCss, /#kontainerDrawer \.k-stage \{[^}]*min-width:1020px/, "the stage is wide enough for four columns");
 	assert.match(kontainerCss, /\.k-src-card\.k-src-compose \{ border-left-color:var\(--k-cyan\); \}/, "compose cards lean cyan");
@@ -529,6 +528,7 @@ function standInPage() {
 	Object.assign(globalThis, {
 		document: {
 			body,
+			head: { append: (asset: { onload: () => void }) => queueMicrotask(asset.onload) },
 			activeElement: null,
 			documentElement: { style: { setProperty: () => {} } },
 			getElementById: (id: string) => elements.get(id) ?? null,
@@ -610,6 +610,7 @@ test("a command handed over before the socket is up is typed in when it opens", 
 	const drawer = await drawerFor("b08b6688eaf9");
 	drawer.runCommand("docker logs -f 1a2b3c");
 	assert.equal(drawer.isOpen(), true, "the command rolls the drawer up");
+	await new Promise(setImmediate);
 	assert.equal(FakeSocket.instances.length, 1, "the first command starts the shell");
 	const socket = FakeSocket.instances[0];
 	assert.deepEqual(socket.sent, [], "nothing is written to a socket that is still opening");
@@ -623,6 +624,7 @@ test("a command handed over to an open shell goes straight in", async () => {
 	FakeSocket.instances = [];
 	const drawer = await drawerFor("b08b6688eaf9");
 	drawer.open();
+	await new Promise(setImmediate);
 	const socket = FakeSocket.instances[0];
 	socket.fire("open");
 	drawer.runCommand("docker exec -it 1a2b3c sh");

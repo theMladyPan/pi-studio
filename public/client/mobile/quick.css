@@ -19,7 +19,9 @@
 	touch-action: none;
 	user-select: none;
 	color: var(--studio-color-text);
-	background: linear-gradient(var(--studio-color-scrim), var(--studio-color-panel));
+	background: color-mix(in srgb, var(--studio-color-page) 82%, transparent);
+	backdrop-filter: blur(8px);
+	-webkit-backdrop-filter: blur(8px);
 }
 
 .mobile-quick-wheel::before {
@@ -48,12 +50,14 @@
 
 .mobile-quick-guide > * {
 	background: var(--studio-color-panel);
+	border: var(--studio-border-width) solid var(--studio-color-divider);
 	border-radius: var(--studio-radius-pill);
 	padding-inline: var(--studio-space-m);
+	box-shadow: var(--studio-shadow-card);
 }
 
 .mobile-quick-guide-title {
-	font-size: 1.4rem;
+	font-size: 1.35rem;
 }
 
 .mobile-quick-guide-hint {
@@ -68,40 +72,43 @@
 	display: grid;
 	place-content: center;
 	justify-items: center;
-	gap: var(--studio-space-xs);
-	width: 56px;
-	height: 54px;
-	padding: 0;
+	gap: 3px;
+	width: 50px;
+	height: 48px;
+	padding: 2px;
 	border: var(--studio-border-width) solid var(--studio-color-control-border);
 	border-radius: var(--studio-radius-panel);
 	background: var(--studio-color-panel);
 	color: var(--studio-color-text);
 	box-shadow: var(--studio-shadow-card);
-	font: 700 var(--studio-type-label)/1 var(--studio-font-ui);
+	font: 700 11px/1.05 var(--studio-font-ui);
+	white-space: nowrap;
+	overflow: hidden;
+	text-overflow: ellipsis;
 	-webkit-tap-highlight-color: transparent;
 }
 
-/* Keep tools separately tappable when the scaled viewport cannot fit the arc. */
+/* Keep tools separately tappable when the viewport or scale cannot fit the arc without collision. */
 .mobile-quick-wheel.is-compact {
 	display: grid;
-	grid-template-columns: repeat(auto-fit, minmax(56px, 1fr));
-	align-content: start;
+	grid-template-columns: repeat(auto-fit, minmax(64px, 1fr));
+	align-content: end;
 	justify-items: center;
-	gap: var(--studio-space-xs);
-	padding: max(var(--mobile-safe-top), var(--studio-space-s)) var(--studio-space-xs)
-		calc(68px + var(--mobile-safe-bottom));
+	gap: var(--studio-space-s);
+	padding: max(var(--mobile-safe-top), var(--studio-space-m)) var(--studio-space-s)
+		calc(76px + var(--mobile-safe-bottom));
 	overflow: auto;
 	touch-action: pan-y;
 }
 .mobile-quick-wheel.is-compact::before { display: none; }
-.mobile-quick-wheel.is-compact .mobile-quick-guide { position: static; grid-column: 1 / -1; }
-.mobile-quick-wheel.is-compact .mobile-quick-tool { position: static; transform: none; }
+.mobile-quick-wheel.is-compact .mobile-quick-guide { position: static; grid-column: 1 / -1; margin-bottom: var(--studio-space-xs); }
+.mobile-quick-wheel.is-compact .mobile-quick-tool { position: static; transform: none; width: 100%; max-width: 84px; height: 52px; }
 
-.mobile-quick-tool[data-tool="attach"] { text-align: center; }
+.mobile-quick-tool[data-tool="attach"] { white-space: normal; text-align: center; }
 
 .mobile-quick-tool svg {
-	width: 21px;
-	height: 21px;
+	width: 18px;
+	height: 18px;
 	fill: none;
 	stroke: currentColor;
 	stroke-width: 1.75;
@@ -280,6 +287,40 @@
 	width: 100%;
 	box-sizing: border-box;
 	font-size: max(16px, 1em);
+}
+
+.mobile-quick-sheet .harness-tabs,
+.mobile-quick-thinking {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	gap: var(--studio-space-xs);
+}
+
+.mobile-quick-sheet .harness-tabs button {
+	min-height: 44px;
+	padding: var(--studio-space-s) var(--studio-space-m);
+	border: var(--studio-border-width) solid var(--studio-color-control-border);
+	border-radius: var(--studio-radius-control);
+	background: var(--studio-color-raised);
+	color: inherit;
+	font: inherit;
+}
+
+.mobile-quick-sheet .harness-tabs button[aria-pressed="true"],
+.mobile-quick-thinking button[aria-pressed="true"] {
+	border-color: var(--studio-color-accent);
+	background: var(--studio-color-accent-subtle);
+}
+
+.mobile-quick-sheet .harness-tabs button:disabled,
+.mobile-quick-thinking button:disabled { opacity: var(--studio-disabled-opacity); }
+
+.mobile-quick-quota {
+	margin: 0;
+	color: var(--studio-color-text-muted);
+	font-size: var(--studio-type-label);
+	overflow-wrap: anywhere;
 }
 
 .mobile-quick-context-value {

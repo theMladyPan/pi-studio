@@ -16,9 +16,10 @@ import { homeCard } from "./message.ts";
 import { ROLE_NAMES, ROLE_THINKING, roleSystemPrompt } from "../../child/roles.ts";
 import { MODE_NAMES, PATH_NAMES, promptText } from "../../child/modes.ts";
 import { runSpawn } from "../../child/spawn.ts";
-import { killChild, threadForRuntime } from "./lifecycle.ts";
+import { killChild, retireCancelledSpawn, threadForRuntime } from "./lifecycle.ts";
 import { predecessorId } from "./content.ts";
-import { MODEL_UNASSIGNED, THINKING_LEVELS, modelCatalog } from "../../models.ts";
+import { AGY_PROVIDER, MODEL_UNASSIGNED, normalizeHarness, thinkingLevelsForHarness, updateRuntime } from "../../models.ts";
+import { validateRuntimeModel } from "./config.ts";
 
 
 
@@ -99,29 +100,33 @@ function threadSpec(board, body, caller) {
 
 
 
-/**
- * The model a request names, checked against what this machine has. A pair that is not in the catalogue
- * is the caller's mistake — a quote that rode along with a provider name, or a model this machine lost
- * since the thread was planned — and is refused here. Stored instead, it would reach pi as
- * `--provider` on the day the thread runs, and the card would die at startup with pi's own
- * `Unknown provider` and no answer at all. A catalogue with no models in it is a machine with no
- * credentials, and there is nothing to check against, so the pair is taken as given.
- */
-async function chosenModel(body) {
-	const provider = field(body.provider, 60);
-	const model = field(body.model, 100);
-	// No choice is the usual case: the board's own default decides, and nothing has to be read for it.
-	if (!provider && !model) return {};
-	if (!provider || !model) return { error: "provider and model belong together" };
-	const { models } = await modelCatalog();
-	if (models.length && !models.some((one) => one.provider === provider && one.model === model)) {
-		return { error: `${provider}/${model} is not a model this machine has` };
+/** Resolve the harness first so neither catalogue nor board assignment can cross runtimes. */
+async function chosenRuntime(board, body, spec, spawning = false) {
+	const saved = runtimeDefaults(board);
+	const provider = field(body.provider, 80);
+	const model = field(body.model, 120);
+	if (body.harness !== undefined && body.harness !== "pi" && body.harness !== "agy") {
+		throw refusal(400, "a harness is pi or agy");
 	}
-	return { provider, model };
+	const harness = body.harness ?? (spawning && provider === AGY_PROVIDER ? "agy"
+		: spawning && spec.parent ? normalizeHarness(spec.parent.harness) : saved.harness);
+	if (provider && (harness === "agy") !== (provider === AGY_PROVIDER)) {
+		throw refusal(400, `the model must belong to the ${harness} harness`);
+	}
+	if ((provider && !model) || (harness === "pi" && model && !provider)) {
+		throw refusal(409, "provider and model belong together");
+	}
+	const runtime = updateRuntime(saved, { harness, ...(model ? { provider: provider || AGY_PROVIDER, model } : {}) });
+	// ADR 004: a child may use the board's saved assignment only for the same harness.
+	if (spawning && !runtime.model) throw refusal(saved.harness === harness ? 409 : 400, MODEL_UNASSIGNED);
+	if (model || spawning) await validateRuntimeModel(runtime, true);
+	return runtime;
 }
 
 /** The thread row a checked spec describes, before anything is prompted. */
-function newThread(board, body, spec, choice = {}) {
+function newThread(board, body, spec, runtime) {
+	const levels = thinkingLevelsForHarness(runtime.harness);
+	const thinking = levels.includes(body.thinking) ? body.thinking : spec.role ? ROLE_THINKING[spec.role] : runtime.thinking;
 	return {
 		id: randomUUID(),
 		title: typeof body.title === "string" ? body.title.trim().slice(0, MAX_TITLE_CHARS) : "",
@@ -130,12 +135,8 @@ function newThread(board, body, spec, choice = {}) {
 		sessionId: null,
 		status: "idle",
 		...(WORK_TYPES.some(([type]) => type === body.type) ? { type: body.type } : {}),
-		...runtimeDefaults(board),
-		...(choice.provider ? { provider: choice.provider } : {}),
-		...(choice.model ? { model: choice.model } : {}),
-		...(THINKING_LEVELS.includes(body.thinking) ? { thinking: body.thinking } : {}),
-		// A role brings its own thinking level; the board's default belongs to threads the human makes.
-		...(spec.role && !THINKING_LEVELS.includes(body.thinking) ? { thinking: ROLE_THINKING[spec.role] } : {}),
+		...runtime,
+		...(thinking ? { thinking } : {}),
 		// Provenance, all of it decided here and none of it read back from a later request: which thread
 		// spawned this one, how deep it sits, what it hangs under, and what it was asked to be.
 		...(spec.parent ? { parentThread: spec.parent.id, depth: spec.depth } : {}),
@@ -179,9 +180,8 @@ export async function onThread(req, res, board, caller = { human: true }) {
 export async function threadOnBoard(board, body, caller = { human: true }) {
 	const spec = threadSpec(board, body, caller);
 	if (spec.error) throw refusal(409, spec.error);
-	const choice = await chosenModel(body);
-	if (choice.error) throw refusal(409, choice.error);
-	const thread = newThread(board, body, spec, choice);
+	const runtime = await chosenRuntime(board, body, spec);
+	const thread = newThread(board, body, spec, runtime);
 	// Creation does not spawn: the child starts on the first message, so an empty board costs nothing.
 	board.threads.set(thread.id, thread);
 	card(board, thread);
@@ -209,15 +209,23 @@ export async function onThreadSpawn(req, res, board, caller = { human: true }) {
 	if (!body) return;
 	const spec = threadSpec(board, body, caller);
 	if (spec.error) return void fail(res, 409, spec.error);
-	const choice = await chosenModel(body);
-	if (choice.error) return void fail(res, 409, choice.error);
+	const disconnected = () => res.destroyed || req.socket?.destroyed || (req.destroyed && !req.complete);
+	let runtime;
+	try {
+		runtime = await chosenRuntime(board, body, spec, true);
+	} catch (error) {
+		if (!disconnected()) fail(res, error.status ?? 500, error.message);
+		return;
+	}
+	// The request body can be complete while its MCP caller has cancelled the loopback fetch.
+	// Do not publish a card or start work after a disconnect during catalogue lookup.
+	if (disconnected()) return;
 	const task = typeof body.task === "string" ? body.task.trim().slice(0, 20_000) : "";
 	if (!task) return void fail(res, 409, "a spawned thread needs a task");
-	const thread = newThread(board, body, spec, choice);
+	const thread = newThread(board, body, spec, runtime);
 	// Display parentage also appears on human-created and duplicated threads. Only this authenticated
 	// spawn gives an agent permission to collect the resulting child.
 	if (!caller.human && spec.parent) thread.collectParent = spec.parent.id;
-	if (!thread.provider || !thread.model) return void fail(res, 409, MODEL_UNASSIGNED);
 	board.threads.set(thread.id, thread);
 	card(board, thread);
 	const seconds = Number(body.timeoutSeconds);
@@ -234,12 +242,14 @@ export async function onThreadSpawn(req, res, board, caller = { human: true }) {
 	}, 30_000);
 	keep.unref?.();
 	const release = publishThreadWait(board, caller, thread);
-	res.on("close", () => {
+	let retirement;
+	res.once("close", () => {
 		if (res.writableFinished) return;
 		release();
 		clearInterval(keep);
-		// No reader remains for this child, so end it instead of leaving it to spend its timeout.
-		killChild(board, thread);
+		retirement = retireCancelledSpawn(board, thread);
+		// The request may still be waiting on spawn stats; report cleanup errors in the finally below.
+		void retirement.catch(() => {});
 	});
 	try {
 		const result = await runSpawn(
@@ -257,6 +267,7 @@ export async function onThreadSpawn(req, res, board, caller = { human: true }) {
 	} finally {
 		clearInterval(keep);
 		release();
+		await retirement;
 	}
 }
 

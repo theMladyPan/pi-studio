@@ -4,6 +4,7 @@ import { drawLanes, extendLanes, graphWidth, layoutGraph } from "./graph.js";
 import { detailPanel } from "./details.js";
 import { drawSettings } from "./settings.js";
 import { showView } from "./viewer.js";
+import { bindThemeButton } from "../theme.js";
 
 const workspace = /^\/git\/([a-f0-9]{6,64})\/?$/.exec(location.pathname)?.[1];
 const framed = window.parent !== window;
@@ -766,4 +767,5 @@ $("gdClose").addEventListener("click", () => {
 	if (framed) window.parent.postMessage({ source: "pi-gitgraph", type: "close" }, location.origin);
 });
 
+bindThemeButton($("ggThemeBtn"));
 void init();
