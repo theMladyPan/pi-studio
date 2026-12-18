@@ -2,17 +2,42 @@
 
 ## [Unreleased]
 
-- feat: Switched the canvas viewport to GPU-composited pan/zoom transforms that release `will-change: transform` at rest so cards re-rasterize cleanly without layout shifts, unified Light/Dark/System theme switching across all desktop, settings, unlock, git graph, terminal, container drawer, and mobile views, and moved secondary card header controls into an on-demand overflow menu so threads remain readable at bird's-eye zoom. [t-b5ea255c] [t-33abbfc9]
-- fix: Added strict allowlist SVG sanitization for rendered diagrams and snippets, consolidated mobile access onto the dedicated Mobile View by removing the legacy inline desktop bar, resolved narrow-viewport quick-wheel collisions, and modularized core board subsystems with client type checking. [t-b5ea255c]
-- feat: Hold a thread or card on the Mobile Board to open its radial menu. Undo a close from the board, or review the cards and work a permanent thread deletion would remove before confirming. [t-ab27f0b2]
-- fix: Show full branch names in mobile Git history and group extra refs in commit details. Tap the commit row for details or use its corner menu for actions. [t-8af55b78]
-- fix: Choose a merge commit or rebase and fast-forward as the default for child work. Existing cherry-pick defaults fall back to merge; cherry-pick remains available for selected commits. [t-9c47c488]
-- feat: The Classic board shows a loading placeholder, then opens conversations at their latest 10 turns. Use **Load older messages** to read earlier turns. The terminal library loads when you open the terminal. [t-6ce4444f]
-- fix: Relative links in Markdown previews open files from the current document’s folder. Linked Markdown stays in Preview, and unsaved edits block navigation. [t-545e60c7]
-- fix: Rebalance the implement and review role prompts to flag trade-offs openly instead of adding unrequested defensive restrictions or speculative hardening findings. [t-8dce8f09]
-- feat: Use Pi or Google Antigravity CLI (agy) on the same board. Mobile Quick lets you choose the harness and model, check agy Ultra quota, and queue a follow-up without interrupting an agy run. [t-37866558]
-- feat: Composer messages sent during a run now always queue by default, removing the queue/steer toggle button. Click the steer action on any queued message to nudge it into the active run as a steer (or promote it ahead of ordinary queued messages on agy, updating the card immediately with a queued-next label). [t-c527b45b] [t-ffd04db6]
-- fix: Thread card headers now show the working Git branch (with worktree details on hover) instead of repeating "sent", and agy quota summaries in the Classic composer sit on their own truncated row so long quota labels no longer overflow or clip composer controls. [t-6ffeb761]
+## [0.15.0] - 2026-12-18
+
+Run Google Antigravity CLI (`agy`) threads alongside Pi on the same board, switch between Light, Dark, and System themes across every view, and pan or zoom large boards without layout shifts. Messages sent during a run now queue by default with one-click steering from the queue, and Mobile Board adds press-and-hold menus to close or delete cards.
+
+### Pi and agy on one board
+
+![A running agy thread showing its working Git branch, queued-next and queued follow-ups, and bounded quota row beside the open Pi and agy tabbed model picker](https://raw.githubusercontent.com/theMladyPan/pi-studio/v0.15.0/docs/media/v0.15.0/pi-and-agy-picker.png)
+
+- **Use Pi and agy on the same board.** Pick between the **Pi** and **agy** tabs in Crossroads Settings, Classic Board Settings, a thread’s model chip, or Mobile **Quick → Model**. Browsing a tab changes nothing until you pick a model. A thread keeps its harness after starting while its model and thinking effort remain changeable; the transcript drawer and conversation fork stay Pi-only.
+- **Check agy quota where you work.** The model picker, Classic composer, and Mobile **Quick → Context** show agy Ultra quota when available, and `/usage` refreshes it. In Classic, the quota summary sits on its own truncated row so long labels no longer overflow or clip composer controls.
+- **Queue by default, then steer when needed.** Messages sent during an active run now always queue, replacing the queue/steer toggle button. Click **steer** on a queued message to nudge it into a running Pi turn, or click **queue next** on an agy thread to promote it ahead of ordinary queued messages with an immediate **queued next** label. Mobile Quick also queues follow-ups without interrupting an agy run.
+- **See the working branch in the thread header.** Thread card headers now show the thread’s working Git branch instead of repeating "sent", with worktree path and base branch details on hover.
+
+### Themes, canvas, and card layout
+
+![Split Classic board comparing Light and Dark themes with the header theme toggle and card action overflow menus open](https://raw.githubusercontent.com/theMladyPan/pi-studio/v0.15.0/docs/media/v0.15.0/themes-and-overflow.png)
+
+- **Switch between Light, Dark, and System themes.** A unified theme setting now applies across Classic boards, Crossroads, Settings, Unlock, Git Graph, Terminal, Kontainer, and Mobile View.
+- **Pan and zoom smoothly without layout shifts.** The canvas viewport now uses GPU-composited transforms and releases `will-change: transform` at rest so cards re-rasterize cleanly at any zoom level.
+- **Keep headers readable at bird's-eye zoom.** Secondary card header controls moved into an on-demand overflow (**⋯**) menu so titles, branches, and stickers have room when zoomed out.
+- **Hardened diagrams and a unified mobile path.** Rendered SVG diagrams and snippets now pass through strict allowlist sanitization. Mobile access is consolidated onto Mobile View by removing the legacy inline desktop bar, narrow-viewport Quick wheel collisions are fixed, and core board subsystems are modularized with client type checking.
+
+### Faster boards and Markdown previews
+
+- **Open long boards faster.** Classic shows a loading placeholder and opens conversations at their latest 10 turns; select **Load older messages** to read earlier turns. The terminal library now loads on demand when you open the terminal drawer.
+- **Follow relative links in Markdown previews.** Relative links open files from the current document’s folder. Linked Markdown stays in Preview, and unsaved edits block navigation.
+
+### Mobile actions, Git, and agent defaults
+
+![Mobile Board showing the press-and-hold radial menu to close or delete a thread beside Mobile Git history with full branch names](https://raw.githubusercontent.com/theMladyPan/pi-studio/v0.15.0/docs/media/v0.15.0/mobile-actions-and-git.png)
+
+- **Close or delete directly from the Mobile Board.** Press and hold a thread or card on Mobile Board to open its radial menu. Closing offers quick undo from the board, and permanent thread deletion first lists the cards and work that will be removed before you confirm.
+- **Read full branch names in Mobile Git.** Mobile Git history now displays full branch names and groups extra refs in commit details. Tap a commit row to view details or use its corner menu for actions.
+- **Focused child integration defaults and prompt balance.** Choose either a merge commit or rebase and fast-forward as the default for integrating child work; existing cherry-pick defaults fall back to merge, while cherry-pick remains available for selected commits. Implement and review role prompts now flag trade-offs openly instead of adding unrequested defensive restrictions or speculative hardening findings.
+
+**Update:** Run `pi-studio update` from an existing release install. [See all changes since v0.14.0](https://github.com/theMladyPan/pi-studio/compare/v0.14.0...v0.15.0).
 
 ## [0.14.0] - 2026-12-10
 
