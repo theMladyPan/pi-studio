@@ -66,8 +66,10 @@ test("a refusal with neither body nor status text still throws an Error", async 
 
 test("the board checks its ordinary JSON replies through the shared helper, and only those", () => {
 	const board = readFileSync(BOARD, "utf8");
+	const cardDownload = readFileSync(new URL("../public/client/board/card-download.js", import.meta.url), "utf8");
+	const combined = `${board}\n${cardDownload}`;
 	assert.ok(board.includes('import { checkResponse } from "./request.js";'), "the board imports the shared check");
-	assert.ok(!board.includes("if (!response.ok) throw new Error((await response.text()).slice(0, 80) || response.statusText);"), "no inline copy of the shared throw is left");
+	assert.ok(!combined.includes("if (!response.ok) throw new Error((await response.text()).slice(0, 80) || response.statusText);"), "no inline copy of the shared throw is left");
 	// Includes the model and quota reads and the two writes that only check for success.
 	assert.equal(board.match(/await checkResponse\(response\);/g)?.length ?? 0, 23, "the ordinary replies all check the same way");
 
@@ -80,7 +82,7 @@ test("the board checks its ordinary JSON replies through the shared helper, and 
 		"if (!response.ok) throw new Error((await response.text()).slice(0, 160) || response.statusText);",
 		"if (!response.ok) throw new Error(await response.text());",
 	]) {
-		assert.ok(board.includes(distinct), `the distinct refusal stays inline: ${distinct.slice(0, 40)}…`);
+		assert.ok(combined.includes(distinct), `the distinct refusal stays inline: ${distinct.slice(0, 40)}…`);
 	}
 });
 

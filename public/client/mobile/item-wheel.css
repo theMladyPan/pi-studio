@@ -8,7 +8,9 @@
 	position: fixed;
 	inset: 0;
 	z-index: 30;
-	background: var(--studio-color-scrim);
+	background: color-mix(in srgb, var(--studio-color-page) 72%, transparent);
+	backdrop-filter: blur(6px);
+	-webkit-backdrop-filter: blur(6px);
 	touch-action: none;
 	user-select: none;
 }
@@ -21,16 +23,37 @@
 	width: var(--item-wheel-width);
 	height: var(--item-wheel-height);
 	transform: translate(-50%, -50%);
-	border: var(--studio-border-width) dashed var(--studio-color-control-border);
+	border: var(--studio-border-width) dashed color-mix(in srgb, var(--studio-color-accent) 45%, var(--studio-color-control-border));
 	border-radius: 50%;
 	pointer-events: none;
+}
+
+.mobile-item-wheel::after {
+	content: "";
+	position: absolute;
+	left: var(--item-wheel-x);
+	top: var(--item-wheel-y);
+	width: 14px;
+	height: 14px;
+	transform: translate(-50%, -50%);
+	border-radius: 50%;
+	border: 2px solid var(--studio-color-accent);
+	background: var(--studio-color-panel);
+	box-shadow: var(--studio-shadow-card);
+	pointer-events: none;
+}
+
+.is-wheel-source {
+	outline: var(--studio-focus-width) solid var(--studio-color-accent);
+	outline-offset: var(--studio-focus-offset);
+	border-radius: var(--studio-radius-panel);
 }
 
 .mobile-item-wheel-choice {
 	position: absolute;
 	transform: translate(-50%, -50%);
 	box-sizing: border-box;
-	width: min(84px, calc(40vw / var(--mobile-ui-scale, var(--board-ui-scale, 1))));
+	width: min(92px, calc(42vw / var(--mobile-ui-scale, var(--board-ui-scale, 1))));
 	min-height: 44px;
 	padding: var(--studio-space-xs) var(--studio-space-s);
 	border: var(--studio-border-width) solid var(--studio-color-control-border);

@@ -26,10 +26,11 @@ const adapter = (await import(new URL("../public/client/styles/resolve-tokens.js
 const { tokensFor, rgbaOf } = adapter;
 
 const BOARD = new URL("../public/client/board.js", import.meta.url);
+const BOARD_CHARTS = new URL("../public/client/board/charts-and-diagrams.js", import.meta.url);
 const DRAWER = new URL("../public/client/terminal-drawer.js", import.meta.url);
 const ADAPTER = new URL("../public/client/styles/resolve-tokens.js", import.meta.url);
 const boardCss = readFileSync(new URL("../public/client/styles/board.css", import.meta.url), "utf8");
-const boardSource = readFileSync(BOARD, "utf8");
+const boardSource = `${readFileSync(BOARD, "utf8")}\n${readFileSync(BOARD_CHARTS, "utf8")}`;
 const drawerSource = readFileSync(DRAWER, "utf8");
 const adapterSource = readFileSync(ADAPTER, "utf8");
 

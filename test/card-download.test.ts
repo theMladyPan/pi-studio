@@ -16,6 +16,17 @@ import { test } from "node:test";
  */
 
 const BOARD = new URL("../public/client/board.js", import.meta.url);
+const { createCardDownloader } = (await import(new URL("../public/client/board/card-download.js", import.meta.url).href)) as {
+	createCardDownloader: (ports: {
+		auth: string;
+		footNote: (text: string, error?: boolean) => void;
+		document: { body: { appendChild(node: unknown): void } };
+		URL: { createObjectURL: (blob: Blob) => string; revokeObjectURL: (url: string) => void };
+		fetch: () => Promise<unknown>;
+		setTimeout: () => number;
+		el: () => unknown;
+	}) => (entry: Entry) => Promise<void>;
+};
 
 type Saved = { download: string; type: string };
 type Entry = { id: string; data: { markdown: string }; head: { querySelector(select: string): unknown } };
@@ -27,12 +38,8 @@ type Core = {
 	button: { disabled: boolean; classList: { add(name: string): void; remove(name: string): void } };
 };
 
-/** The download block, as the page loads it. `ok` decides what the daemon answers on the pdf press. */
+/** The download block, loaded from its board module. `ok` decides what the daemon answers on the pdf press. */
 function load(ok: boolean): Core {
-	const source = readFileSync(BOARD, "utf8");
-	const start = source.indexOf("function downloadName(");
-	const end = source.indexOf("/** Give a card the name");
-	assert.ok(start >= 0 && end > start, "the download block is marked off in public/client/board.js");
 	const saved: Saved[] = [];
 	const notes: { text: string; error: boolean }[] = [];
 	const button = { disabled: false, classList: { add: () => {}, remove: () => {} } };
@@ -55,26 +62,15 @@ function load(ok: boolean): Core {
 			: { ok: false, status: 409, text: async () => "no such card" };
 	const footNote = (text: string, error = false) => notes.push({ text, error });
 	const urls = { createObjectURL: (blob: Blob) => `blob:${blob.type}`, revokeObjectURL: () => {} };
-	// One function, so the block keeps its own helpers and hands back the one the button calls. The
-	// parameters are the seam: each is a global the page owns, stood in here.
-	const download = new Function(
-		"el",
-		"document",
-		"URL",
-		"auth",
-		"fetch",
-		"footNote",
-		"setTimeout",
-		`${source.slice(start, end)}\nreturn downloadCard;`,
-	)(
-		el,
-		{ body: { appendChild() {} } },
-		urls,
-		"t=x",
-		fetchFn,
+	const download = createCardDownloader({
+		auth: "t=x",
 		footNote,
-		() => 0,
-	) as (entry: Entry) => Promise<void>;
+		document: { body: { appendChild() {} } },
+		URL: urls,
+		fetch: fetchFn,
+		setTimeout: () => 0,
+		el,
+	});
 	return { download, saved, notes, button };
 }
 

@@ -15,31 +15,6 @@
   font-family: var(--studio-font-ui);
 }
 
-/* The Mobile preference never changes other Studio surfaces. */
-:root[data-theme="light"] {
-  color-scheme: light;
-  --studio-color-page: #f5f8fb;
-  --studio-color-panel: #fff;
-  --studio-color-raised: #eef3f8;
-  --studio-color-inset: #e7eef6;
-  --studio-color-surface-hover: #eaf1f8;
-  --studio-color-scrim: rgb(20 39 61 / .48);
-  --studio-color-divider: #d3dee9;
-  --studio-color-divider-emphasis: #a7b8cb;
-  --studio-color-control-border: #8193a6;
-  --studio-color-text: #14283b;
-  --studio-color-text-muted: #4a6278;
-  --studio-color-on-solid: #fff;
-  --studio-color-accent: #1b61a2;
-  --studio-color-success: #217541;
-  --studio-color-warning: #855300;
-  --studio-color-danger-text: #a52924;
-  --studio-color-danger-strong: #b3322d;
-  --studio-color-needs-human: #92406f;
-  --studio-shadow-card: 0 8px 24px rgb(20 39 61 / .14);
-  --studio-shadow-popover: 0 18px 40px rgb(20 39 61 / .24);
-}
-
 *, *::before, *::after { box-sizing: border-box; }
 [hidden] { display: none !important; }
 body { margin: 0; overflow: hidden; zoom: var(--mobile-ui-scale); }
@@ -99,10 +74,10 @@ h1, h2, p { margin: 0; }
   width: 36px;
   height: 36px;
   border-radius: var(--studio-radius-panel);
-  background: var(--studio-color-accent);
-  color: var(--studio-color-on-solid);
-  font: 700 1.4rem Georgia, serif;
+  overflow: hidden;
+  font: 700 1.25rem/1 var(--studio-font-ui);
 }
+.mobile-brand img { display: block; width: 28px; height: 28px; border-radius: var(--studio-radius-control); }
 .mobile-bar.has-back .mobile-brand { display: none; }
 .mobile-scope { min-width: 0; margin-right: auto; font-weight: 700; }
 .mobile-scope > span { display: block; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
@@ -253,4 +228,3 @@ h1, h2, p { margin: 0; }
   .mobile-pager { order: 1; flex-basis: 100%; justify-content: center; }
   .mobile-tab-icon { padding-inline: var(--studio-space-xs); }
 }
-EOF

@@ -22,7 +22,8 @@
  * belongs to the shell. */
 import { bindDragHeight, createSlidingDrawer, setTermHeight } from "./drawer-common.js";
 // How the terminal's face reads its scoped role: the stack is a token, the size is the shell's own.
-import { tokensFor } from "./styles/resolve-tokens.js";
+import { rgbaOf, tokensFor } from "./styles/resolve-tokens.js";
+import { watchTheme } from "./theme.js";
 import { uiHeight, uiPx } from "./ui-coordinates.js";
 
 let terminalAssets;
@@ -201,6 +202,46 @@ export function createTerminalDrawer({ workspace, typingSomewhere }) {
     });
   }
 
+  function terminalThemeFromTokens() {
+    const scope = tokensFor(host);
+    const background = scope.paint(["--studio-color-page", "--bg"], "#0d1117");
+    const foreground = scope.paint(["--studio-color-text", "--text"], "#e6edf3");
+    const muted = scope.paint(["--studio-color-text-muted", "--muted"], "#9da6b1");
+    const accent = scope.paint(["--studio-color-accent", "--accent"], "#58a6ff");
+    const success = scope.paint(["--studio-color-success", "--green"], "#3fb950");
+    const warning = scope.paint(["--studio-color-warning", "--amber"], "#d29922");
+    const danger = scope.paint(["--studio-color-danger-strong", "--red"], "#f85149");
+    const magenta = scope.paint(["--studio-color-needs-human", "--pink"], "#db61a2");
+    const cyan = scope.paint(["--studio-color-code-ink"], "#d2a8ff");
+    return {
+      background,
+      foreground,
+      cursor: accent,
+      cursorAccent: background,
+      selectionBackground: rgbaOf(accent, 0.28, "rgba(88, 166, 255, 0.28)"),
+      black: background,
+      brightBlack: muted,
+      red: danger,
+      brightRed: danger,
+      green: success,
+      brightGreen: success,
+      yellow: warning,
+      brightYellow: warning,
+      blue: accent,
+      brightBlue: accent,
+      magenta,
+      brightMagenta: magenta,
+      cyan,
+      brightCyan: cyan,
+      white: foreground,
+      brightWhite: foreground,
+    };
+  }
+
+  watchTheme(() => {
+    if (term) term.options.theme = terminalThemeFromTokens();
+  });
+
   /** Make the screen once, then keep it: a second roll up finds the same shell and scrollback. */
   function ensureTerminal() {
     if (term) return true;
@@ -215,6 +256,7 @@ export function createTerminalDrawer({ workspace, typingSomewhere }) {
       fontSize: 13,
       cursorBlink: true,
       scrollback: 1000,
+      theme: terminalThemeFromTokens(),
     });
     fit = new FitAddon.FitAddon();
     term.loadAddon(fit);

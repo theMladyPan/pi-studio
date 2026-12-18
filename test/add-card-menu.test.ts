@@ -184,7 +184,7 @@ test("the menu reuses the header-menus machinery, placed upward", () => {
 	assert.ok(BOARD_SOURCE.includes("{ btn: newThreadBtn, menu: newMenu, up: true }"), "the menu is not in headerMenus");
 	assert.ok(BOARD_SOURCE.includes('newThreadBtn.addEventListener("click", () => toggleHeaderMenu(newThreadBtn, newMenu, true))'), "+ does not open the menu");
 	assert.ok(BOARD_SOURCE.includes("if (menu === newMenu) shellBox.hidden = true;"), "closing does not put the command row away");
-	assert.ok(BOARD_SOURCE.includes('event.target.closest("#runtimePick, #cmdPick, .composer, #boardConfig, #configBtn, #promptEditor, .header-menu, #viewBtn, #housekeepingBtn, #toolboxBtn, #newThread")'), "a press on + would shut the menu before it opened");
+	assert.ok(BOARD_SOURCE.includes('event.target.closest("#runtimePick, #cmdPick, .composer, #boardConfig, #configBtn, #promptEditor, .header-menu, #viewBtn, #housekeepingBtn, #toolboxBtn, #newThread'), "a press on + would shut the menu before it opened");
 	assert.ok(BOARD_SOURCE.includes('if (event.target.closest("input, textarea")) return;'), "arrow travel would steal the command words");
 	assert.ok(CSS_SOURCE.includes(".header-menu .new-shell"), "the command row carries no menu styling");
 	assert.ok(CSS_SOURCE.includes("var(--muted)") && CSS_SOURCE.includes("var(--border)"), "the command row does not use the shared tokens");

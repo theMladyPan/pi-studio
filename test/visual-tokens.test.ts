@@ -58,6 +58,8 @@ const EXPECTED_TOKENS: Record<string, string> = {
 	"--studio-color-inset": "#090d13",
 	"--studio-color-surface-hover": "#21262d",
 	"--studio-color-scrim": "rgb(1 4 9 / .66)",
+	"--studio-color-canvas-dot": "#1a212e",
+	"--studio-color-header-bg": "rgb(22 27 34 / .88)",
 	"--studio-color-divider": "#30363d",
 	"--studio-color-divider-emphasis": "#3d444d",
 	"--studio-color-control-border": "#657285",
@@ -65,11 +67,15 @@ const EXPECTED_TOKENS: Record<string, string> = {
 	"--studio-color-text-muted": "#9da6b1",
 	"--studio-color-on-solid": "var(--studio-color-page)",
 	"--studio-color-accent": "#58a6ff",
+	"--studio-color-accent-strong": "#1f6feb",
+	"--studio-color-on-accent-strong": "#ffffff",
 	"--studio-color-success": "#3fb950",
 	"--studio-color-warning": "#d29922",
 	"--studio-color-danger-text": "#ff9189",
 	"--studio-color-danger-strong": "#f85149",
 	"--studio-color-needs-human": "#db61a2",
+	"--studio-color-code-ink": "#d2a8ff",
+	"--studio-color-code-accent": "#a371f7",
 	"--studio-color-sticker-edge": "#fff9ec",
 	"--studio-color-sticker-ink": "#192034",
 	"--studio-color-sticker-test": "#a6e9cc",
@@ -91,6 +97,15 @@ const EXPECTED_TOKENS: Record<string, string> = {
 	"--studio-shadow-card": "0 8px 24px rgb(1 4 9 / .5)",
 	"--studio-shadow-popover": "0 18px 40px rgb(0 0 0 / .55)",
 	"--studio-shadow-status-running": "0 0 0 3px color-mix(in srgb, var(--studio-color-warning) 16%, transparent)",
+	"--studio-z-canvas": "1",
+	"--studio-z-header": "20",
+	"--studio-z-drawer": "25",
+	"--studio-z-minimap": "28",
+	"--studio-z-fab": "30",
+	"--studio-z-menu": "40",
+	"--studio-z-tooltip": "50",
+	"--studio-z-toast": "60",
+	"--studio-z-modal": "80",
 	"--studio-radius-small": "4px",
 	"--studio-radius-control": "6px",
 	"--studio-radius-panel": "10px",
@@ -117,6 +132,7 @@ test("tokens.css carries every approved token with its approved value", () => {
 		assert.equal(vars.get(name), value, `${name} must be ${value}`);
 	}
 	assert.deepEqual([...vars.keys()].sort(), Object.keys(EXPECTED_TOKENS).sort(), "no extra or missing tokens");
+	assert.match(stripComments(tokens), /:root\[data-theme="light"\]\s*\{[\s\S]*--studio-color-page:\s*#f5f8fb;/, "tokens.css centralizes light theme overrides");
 });
 
 test("tokens.css shares the codicon and seti faces at the same-origin paths already served", () => {
@@ -133,7 +149,10 @@ test("tokens.css shares the codicon and seti faces at the same-origin paths alre
 
 test("tokens.css has no blanket element rules", () => {
 	for (const selector of selectors(tokens)) {
-		assert.ok(selector === ":root" || selector === "@font-face", `tokens.css must only hold :root and @font-face, saw: ${selector}`);
+		assert.ok(
+			selector === ":root" || selector === ':root[data-theme="light"]' || selector === "@font-face",
+			`tokens.css must only hold :root, :root[data-theme="light"], and @font-face, saw: ${selector}`,
+		);
 	}
 	assert.doesNotMatch(stripComments(tokens), /\.studio-|(?:^|\{\s*)\s*(?:\*|html|body|button|a|input|select|textarea)\b/, "no primitive or element selector may hide in the token sheet");
 });
