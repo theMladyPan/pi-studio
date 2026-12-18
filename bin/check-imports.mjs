@@ -22,7 +22,7 @@ import { fileURLToPath } from "node:url";
 const repo = dirname(dirname(fileURLToPath(import.meta.url)));
 const publicDir = join(repo, "public");
 /** The files a page loads itself. Everything a page needs has to be reachable from one of them. */
-const clientEntries = [join(publicDir, "client", "board.js"), join(publicDir, "client", "gitgraph", "host.js"), join(publicDir, "welcome.js")];
+const clientEntries = [join(publicDir, "client", "board.js"), join(publicDir, "client", "gitgraph", "host.js"), join(publicDir, "welcome.js"), join(publicDir, "client", "mobile", "app.js")];
 /** Directories in the order they are walked. A name that does not exist is skipped, not an error. */
 const roots = ["server.mjs", "server.ts", "server", "public", "bin"];
 const skip = new Set([".git", ".agents", ".history", "node_modules"]);

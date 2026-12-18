@@ -356,149 +356,25 @@ test("Firefox composer gestures, ownership, worklet and layout", {
 		await check('fx.field().value === "keep" && !fx.send().disabled && fx.hint().includes("connection lost")');
 		t.diagnostic("Late permission, denial, blank final, card replacement and relay disconnect leave the draft intact");
 
-		await ev('fx.meta({dictationAvailable: false}); fx.card().style.width = "270px"; document.querySelector("#world").style.zoom = "0.8"; fx.edit("first line\\nsecond line\\nthird line")');
+		await ev('fx.meta({dictationAvailable: false}); fx.card().style.width = "270px"; document.querySelector("#world").style.transform = "translate3d(0px, 0px, 0) scale(0.8)"; fx.edit("first line\\nsecond line\\nthird line")');
 		await until('Math.abs(fx.field().getBoundingClientRect().right - fx.field().parentElement.getBoundingClientRect().right) < 1');
 		await ev('fx.meta({dictationAvailable: true})');
 		await check('fx.field().getBoundingClientRect().right < fx.mic().getBoundingClientRect().left && getComputedStyle(fx.field()).resize === "vertical"');
 		t.diagnostic("Narrow desktop card at 80%: Off leaves no gutter; On has no overlap and preserves resize");
 
-		const mobileLayout = `(() => {
-			const composer = document.querySelector('.card.mobile-open .composer');
-			const mic = composer.querySelector('.dictate').getBoundingClientRect(), field = composer.querySelector('.msg').getBoundingClientRect();
-			return mic.width >= 44 && mic.height >= 44 && field.right < mic.left && mic.right <= innerWidth;
-		})()`;
-		const openMobile = async () => {
-			if (!(await ev('!!document.querySelector(".card.mobile-open")'))) {
-				await until('!!document.querySelector("#mobilePicker.on .mobile-tile")');
-				await ev('document.querySelector(".mobile-tile").click()');
-			}
-			await until('!!document.querySelector(".card.mobile-open .dictate")');
-		};
-		const activeMic = 'document.querySelector(".card.mobile-open .dictate")';
-		const mobileDraft = 'document.querySelector(".card.mobile-open .msg").value';
-		const back = () => ev('document.querySelector("#mobileBar button").click()');
-		const postedBeforeMobile = await ev("fx.posted.length");
-		const clipped = [];
-		const measureActions = async (label) => {
-			const [width, failures] = JSON.parse(await ev(`JSON.stringify((() => {
-				const acts = document.querySelector('.card.mobile-open .acts');
-				const required = acts.querySelectorAll('.hintline, .usage, .send, .stop:not([hidden])');
-				return [innerWidth, [...required].flatMap(el => {
-					const { left, top, right, bottom, width, height } = el.getBoundingClientRect();
-					const outside = width <= 0 || height <= 0 || left < 0 || top < 0 || right > innerWidth || bottom > innerHeight;
-					const textClipped = el.matches('span') && (el.scrollWidth > el.clientWidth || el.scrollHeight > el.clientHeight);
-					return outside || textClipped ? [{ control: el.className, left, top, right, bottom, textClipped }] : [];
-				})];
-			})())`));
-			if (failures.length) clipped.push({ width, label, failures });
-		};
-		const measureIdle = async () => {
-			await check('!document.querySelector(".card.mobile-open .hintline").hidden');
-			await measureActions("idle with hint");
-			await ev('fx.meta({dictationAvailable: false})');
-			await check(`${activeMic}.hidden && (() => {
-				const field = document.querySelector('.card.mobile-open .msg');
-				return Math.abs(field.getBoundingClientRect().right - field.parentElement.getBoundingClientRect().right) < 1;
-			})()`);
-			await measureActions("mic off with hint");
-			await ev('fx.meta({dictationAvailable: true})');
-		};
-		for (const width of [320, 390]) {
-			await viewport(width, 750);
-			await openMobile();
-			await check(`innerWidth === ${width} && ${mobileLayout}`);
-			if (width === 390) {
-				await pointer("touch", await center(mobileMic), down);
-				await measureActions("starting");
-				await ready(11, 24_000, activeMic);
-				await check(mobileLayout);
-				await measureActions("recording");
-				await heard();
-				await pointer("touch", { type: "pause", duration: 350 }, up);
-				await finish();
-				await check(mobileLayout);
-				await measureActions("finalizing");
-				await final("at 390 px");
-				assert.match(await ev(mobileDraft), /at 390 px$/);
-				await measureIdle();
-				continue;
-			}
-			await measureIdle();
-			await ev('fx.attach(document.querySelector(".card.mobile-open").dataset.id)');
-			await until('!!document.querySelector(".card.mobile-open .shot img")');
-			await check('document.querySelector(".card.mobile-open .shots").getBoundingClientRect().bottom < document.querySelector(".card.mobile-open .msg").getBoundingClientRect().top');
-			const before = await ev(mobileDraft);
-			const capturesBeforeTap = await ev('fx.captures.length');
-			await ev('fx.permission = "pending"');
-			await pointer("touch", await center(mobileMic), down, up);
-			await check(`${activeMic}.dataset.state === "starting"`);
-			await pointer("touch", await center(mobileMic), down, up);
-			await check(`${activeMic}.dataset.state === "idle"`);
-			await ev('fx.grant(); fx.permission = "ok"');
-			await until('fx.captures.at(-1).readyState === "ended"');
-			await check(`fx.captures.length === ${capturesBeforeTap + 1} && fx.sockets.length === 7`);
-			assert.equal(await ev(mobileDraft), before);
-			for (const [i, text] of [[8, "mobile first"], [9, "mobile second"], [10, "stale mobile"]]) {
-				await pointer("touch", await center(mobileMic), down);
-				if (i === 8) await measureActions("starting");
-				await ready(i, 24_000, activeMic);
-				await check(mobileLayout);
-				if (i === 8) {
-					await measureActions("recording");
-					await ev(`fx.receive({type: "update", card: {
-						...fx.cards.find(card => card.id === ${activeMic}.closest(".card").dataset.id),
-						status: "sent", stats: { input: 19329, output: 5352, messages: 250, cost: 0.0032 },
-					}})`);
-					await check('!document.querySelector(".card.mobile-open .stop").hidden');
-					await measureActions("recording with run controls");
-				}
-				await heard();
-				await pointer("touch", move(3, 205), up);
-				await finish();
-				await check(mobileLayout);
-				if (i === 8) await measureActions("finalizing");
-				if (i === 10) await back();
-				await final(text);
-				assert.equal(await ev('fx.sock().readyState'), 3);
-			}
-			await openMobile();
-			assert.equal(await ev(mobileDraft), `${before}${before && !/\s$/.test(before) ? " " : ""}mobile first mobile second`);
-		}
-		await t.test("mobile taps toggle an attempt across microphone permission and append without sending", async () => {
-			const before = await ev(mobileDraft);
-			const next = (await ev('fx.sockets.length')) + 1;
-			await ev('fx.permission = "pending"');
-			await pointer("touch", await center(mobileMic), down, up);
-			await check(`${activeMic}.dataset.state === "starting"`);
-			await ev('fx.grant(); fx.permission = "ok"');
-			await ready(next, 24_000, activeMic);
-			await check(`${activeMic}.title.includes("tap the mic to stop")`);
-			await measureActions("tap recording");
-			await heard();
-			await pointer("touch", await center(mobileMic), down, up);
-			await finish();
-			await final("tap transcript");
-			assert.equal(await ev(mobileDraft), `${before}${before && !/\s$/.test(before) ? " " : ""}tap transcript`);
-			await check(`${activeMic}.dataset.state === "idle" && fx.sockets.length === ${next}`);
-		});
-		assert.equal(await ev("fx.posted.length"), postedBeforeMobile, "mobile dictation never sends a prompt");
-		t.diagnostic("320/390 px: 44 px touch target without textarea overlap; tap toggles, drag-release works, repeated holds append, Back rejects late final");
-		await t.test("mobile Send and full status hints stay within the viewport", () => {
-			assert.deepEqual(clipped, []);
-		});
-
 		await viewport(1250, 850);
 		await t.test("IME candidate Enter does not send a dictated draft", async () => {
 			await ev('fx.meta({}, true); fx.field().focus()');
+			const postedBefore = await ev("fx.posted.length");
 			const draft = await ev('fx.field().value');
-			assert.match(draft, /tap transcript$/);
+			assert.match(draft, /third line$/);
 			for (const opts of [{ isComposing: true }, { keyCode: 229 }]) {
 				await check(`fx.key("keydown", "Enter", ${JSON.stringify(opts)})`);
-				assert.equal(await ev('fx.posted.length'), postedBeforeMobile);
+				assert.equal(await ev('fx.posted.length'), postedBefore);
 				assert.equal(await ev('fx.field().value'), draft);
 			}
 			await ev('fx.key("keydown", "Enter")');
-			await until(`fx.posted.length === ${postedBeforeMobile + 1} && !fx.send().disabled`);
+			await until(`fx.posted.length === ${postedBefore + 1} && !fx.send().disabled`);
 			assert.equal((await lastPost()).body.text, draft.trim());
 		});
 

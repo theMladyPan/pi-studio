@@ -3,6 +3,7 @@ import { mountConversation } from "./conversation.js";
 import { mountQuick } from "./quick.js";
 import { mountGit } from "./git.js";
 import { mountMobileSettings } from "./settings.js";
+import { bindThemeButton } from "../theme.js";
 
 const routeFields = {
   threads: [], cards: [], settings: [], "new-thread": [], thread: ["id"], card: ["id"],
@@ -276,29 +277,7 @@ for (const event of ["touchmove", "pointerdown", "wheel", "keydown"]) {
   screen.addEventListener(event, cancelScrollRestore, { passive: true });
 }
 
-const themeButton = get("mobile-theme");
-const systemTheme = matchMedia("(prefers-color-scheme: dark)");
-const themeKey = "pi-studio.mobile-board.theme";
-let theme = "system";
-try {
-  const preference = localStorage.getItem(themeKey);
-  if (preference === "light" || preference === "dark") theme = preference;
-} catch {}
-function applyTheme() {
-  document.documentElement.dataset.theme = theme === "system" ? (systemTheme.matches ? "dark" : "light") : theme;
-  const label = `Theme: ${theme[0].toUpperCase()}${theme.slice(1)}`;
-  themeButton.title = label;
-  themeButton.setAttribute("aria-label", label);
-  themeButton.dataset.preference = theme;
-}
-themeButton.addEventListener("click", () => {
-  const choices = systemTheme.matches ? ["system", "light", "dark"] : ["system", "dark", "light"];
-  theme = choices[(choices.indexOf(theme) + 1) % choices.length];
-  try { localStorage.setItem(themeKey, theme); } catch {}
-  applyTheme();
-});
-systemTheme.addEventListener("change", applyTheme);
-applyTheme();
+bindThemeButton(get("mobile-theme"));
 
 const viewport = window.visualViewport;
 function fitViewport() {

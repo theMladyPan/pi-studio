@@ -4,6 +4,20 @@ import { test } from "node:test";
 // @ts-expect-error The served JavaScript module has no Node type declarations.
 import { renderMarkdown as renderBoardMarkdown } from "../public/client/markdown.js";
 
+const { exCleanPath, exJoin, exParentOf, exPreviewKind } = (await import(
+	new URL("../public/client/board/explorer-core.js", import.meta.url).href
+)) as {
+	exCleanPath: (value: unknown) => string | null;
+	exJoin: (dir: string, name: string) => string;
+	exParentOf: (path: string) => string;
+	exPreviewKind: (path: string) => string | null;
+};
+const { sanitizeSvg } = (await import(
+	new URL("../public/client/board/sanitize-svg.js", import.meta.url).href
+)) as {
+	sanitizeSvg: (raw: string) => string;
+};
+
 const board = readFileSync(new URL("../public/client/board.js", import.meta.url), "utf8");
 
 // Exercise the real renderer and drawer URL builder with a small stand-in for the DOM.
@@ -42,13 +56,24 @@ class Element {
 	get textContent(): string { return this.#text + this.children.map(child => child.textContent).join(""); }
 }
 
-const renderMarkdown: (text: string, rich?: boolean, previewPath?: string) => Element = new Function("el", "auth", "location", "renderBoardMarkdown", "drawChart", "drawDiagram", `
-	${board.slice(board.indexOf("const exJoin ="), board.indexOf("const exDepthOf ="))}
-	${["exCleanPath", "exPreviewKind", "exRawUrl", "markdownImageSource", "markdownImage", "markdownFence", "renderMarkdown"].map(functionSource).join("\n")}
+const renderMarkdown: (text: string, rich?: boolean, previewPath?: string) => Element = new Function(
+	"el", "auth", "location", "renderBoardMarkdown", "drawChart", "drawDiagram",
+	"exJoin", "exParentOf", "exCleanPath", "exPreviewKind", "sanitizeSvg", `
+	${["exRawUrl", "markdownImageSource", "markdownImage", "markdownFence", "renderMarkdown"].map(functionSource).join("\n")}
 	return renderMarkdown;
-`)((tag: string) => new Element(tag), "workspace=board-id", { hostname: "studio.test" }, renderBoardMarkdown,
+`)(
+	(tag: string) => new Element(tag),
+	"workspace=board-id",
+	{ hostname: "studio.test" },
+	renderBoardMarkdown,
 	(node: Element, body: string) => { node.textContent = `Chart: ${body}`; },
-	(node: Element, body: string) => { node.textContent = `Diagram: ${body}`; });
+	(node: Element, body: string) => { node.textContent = `Diagram: ${body}`; },
+	exJoin,
+	exParentOf,
+	exCleanPath,
+	exPreviewKind,
+	sanitizeSvg,
+);
 
 test("Markdown draws base64 SVG and workspace PNG/JPEG as images alongside text", () => {
 	const svg = Buffer.from('<svg xmlns="http://www.w3.org/2000/svg"/>').toString("base64");

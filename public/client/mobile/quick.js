@@ -120,10 +120,10 @@ export function mountQuick({ launcher, wheel, sheet, inertRoots, workspace, requ
 		const zoom = Number(getComputedStyle(wheel).getPropertyValue("--mobile-ui-scale")) || 1;
 		const x = (trigger.left + trigger.width / 2 - bounds.left) / zoom;
 		const y = (trigger.top + trigger.height / 2 - bounds.top) / zoom;
-		const radius = Math.max(0, Math.min(126, x - 30, bounds.width / zoom - x - 30, y - 34));
+		const radius = Math.max(0, Math.min(152, x - 26, bounds.width / zoom - x - 26, y - 34));
 		const targets = tools.filter(({ el }) => !el.hidden);
 		const sector = Math.PI / targets.length;
-		const compact = zoom > 1 && (y < 160 || 2 * radius * Math.sin(sector / 2) < 56);
+		const compact = y < 160 || 2 * radius * Math.sin(sector / 2) < 60;
 		wheel.classList.toggle("is-compact", compact);
 		layout = { x, y, radius, bounds, targets, sector, zoom, compact };
 		wheel.style.setProperty("--quick-x", `${x}px`);

@@ -167,19 +167,9 @@ type ExCore = {
 	PATH_MIME: string;
 };
 
-/** The explorer's own block, as the page loads it. Its shape is the page's, which it has no types for. */
-function loadCore(): ExCore {
-	const source = readFileSync(BOARD, "utf8");
-	const start = source.indexOf("// ---------- explorer: the decisions ---");
-	const end = source.indexOf("// ---------- explorer: the decisions end ---");
-	assert.ok(start >= 0 && end > start, "the explorer core is marked off in public/client/board.js");
-	const body = source.slice(start, end);
-	// One function, so the block keeps its own consts and hands back exactly what the page uses. The
-	// interfaces above are the promise it keeps; nothing below them is unchecked.
-	return new Function(`${body}\nreturn explorerCore;`)() as ExCore;
-}
-
-const core: ExCore = loadCore();
+const { explorerCore: core } = (await import(new URL("../public/client/board/explorer-core.js", import.meta.url).href)) as {
+	explorerCore: ExCore;
+};
 
 /** The entry a listing holds for one name. */
 const entry = (path: string, dir = false, git = ""): ExEntry => ({

@@ -2,6 +2,7 @@
 import { groupPath, settingsWriteBody } from "./client/settings-tree.js";
 import { createSettingsModelPicker, thinkingLabel } from "./client/model-picker.js";
 import { dictationLanguageField, readDictationLanguage, subscribeToDictationLanguage, writeDictationLanguage } from "./client/dictation-preference.js";
+import { bindThemeButton } from "./client/theme.js";
 /**
  * The shelf: one column of workspaces, one dual-purpose omnibar, and a settings page rendered from the
  * JSON document the daemon serves at /settings/defaults. It never becomes a board — a workspace is a
@@ -9,6 +10,7 @@ import { dictationLanguageField, readDictationLanguage, subscribeToDictationLang
  * one helper, so the two surfaces cannot drift on either.
  */
 (() => {
+  bindThemeButton(document.getElementById("themeBtn"), { showText: true });
   // No token rides on a request: the browser's session cookie is the credential, and the daemon
   // set it when the link pi printed was first opened.
 

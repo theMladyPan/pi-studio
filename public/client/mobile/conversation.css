@@ -15,11 +15,11 @@
 .mc-mast { margin-bottom: var(--studio-space-l); }
 .mc-mast h1 {
   margin: var(--studio-space-xs) 0 var(--studio-space-s);
-  font: 500 clamp(2.375rem, 10vw, 3rem)/1.07 Georgia, serif;
-  letter-spacing: -.05em;
+  font: 600 clamp(1.85rem, 8vw, 2.35rem)/1.12 var(--studio-font-ui);
+  letter-spacing: -.03em;
   overflow-wrap: anywhere;
 }
-.mc-detail h1 { font-size: clamp(1.9rem, 8vw, 2.4rem); }
+.mc-detail h1 { font-size: clamp(1.65rem, 7vw, 2rem); }
 .mc-kicker, .mc-speaker {
   color: var(--studio-color-text-muted);
   font-size: .6875rem;
@@ -114,7 +114,7 @@
 .mc-delete-footer { display: flex; justify-content: flex-end; gap: var(--studio-space-s); flex-wrap: wrap; }
 .mc-delete-sheet .mc-delete-confirm, .mc-delete-error { color: var(--studio-color-danger-text); }
 .mc-delete-sheet .mc-delete-confirm { background: var(--studio-color-danger-subtle); border-color: currentColor; }
-.mc-screen .mc-board-title { margin-bottom: var(--studio-space-m); font: 600 26px/1.1 Georgia, serif; }
+.mc-screen .mc-board-title { margin-bottom: var(--studio-space-m); font: 600 24px/1.15 var(--studio-font-ui); letter-spacing: -.02em; }
 .mc-tree-group { margin-top: var(--studio-space-s); }
 .mc-tree-group:first-child { margin-top: 0; }
 .mc-tree-head, .mc-tree-cards > .mc-row, .mc-tree-loose {
