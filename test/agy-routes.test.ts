@@ -209,16 +209,25 @@ test("agy queued message nudged via /message/steer runs ahead of ordinary queued
 	const first = await api("/message", { text: "first" });
 	const ordinary = await api("/message", { cardId: first.id, text: "ordinary", mode: "queue" });
 	const promoted = await api("/message", { cardId: first.id, text: "promote me", mode: "queue" });
+	const secondPromoted = await api("/message", { cardId: first.id, text: "promote second", mode: "queue" });
 	const nudged = await api("/message/steer", { cardId: first.id, turn: promoted.turn });
 	assert.deepEqual(nudged, { steered: promoted.turn, turn: promoted.turn, disposition: "queued_next" });
+	assert.deepEqual(await api("/message/steer", { cardId: first.id, turn: secondPromoted.turn }), {
+		steered: secondPromoted.turn, turn: secondPromoted.turn, disposition: "queued_next",
+	});
+	// Promoting an already-promoted turn is idempotent and does not demote it behind later steers.
+	assert.deepEqual(await api("/message/steer", { cardId: first.id, turn: promoted.turn }), {
+		steered: promoted.turn, turn: promoted.turn, disposition: "queued_next",
+	});
 	const finished = await until(async () => {
 		const row = await thread(first.id);
 		return row.status === "idle" ? row : undefined;
 	});
 	assert.equal(finished.turns[ordinary.turn].mode, "queue");
 	assert.equal(finished.turns[promoted.turn].mode, "steer");
+	assert.equal(finished.turns[secondPromoted.turn].mode, "steer");
 	assert.deepEqual(frames().filter(frame => frame.method === "session/prompt")
-		.map(frame => frame.params.prompt[0].text.split("[user message]\n").at(-1)), ["first", "promote me", "ordinary"]);
+		.map(frame => frame.params.prompt[0].text.split("[user message]\n").at(-1)), ["first", "promote me", "promote second", "ordinary"]);
 });
 
 test("mixed delegation checks the target harness and refuses cross-harness defaults", { timeout: 15_000 }, async t => {

@@ -385,8 +385,13 @@ export async function onMessageSteer(req, res, board) {
 		if (thread.status !== "running" && !isCompacting(thread)) {
 			return void fail(res, 409, "no run in flight to steer");
 		}
-		thread.queued.splice(thread.queued.indexOf(entry), 1);
 		const turn = queuedTurn(board, thread, target);
+		if (turn?.mode === "steer") {
+			showQueue(board, thread, target);
+			answer(res, 200, { steered: target.turn, turn: target.turn, disposition: "queued_next" });
+			return;
+		}
+		thread.queued.splice(thread.queued.indexOf(entry), 1);
 		if (turn) turn.mode = "steer";
 		const { disposition } = steerThread(board, thread, entry.message, images, {
 			text: entry.text,

@@ -1815,9 +1815,15 @@ function turnNode(entry, turn, index) {
   // alone: it is still going, so calling it stopped would invent an ending the run has not reached.
   if (turn.status === "stopped" || turn.status === "queued" || turn.error) {
     const status = el("div", `turn-status ${turn.status || "queued"}`);
+    const queuesSteer = (entry.data?.answersWith ?? entry.data)?.capabilities?.steer === "queue";
+    const queuedNext = turn.status === "queued" && queuesSteer && turn.mode === "steer";
     if (turn.status === "stopped") {
       const label = el("span", "turn-label");
       label.textContent = turn.error ? `stopped · ${turn.error}` : "stopped";
+      status.appendChild(label);
+    } else if (queuedNext) {
+      const label = el("span", "turn-label queued-next");
+      label.textContent = turn.error ? `queued next · ${turn.error}` : "queued next";
       status.appendChild(label);
     } else if (turn.error) {
       const label = el("span", "turn-label");
@@ -3525,16 +3531,14 @@ function cardChanged(before, after) {
   // gaining a turn: compare what each turn draws, not only how many there are.
   const was = before.turns || [];
   const now = after.turns || [];
-  if (was.length !== now.length) return true;
+  if (was.length !== now.length || before.turnStart !== after.turnStart) return true;
   return now.some((turn, at) => {
     const old = was[at] || {};
     return (
-      old.text !== turn.text ||
-      old.status !== turn.status ||
+      turnShape(old) !== turnShape(turn) ||
       old.reply !== turn.reply ||
-      JSON.stringify(old.images ?? null) !== JSON.stringify(turn.images ?? null) ||
-      JSON.stringify(old.timeline ?? null) !== JSON.stringify(turn.timeline ?? null) ||
-      (old.interim ?? []).join("\u0000") !== (turn.interim ?? []).join("\u0000")
+      Boolean(old.streaming) !== Boolean(turn.streaming) ||
+      timelineTexts(old) !== timelineTexts(turn)
     );
   });
 }

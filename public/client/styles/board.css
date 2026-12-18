@@ -291,6 +291,7 @@
   .turn-status { font: 11px var(--mono); color: var(--muted); text-transform: uppercase;
     letter-spacing: .5px; display: flex; align-items: center; gap: 6px; }
   .turn-status.stopped { color: var(--red); }
+  .turn-label.queued-next { color: var(--studio-color-warning); }
   /* Words steered into the run while it was going: drawn on the turn the run answers, ahead of its
      reply, in the accent's colour so they read as an interruption of that run and not as a new ask. */
   .turn-steer { display: flex; flex-direction: column; gap: 3px; }
