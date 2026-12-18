@@ -143,6 +143,41 @@ test("wheel zoom stays GPU-composited during gesture and commits sharp CSS zoom 
 	assert.equal(world.style.zoom, "2");
 });
 
+test("zooming out below 100% never drops world.style.zoom below 1", () => {
+	const camera = makeFakeElement();
+	const world = makeFakeElement();
+	const timers = makeFakeTimers();
+	const ctrl = createBoardCamera({ camera, world, zoomSupported: true, ...timers });
+
+	ctrl.apply({ x: 0, y: 0, k: 1 });
+	world.zoomWrites.length = 0;
+
+	// Wheel zoom out to 50%: GPU transform scales down, settle keeps layout zoom at 1 with zero reflow.
+	ctrl.apply({ x: 40, y: 20, k: 0.5 }, { gesture: true });
+	assert.equal(camera.classList.contains("moving"), true);
+	assert.equal(camera.style.transform, "translate3d(40px, 20px, 0) scale(0.5)");
+	assert.deepEqual(world.zoomWrites, []);
+
+	timers.flushAll();
+	assert.equal(world.style.zoom, "1");
+	assert.deepEqual(world.zoomWrites, []);
+	assert.equal(ctrl.settledZoom(), 1);
+	assert.equal(camera.classList.contains("moving"), false);
+	assert.equal(camera.style.transform, "translate(40px, 20px) scale(0.5)");
+
+	// Discrete fitAll at 50% from 200% resets layout zoom to 1, never to 0.5.
+	ctrl.apply({ x: 0, y: 0, k: 2 });
+	assert.equal(world.style.zoom, "2");
+	world.zoomWrites.length = 0;
+
+	ctrl.apply({ x: 10, y: 5, k: 0.5 });
+	assert.equal(world.style.zoom, "1");
+	assert.deepEqual(world.zoomWrites, ["1"]);
+	assert.equal(ctrl.settledZoom(), 1);
+	assert.equal(camera.style.transform, "translate(10px, 5px) scale(0.5)");
+	assert.equal(camera.classList.contains("moving"), false);
+});
+
 test("pure pan gesture uses GPU translate3d and never touches world.style.zoom on settle", () => {
 	const camera = makeFakeElement();
 	const world = makeFakeElement();

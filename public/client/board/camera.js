@@ -46,6 +46,8 @@ export function createBoardCamera({
   /** @type {CameraView} */
   let lastView = { x: 0, y: 0, k: 1 };
 
+  const targetZoom = (/** @type {number} */ k) => (zoomSupported ? Math.max(1, k) : 1);
+
   const cancelSettle = () => {
     if (settleTimer !== null) {
       clearTimer(settleTimer);
@@ -59,25 +61,27 @@ export function createBoardCamera({
     moving = false;
     camera.classList.remove("moving");
     if (zoomSupported) {
-      const nextZoom = String(view.k);
-      // Only touch layout zoom when the scale actually changed (or has not been initialized yet),
-      // so settling a pure pan never causes a layout reflow on `#world`.
-      if (settledK !== view.k || world.style.zoom !== nextZoom) {
-        settledK = view.k;
+      const nextK = targetZoom(view.k);
+      const nextZoom = String(nextK);
+      // Keep layout zoom at 100% or higher so zooming out (e.g. 50%) stays GPU-scaled from a
+      // full-resolution layout without reflowing or lowering the backing scale, while zooms above
+      // 100% still commit to native layout zoom for sharp text and controls.
+      if (settledK !== nextK || world.style.zoom !== nextZoom) {
+        settledK = nextK;
         world.style.zoom = nextZoom;
       }
-      camera.style.transform = `translate(${view.x}px, ${view.y}px)`;
-      return;
     }
+    const scale = zoomSupported ? view.k / settledK : view.k;
     camera.style.transform =
-      Math.abs(view.k - 1) < SCALE_EPSILON
+      Math.abs(scale - 1) < SCALE_EPSILON
         ? `translate(${view.x}px, ${view.y}px)`
-        : `translate(${view.x}px, ${view.y}px) scale(${view.k})`;
+        : `translate(${view.x}px, ${view.y}px) scale(${scale})`;
   };
 
   const settle = () => {
     cancelSettle();
-    if (!moving && (!zoomSupported || (settledK === lastView.k && world.style.zoom === String(settledK)))) {
+    const nextK = targetZoom(lastView.k);
+    if (!moving && (!zoomSupported || (settledK === nextK && world.style.zoom === String(nextK)))) {
       return;
     }
     commit(lastView);
