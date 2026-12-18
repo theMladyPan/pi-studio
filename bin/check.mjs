@@ -61,6 +61,7 @@ const syntaxFiles = [
 	"public/client/settings-tree.js",
 	"public/client/chart-umd-min.js",
 	"public/client/theme.js",
+	"public/client/board/camera.js",
 	"public/client/board/card-download.js",
 	"public/client/board/card-menu.js",
 	"public/client/board/charts-and-diagrams.js",

@@ -48,7 +48,10 @@ import { GAP, STEP, THREAD_ROWS, cascadeSpot, computeThreadSpot, defaultWidth, f
 import { explorerCore, exJoin, exParentOf, exCleanPath, exPreviewKind, exConflictHunks } from "./board/explorer-core.js";
 import { applyChartTheme, charts, configureMermaidTheme, diagrams, drawChart, drawDiagram } from "./board/charts-and-diagrams.js";
 import { createCardDownloader, saveDownload } from "./board/card-download.js";
+import { createBoardCamera } from "./board/camera.js";
+const cameraEl = document.getElementById("camera");
 const world = document.getElementById("world");
+const boardCamera = createBoardCamera({ camera: cameraEl, world });
 const viewport = document.getElementById("viewport");
 // `overflow: clip` keeps the viewport out of the scroll containers, but an engine that ignores
 // it (and falls back to `hidden`) would still scroll when the composer or an editor takes
@@ -666,23 +669,24 @@ const downloadCard = createCardDownloader({ auth, footNote: (text, bad) => footN
 const dotKind = (kind) =>
   kind === "html" ? "code" : kind === "question" ? "question" : kind === "sticky" ? "sticky" : "note";
 /**
- * The world is panned and zoomed with a GPU-composited transform (`translate3d` + `scale`)
- * from `transform-origin: 0 0`, avoiding layout reflows on every wheel/pan frame while
- * publishing `--zoom` so SVG edges and outlines keep constant screen thickness.
+ * Panning and active wheel zoom run on `#camera` via GPU-composited transforms while
+ * settled zoom commits to CSS `zoom` on `#world`, avoiding per-frame layout reflows
+ * without leaving cards stuck on low-res scaled textures. `--zoom` stays published so
+ * SVG edges and outlines keep constant screen thickness.
  */
 // Keep each wheel delta and pivot, but share one viewport measure and one DOM update per frame.
 let viewFrame = 0;
 let wheelBox = null;
 const wheelCanvas = () => (wheelBox ??= { rect: uiRect(viewport), height: viewport.clientHeight });
 let arrowZoom;
-const applyView = () => {
+const applyView = ({ gesture = false } = {}) => {
   // A direct pan, fit or zoom lands now: a wheel frame still queued would only write it again.
   if (viewFrame) {
     cancelAnimationFrame(viewFrame);
     viewFrame = 0;
   }
   wheelBox = null;
-  world.style.transform = `translate3d(${view.x}px, ${view.y}px, 0) scale(${view.k})`;
+  boardCamera.apply(view, { gesture });
   if (typeof recomputePill === "function") recomputePill();
   resetBtn.textContent = `${Math.round(view.k * 100)}%`;
   // The board's zoom scales the focus ring drawn inside it too, so the rule in index.html
@@ -706,7 +710,7 @@ function applyViewSoon() {
   if (viewFrame) return;
   viewFrame = requestAnimationFrame(() => {
     viewFrame = 0;
-    applyView();
+    applyView({ gesture: true });
   });
 }
 
@@ -4616,10 +4620,11 @@ function beginPan(event) {
     view.y += uiPx(ev.clientY - lastY);
     lastX = ev.clientX;
     lastY = ev.clientY;
-    applyView();
+    applyView({ gesture: true });
   };
   const up = () => {
     viewport.classList.remove("dragging");
+    boardCamera.settle();
     removeEventListener("pointermove", move);
     removeEventListener("pointerup", up);
     removeEventListener("pointercancel", up);
@@ -4922,10 +4927,10 @@ const mapToBoard = (local) =>
   mapShown ? { x: (local.x - mapShown.ox) / mapShown.s, y: (local.y - mapShown.oy) / mapShown.s } : null;
 
 /** Put a board point in the middle of the screen; applyView tells the map to follow. */
-function centreAt(point) {
+function centreAt(point, gesture = false) {
   view.x = viewport.clientWidth / 2 - point.x * view.k;
   view.y = viewport.clientHeight / 2 - point.y * view.k;
-  applyView();
+  applyView({ gesture });
 }
 
 /** The card under a point on the map; the last drawn wins, so the one on top is the one hit. */
@@ -4964,9 +4969,10 @@ mapCanvas.addEventListener("pointerdown", (event) => {
     // A press that barely moved is the click above; past that the window follows the pointer.
     if (!dragging && Math.abs(at.x - from.x) + Math.abs(at.y - from.y) < 3) return;
     dragging = true;
-    centreAt(mapToBoard(at));
+    centreAt(mapToBoard(at), true);
   };
   const up = () => {
+    if (dragging) boardCamera.settle();
     removeEventListener("pointermove", move);
     removeEventListener("pointerup", up);
     removeEventListener("pointercancel", up);

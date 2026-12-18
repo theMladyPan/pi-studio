@@ -69,8 +69,11 @@
      blocked on a question. */
   body.link-down #world > .card > *:not(.composer),
   body.link-down #empty { opacity: .55; }
-  /* GPU-composited viewport pan/zoom with layout zoom published via --zoom for hairline compensation. */
-  #world { position: absolute; top: 0; left: 0; transform-origin: 0 0; will-change: transform; }
+  /* Hybrid viewport camera: `#camera` handles GPU-composited pan and active wheel zoom while
+     `#world` commits settled scale to layout `zoom`, so text and controls stay crisp at rest. */
+  #camera { position: absolute; top: 0; left: 0; transform-origin: 0 0; }
+  #camera.moving { will-change: transform; }
+  #world { position: absolute; top: 0; left: 0; zoom: 1; }
   /* The rectangle a shift+drag on the background pulls. It is a child of the world, so it lives in
      board units and grows with the cards; the hairline divides by the zoom like every other ring on
      the board, so it reads the same at every fitted zoom. */

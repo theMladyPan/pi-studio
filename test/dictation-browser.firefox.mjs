@@ -356,7 +356,7 @@ test("Firefox composer gestures, ownership, worklet and layout", {
 		await check('fx.field().value === "keep" && !fx.send().disabled && fx.hint().includes("connection lost")');
 		t.diagnostic("Late permission, denial, blank final, card replacement and relay disconnect leave the draft intact");
 
-		await ev('fx.meta({dictationAvailable: false}); fx.card().style.width = "270px"; document.querySelector("#world").style.transform = "translate3d(0px, 0px, 0) scale(0.8)"; fx.edit("first line\\nsecond line\\nthird line")');
+		await ev('fx.meta({dictationAvailable: false}); fx.card().style.width = "270px"; document.querySelector("#world").style.zoom = "0.8"; fx.edit("first line\\nsecond line\\nthird line")');
 		await until('Math.abs(fx.field().getBoundingClientRect().right - fx.field().parentElement.getBoundingClientRect().right) < 1');
 		await ev('fx.meta({dictationAvailable: true})');
 		await check('fx.field().getBoundingClientRect().right < fx.mic().getBoundingClientRect().left && getComputedStyle(fx.field()).resize === "vertical"');
