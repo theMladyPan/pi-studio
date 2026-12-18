@@ -1,11 +1,12 @@
 /**
- * Hybrid viewport camera for the Classic board.
+ * Pure-transform viewport camera for the Classic board.
  *
- * Panning and active wheel zoom animate `#camera` with a GPU-composited `transform`,
- * keeping gesture frames free of layout reflows. Once motion settles (or on discrete
- * jumps such as fit, reset, and center), the scale commits to CSS `zoom` on `#world`
- * and `will-change: transform` is cleared so text, borders, and form controls rasterize
- * at native screen resolution.
+ * Keeps `#world` at 100% layout permanently so text never re-wraps and card contents
+ * never shift. During active pan or wheel zoom gestures, `.moving` enables
+ * `will-change: transform` with `translate3d(...)` for GPU compositing; once motion
+ * settles (or on discrete jumps like fit, reset, and center), `.moving` is cleared
+ * and the transform drops to 2D `translate(...) [scale(...)]` so browsers unlock
+ * their raster scale and re-rasterize cards cleanly at the settled zoom level.
  */
 
 export const CAMERA_SETTLE_MS = 150;
@@ -14,39 +15,39 @@ const SCALE_EPSILON = 1e-6;
 /**
  * @typedef {{ x: number, y: number, k: number }} CameraView
  * @typedef {{
- *   camera: HTMLElement,
  *   world: HTMLElement,
- *   zoomSupported?: boolean,
  *   settleMs?: number,
  *   setTimer?: (fn: () => void, ms: number) => any,
  *   clearTimer?: (handle: any) => void,
  * }} BoardCameraOptions
  */
 
-/** @returns {boolean} */
-export function supportsCssZoom() {
-  return typeof CSS !== "undefined" && typeof CSS.supports === "function" && CSS.supports("zoom", "2");
+/**
+ * @param {CameraView} view
+ * @param {boolean} gpu
+ * @returns {string}
+ */
+function formatTransform(view, gpu) {
+  const translate = gpu
+    ? `translate3d(${view.x}px, ${view.y}px, 0)`
+    : `translate(${view.x}px, ${view.y}px)`;
+  return Math.abs(view.k - 1) < SCALE_EPSILON ? translate : `${translate} scale(${view.k})`;
 }
 
 /**
  * @param {BoardCameraOptions} options
  */
 export function createBoardCamera({
-  camera,
   world,
-  zoomSupported = supportsCssZoom(),
   settleMs = CAMERA_SETTLE_MS,
   setTimer = (fn, ms) => setTimeout(fn, ms),
   clearTimer = (handle) => clearTimeout(handle),
 }) {
-  let settledK = 1;
   let moving = false;
   /** @type {any} */
   let settleTimer = null;
   /** @type {CameraView} */
   let lastView = { x: 0, y: 0, k: 1 };
-
-  const targetZoom = (/** @type {number} */ k) => (zoomSupported ? Math.max(1, k) : 1);
 
   const cancelSettle = () => {
     if (settleTimer !== null) {
@@ -59,38 +60,20 @@ export function createBoardCamera({
   const commit = (view) => {
     cancelSettle();
     moving = false;
-    camera.classList.remove("moving");
-    if (zoomSupported) {
-      const nextK = targetZoom(view.k);
-      const nextZoom = String(nextK);
-      // Keep layout zoom at 100% or higher so zooming out (e.g. 50%) stays GPU-scaled from a
-      // full-resolution layout without reflowing or lowering the backing scale, while zooms above
-      // 100% still commit to native layout zoom for sharp text and controls.
-      if (settledK !== nextK || world.style.zoom !== nextZoom) {
-        settledK = nextK;
-        world.style.zoom = nextZoom;
-      }
-    }
-    const scale = zoomSupported ? view.k / settledK : view.k;
-    camera.style.transform =
-      Math.abs(scale - 1) < SCALE_EPSILON
-        ? `translate(${view.x}px, ${view.y}px)`
-        : `translate(${view.x}px, ${view.y}px) scale(${scale})`;
+    world.classList.remove("moving");
+    world.style.transform = formatTransform(view, false);
   };
 
   const settle = () => {
     cancelSettle();
-    const nextK = targetZoom(lastView.k);
-    if (!moving && (!zoomSupported || (settledK === nextK && world.style.zoom === String(nextK)))) {
-      return;
-    }
+    if (!moving) return;
     commit(lastView);
   };
 
   /**
    * Apply the current view state.
    * Pass `{ gesture: true }` during continuous pan or wheel zoom to stay on the GPU compositor;
-   * omit it (or pass `{ gesture: false }`) for discrete jumps that should rasterize immediately.
+   * omit it (or pass `{ gesture: false }`) for discrete jumps that should re-rasterize immediately.
    *
    * @param {CameraView} view
    * @param {{ gesture?: boolean }} [options]
@@ -103,12 +86,8 @@ export function createBoardCamera({
     }
     cancelSettle();
     moving = true;
-    camera.classList.add("moving");
-    const scale = zoomSupported ? view.k / settledK : view.k;
-    camera.style.transform =
-      Math.abs(scale - 1) < SCALE_EPSILON
-        ? `translate3d(${view.x}px, ${view.y}px, 0)`
-        : `translate3d(${view.x}px, ${view.y}px, 0) scale(${scale})`;
+    world.classList.add("moving");
+    world.style.transform = formatTransform(lastView, true);
     settleTimer = setTimer(() => {
       settleTimer = null;
       settle();
@@ -119,8 +98,6 @@ export function createBoardCamera({
     apply,
     settle,
     dispose: cancelSettle,
-    /** @returns {number} */
-    settledZoom: () => settledK,
     /** @returns {boolean} */
     isMoving: () => moving,
   };

@@ -49,9 +49,8 @@ import { explorerCore, exJoin, exParentOf, exCleanPath, exPreviewKind, exConflic
 import { applyChartTheme, charts, configureMermaidTheme, diagrams, drawChart, drawDiagram } from "./board/charts-and-diagrams.js";
 import { createCardDownloader, saveDownload } from "./board/card-download.js";
 import { createBoardCamera } from "./board/camera.js";
-const cameraEl = document.getElementById("camera");
 const world = document.getElementById("world");
-const boardCamera = createBoardCamera({ camera: cameraEl, world });
+const boardCamera = createBoardCamera({ world });
 const viewport = document.getElementById("viewport");
 // `overflow: clip` keeps the viewport out of the scroll containers, but an engine that ignores
 // it (and falls back to `hidden`) would still scroll when the composer or an editor takes
@@ -669,10 +668,10 @@ const downloadCard = createCardDownloader({ auth, footNote: (text, bad) => footN
 const dotKind = (kind) =>
   kind === "html" ? "code" : kind === "question" ? "question" : kind === "sticky" ? "sticky" : "note";
 /**
- * Panning and active wheel zoom run on `#camera` via GPU-composited transforms while
- * settled zoom commits to CSS `zoom` on `#world`, avoiding per-frame layout reflows
- * without leaving cards stuck on low-res scaled textures. `--zoom` stays published so
- * SVG edges and outlines keep constant screen thickness.
+ * Panning and zooming run on `#world` via pure CSS transforms so layout never reflows or
+ * shifts card contents. Active gestures enable `will-change: transform` and `translate3d`,
+ * and settling clears `will-change` back to a 2D transform so browsers re-rasterize cards
+ * sharply at the final zoom level. `--zoom` stays published for hairline compensation.
  */
 // Keep each wheel delta and pivot, but share one viewport measure and one DOM update per frame.
 let viewFrame = 0;

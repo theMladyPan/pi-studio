@@ -2,7 +2,7 @@
 
 ## [Unreleased]
 
-- feat: Switched the canvas viewport to hybrid GPU-composited pan/zoom transforms that keep layout zoom at 100% or higher and commit zoomed-in levels to native layout zoom so cards stay sharp at rest, unified Light/Dark/System theme switching across all desktop, settings, unlock, git graph, terminal, container drawer, and mobile views, and moved secondary card header controls into an on-demand overflow menu so threads remain readable at bird's-eye zoom. [t-b5ea255c] [t-33abbfc9]
+- feat: Switched the canvas viewport to GPU-composited pan/zoom transforms that release `will-change: transform` at rest so cards re-rasterize cleanly without layout shifts, unified Light/Dark/System theme switching across all desktop, settings, unlock, git graph, terminal, container drawer, and mobile views, and moved secondary card header controls into an on-demand overflow menu so threads remain readable at bird's-eye zoom. [t-b5ea255c] [t-33abbfc9]
 - fix: Added strict allowlist SVG sanitization for rendered diagrams and snippets, consolidated mobile access onto the dedicated Mobile View by removing the legacy inline desktop bar, resolved narrow-viewport quick-wheel collisions, and modularized core board subsystems with client type checking. [t-b5ea255c]
 - feat: Hold a thread or card on the Mobile Board to open its radial menu. Undo a close from the board, or review the cards and work a permanent thread deletion would remove before confirming. [t-ab27f0b2]
 - fix: Show full branch names in mobile Git history and group extra refs in commit details. Tap the commit row for details or use its corner menu for actions. [t-8af55b78]
